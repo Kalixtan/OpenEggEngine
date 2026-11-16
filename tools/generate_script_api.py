@@ -51,10 +51,6 @@ TABLE_FUNCTION_REGISTRATION = re.compile(
     r'gmVariable\s*\(\s*(?:a_machine|m)\.AllocFunctionObject\s*\(\s*&?'
     r'([A-Za-z_]\w*)\s*\)', re.DOTALL
 )
-TABLE_VALUE_FUNCTION_REGISTRATION = re.compile(
-    r'\w+->Set\s*\(\s*&a_machine\s*,\s*"([^"\n]+)"\s*,\s*'
-    r'(g_getSizeFn|g_getFilenameFn|g_getIfDoneFn|g_getIfErrorFn)\s*\)'
-)
 HANDLER_DEF = re.compile(
     r"(?:^|\n)\s*(?:int|void|bool|gmVariable|gmType|float|double|"
     r"[A-Za-z_]\w*\s*\*)\s+(?:GM_CDECL\s+)?([A-Za-z_]\w*)\s*\([^;]*?\)\s*\{",
@@ -338,7 +334,7 @@ def inferred_description(name: str, handler: str):
     constructors = {"COLOUR", "ENTITYLISTREFCONTAINER", "ENVELOPE", "FILE",
                     "INSTRUMENT", "INTLISTREFCONTAINER", "MATRIX4",
                     "PHYSICSSHAPECOLLECTIONDEF", "PULSEPERC", "SEQUENCER",
-                    "SEQUENCERACTION", "SHAPE", "TRIANGLELFO"}
+                    "SEQUENCERACTION", "TRIANGLELFO"}
     if name in constructors:
         label = human_words(name)
         return f"Creates a `{label}` value."
@@ -1108,21 +1104,6 @@ def main():
                 r'(gmf_audioSaveRequestGetSize)\s*\)\s*\)\s*\)', source, re.DOTALL)
             if audio_ticket:
                 registrations.append(("AudioSaveRequest", "getSize", audio_ticket.group(1)))
-        if path.name == "savedata_bindings.cpp":
-            ticket = re.search(
-                r'gmVariable\s+MakeSizeTicket\s*\([^)]*\)\s*\{'
-                r'(.*?)\n\}\s*\n\s*int\s+GM_CDECL\s+gmf_SAVEDATA_reqGetFileSize',
-                source, re.DOTALL)
-            if ticket:
-                value_handlers = {
-                    "g_getSizeFn": "gmf_ticket_getSize",
-                    "g_getFilenameFn": "gmf_ticket_getFilename",
-                    "g_getIfDoneFn": "gmf_ticket_getIfDone",
-                    "g_getIfErrorFn": "gmf_ticket_getIfError",
-                }
-                registrations.extend(
-                    ("SaveDataTicket", name, value_handlers[function])
-                    for name, function in TABLE_VALUE_FUNCTION_REGISTRATION.findall(ticket.group(1)))
         for owner, name, handler in registrations:
             handler_path, body, line, description = handlers.get(handler, (path, "", 0, ""))
             families[path.stem][owner][name].append((handler_path, handler, body, line, description))
@@ -1336,7 +1317,6 @@ def main():
         "trianglelfo": "A triangle-wave low-frequency oscillator.",
         "anim": "A handle to an animation resource and its playback state.",
         "shape": "A mutable shape built from vertices and optional texture data.",
-        "shapevertex": "A reference to one shape vertex, including position and texture coordinates.",
         "rayiter": "An iterator over entities returned by a physics ray query.",
         "joint": "A handle to a physics joint.",
         "jointiter": "An iterator over physics joints.",
@@ -1362,7 +1342,6 @@ def main():
                     "\\section " + type_page + "_properties Properties", ""]
         properties = {
             "vector2d": ["`x` (`number`): Horizontal component.", "`y` (`number`): Vertical component."],
-            "shapevertex": ["`x` (`number`): Horizontal vertex position.", "`y` (`number`): Vertical vertex position.", "`u` (`number`): Horizontal texture coordinate.", "`v` (`number`): Vertical texture coordinate."],
             "sequenceraction": ["Dynamic keys are read from and written to the action's backing table."],
         }.get(display_name.casefold(), [])
         type_doc += (properties or ["No public properties have been recovered for this type."]) + ["",

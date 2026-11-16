@@ -1106,6 +1106,12 @@ void RegisterSequencerBindings(gmMachine& a_machine) {
     a_machine.RegisterLibraryFunction("SEQUENCERACTION", gmf_SEQUENCERACTION);
 }
 
+void ResetSequencerStepTimers() {
+    for (SequencerData* sequencer : AllSequencers()) {
+        if (sequencer) sequencer->msTillNextStep = 0.0f;
+    }
+}
+
 void UpdateAllSequencers(gmMachine& a_machine, float a_deltaMs) {
     static const bool s_traceSteps =
         std::getenv("GE3_TRACE_SEQUENCER_STEPS") != nullptr;

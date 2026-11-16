@@ -1,8 +1,10 @@
 #include "sdl_frontend.h"
 #include "frontend_factory.h"
+#include "../core/system_config.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -74,7 +76,13 @@ bool SdlFrontend::Create(int width, int height, const char* title, bool hidden) 
     // Try multisampling first, then lower sample counts, and finally a plain
     // context. Some drivers cannot provide the requested format at the
     // desktop's current resolution, so AA must not prevent startup.
-    constexpr int sampleCounts[] = {4, 2, 0};
+    bool useMsaa = SystemConfig::Get().msaa;
+    if (hidden && std::getenv("GE3_HEADLESS")) {
+        const char* overrideValue = std::getenv("GE3_TEST_MSAA");
+        if (!overrideValue || std::strcmp(overrideValue, "ini") != 0)
+            useMsaa = overrideValue && std::strcmp(overrideValue, "1") == 0;
+    }
+    const int sampleCounts[] = {useMsaa ? 4 : 0, useMsaa ? 2 : 0, 0};
     for (int samples : sampleCounts) {
         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
@@ -99,6 +107,7 @@ bool SdlFrontend::Create(int width, int height, const char* title, bool hidden) 
             SDL_DestroyWindow(m_window);
             m_window = nullptr;
         }
+        if (!useMsaa) break;
     }
     if (!m_window || !m_context) {
         Destroy();

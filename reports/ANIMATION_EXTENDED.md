@@ -1,7 +1,9 @@
 # Animation edge probes
 
-Generated: 2026-10-22 14:25 UTC
-Local checks: **23/23 passed**.
+Generated: 2026-12-12 17:48 UTC
+Local checks: **28/28 passed**.
+Float `setIsReversed` readings are locally checked; retail capture is pending.
+Attached `setPlayTimeSpeed` readings are locally checked; retail capture is pending.
 Captured retail readings: **20/20 matched**.
 
 ## Checks
@@ -19,6 +21,11 @@ Captured retail readings: **20/20 matched**.
 | Animation.entity.disabled.clockStopped | PASS |
 | Animation.entity.enabled.restored | PASS |
 | Animation.entity.enabled.clockResumed | PASS |
+| Animation.setPlayTimeSpeed.attached.zeroAndTwoSame | PASS |
+| Animation.setPlayTimeSpeed.attached.clockAdvances | PASS |
+| Animation.setIsReversed.floatNonzero | PASS |
+| Animation.setIsReversed.cursorStable | PASS |
+| Animation.setIsReversed.floatZeroClears | PASS |
 | Animation.resource.entityFrames | PASS |
 | Animation.resource.sharedFrames | PASS |
 | Animation.resource.playbackAdvanced | PASS |
@@ -56,6 +63,11 @@ Captured retail readings: **20/20 matched**.
 | `Animation.resource.reloadFrames` | `35` | `35` | yes |
 | `Animation.resource.sharedAfterModuleUnload` | `35` | `35` | yes |
 | `Animation.resource.sharedFrames` | `35` | `35` | yes |
+| `Animation.setIsReversed.cursorStable` | `1` | `pending` | pending |
+| `Animation.setIsReversed.floatNonzero` | `1` | `pending` | pending |
+| `Animation.setIsReversed.floatZeroClears` | `1` | `pending` | pending |
+| `Animation.setPlayTimeSpeed.attached.clockAdvances` | `1` | `pending` | pending |
+| `Animation.setPlayTimeSpeed.attached.zeroAndTwoSame` | `1` | `pending` | pending |
 
 Negative frame call returned to script: **no**.
 Retail fault confirmed: PPU `0x000b6848` read unmapped `0x38600004`.

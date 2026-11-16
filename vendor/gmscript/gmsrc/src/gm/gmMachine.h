@@ -258,6 +258,7 @@ public:
 
   /// \brief GetTypeId() will return the gmType for the specified type or GM_INVALID_TYPE if not found.
   gmType GetTypeId(const char * a_typename) const;
+  int GetTypeCount() const { return m_types.Count(); }
   
   //
   //

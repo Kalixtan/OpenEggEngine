@@ -44,6 +44,7 @@
 #include "../bindings/colour_bindings.h"
 #include "../bindings/lfo_bindings.h"
 #include "../bindings/savedata_bindings.h"
+#include "../core/script_reflection.h"
 #include "../bindings/stringhelper_bindings.h"
 #include "../bindings/entity_bindings.h"
 #include "../bindings/input_bindings.h"
@@ -147,17 +148,27 @@ int main(int argc, char** argv) {
     bool explicitDataRoot = false;
     bool legacyPositionalRoot = false;
     std::string requestedRoot;
+    std::string requestedIni;
     std::vector<std::string> positional;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") {
             std::printf("Usage: %s [--data-root DIR | --force-data-root DIR | --solo-data-root DIR] [ENTRY_SCRIPT] [PROCESS]\n"
                         "       %s [DATA_ROOT [ENTRY_SCRIPT [PROCESS]]]\n"
+                        "  --ini FILE        use settings from FILE\n"
                         "  --data-root       use a game-data directory with normal patch order\n"
                         "  --force-data-root put loose files above archive and patch layers\n"
                         "  --solo-data-root  use only loose files; do not mount archives or patches\n",
                         argv[0], argv[0]);
             return 0;
+        }
+        if (arg == "--ini") {
+            if (i + 1 >= argc || !requestedIni.empty()) {
+                std::fprintf(stderr, "--ini requires one file\n");
+                return 2;
+            }
+            requestedIni = argv[++i];
+            continue;
         }
         if (arg == "--data-root" || arg == "--force-data-root" ||
             arg == "--solo-data-root") {
@@ -182,7 +193,12 @@ int main(int argc, char** argv) {
         positional.erase(positional.begin());
         legacyPositionalRoot = true;
     }
-    const std::filesystem::path systemConfigPath = executableDirectory / "OpenEgg.ini";
+    const std::filesystem::path systemConfigPath = requestedIni.empty()
+        ? executableDirectory / "OpenEgg.ini" : std::filesystem::absolute(std::filesystem::u8path(requestedIni));
+    if (!requestedIni.empty() && !std::filesystem::exists(systemConfigPath)) {
+        std::fprintf(stderr, "system config: requested INI not found: %s\n", requestedIni.c_str());
+        return 2;
+    }
     if (SystemConfig::Get().LoadFromIni(systemConfigPath.u8string())) {
         std::fprintf(stderr, "system config: loaded '%s' (os_id=%s, language_code=%d, retail_build=%s)\n",
                      systemConfigPath.u8string().c_str(), SystemConfig::Get().OsIdName(),
@@ -193,7 +209,8 @@ int main(int argc, char** argv) {
                      systemConfigPath.u8string().c_str(), SystemConfig::Get().OsIdName(),
                      SystemConfig::Get().languageCode);
     }
-    const std::filesystem::path loginConfigPath = executableDirectory / "login.ini";
+    const std::filesystem::path loginConfigPath = systemConfigPath.parent_path() /
+        (requestedIni.empty() ? std::string("login.ini") : systemConfigPath.stem().u8string() + ".login.ini");
     SystemConfig::Get().LoadLoginFromIni(loginConfigPath.u8string());
     const std::string defaultDataRoot =
         (executableDirectory / "game_data").lexically_normal().u8string();
@@ -211,8 +228,19 @@ int main(int argc, char** argv) {
     std::string processName = positional.size() > 1 ? positional[1] : "Main";
 
     if (trace) fprintf(trace, "[TRACE] creating Renderer object\n"), fflush(trace);
+    int initialWidth = 800, initialHeight = 600;
+    if (std::getenv("GE3_HEADLESS")) {
+        if (const char* width = std::getenv("GE3_CAPTURE_WIDTH")) {
+            const int value = std::atoi(width);
+            if (value > 0 && value <= 4096) initialWidth = value;
+        }
+        if (const char* height = std::getenv("GE3_CAPTURE_HEIGHT")) {
+            const int value = std::atoi(height);
+            if (value > 0 && value <= 4096) initialHeight = value;
+        }
+    }
     std::unique_ptr<PlatformFrontend> hostFrontend = CreatePlatformFrontend();
-    if (!hostFrontend || !hostFrontend->Create(800, 600, "OpenEgg",
+    if (!hostFrontend || !hostFrontend->Create(initialWidth, initialHeight, "OpenEgg",
                                                 std::getenv("GE3_HEADLESS") != nullptr)) {
         return 1;
     }
@@ -255,7 +283,7 @@ int main(int argc, char** argv) {
     harness.Init(*hostFrontend);
     Renderer renderer;
     if (trace) fprintf(trace, "[TRACE] calling renderer.Init()...\n"), fflush(trace);
-    if (!renderer.Init(*hostFrontend, 800, 600)) {
+    if (!renderer.Init(*hostFrontend, initialWidth, initialHeight)) {
         if (trace) fprintf(trace, "[TRACE] renderer.Init() failed\n"), fflush(trace);
         return 1;
     }
@@ -270,7 +298,7 @@ int main(int argc, char** argv) {
     StrictCalls::Install(vm.Machine());
 
     if (trace) fprintf(trace, "[TRACE] loading fonts\n"), fflush(trace);
-    BitmapFont normalFont, heavyFont, courierFont, russianFont;
+    BitmapFont normalFont, heavyFont, courierFont, courierFallback, russianFont, russianFallback;
     BitmapFont japaneseFont, koreanFont, traditionalChineseFont;
     auto loadBitmapFont = [&](BitmapFont& font, const std::string& relativeJson) {
         auto jsonPath = vm.Files().Resolve(relativeJson);
@@ -281,10 +309,20 @@ int main(int argc, char** argv) {
     bool haveNormal = loadBitmapFont(normalFont, "HelveticaNeueLTCom-Lt.json");
     bool haveHeavy = loadBitmapFont(heavyFont, "HelveticaNeueLTCom-Hv.json");
     bool haveCourier = loadBitmapFont(courierFont, "courierFont.json");
+    if (haveCourier) {
+        auto path = vm.Files().Resolve("courierFont.ttf");
+        if (path && courierFallback.LoadTTF(*path, 64.0f, renderer, 255, courierFont.GetMetricSize()))
+            courierFont.SetFallbackFont(&courierFallback);
+    }
     // The Video font-resource constructor has an exact Russian font-name
     // case, and game_data ships the corresponding bitmap atlas. Keep it on
     // the same metrics/atlas path as retail instead of falling back to TTF.
     bool haveRussian = loadBitmapFont(russianFont, "Helvetica_NeueLTCyrillic55_Russian.json");
+    if (haveRussian) {
+        auto path = vm.Files().Resolve("Helvetica_NeueLTCyrillic55_Russian.ttf");
+        if (path && russianFallback.LoadTTF(*path, 64.0f, renderer, 126, russianFont.GetMetricSize(), true))
+            russianFont.SetFallbackFont(&russianFallback);
+    }
     auto loadLocaleFont = [&](BitmapFont& font, const std::string& relativeTtf) {
         auto path = vm.Files().Resolve(relativeTtf);
         return path && font.LoadTTF(*path, 64.0f, renderer);
@@ -363,7 +401,6 @@ int main(int argc, char** argv) {
     RegisterPulsePercBindings(vm.Machine());
     RegisterColourBindings(vm.Machine());
     RegisterLfoBindings(vm.Machine());
-    RegisterSaveDataBindings(vm.Machine());
     RegisterStringHelperBindings(vm.Machine());
     RegisterEntityBindings(vm.Machine());
     RegisterVector2DBindings(vm.Machine());
@@ -380,6 +417,8 @@ int main(int argc, char** argv) {
     RegisterWatermelonBindings(vm.Machine(), vm.Network());
     RegisterVideoHelperBindings(vm.Machine());
     RegisterScriptCompatBindings(vm.Machine());
+    RegisterSaveDataBindings(vm.Machine());
+    RegisterScriptReflection(vm.Machine());
 
     for (const char* lib : {"GameMonkeyScript", "GameSystem", "Video", "Physics",
                              "ColourManager", "EntityManager", "Input", "Audio"}) {
@@ -655,11 +694,8 @@ int main(int argc, char** argv) {
             GetEngineContext().video.AdvanceSelectionPulse(
                 static_cast<double>(simDtMs));
 
-            // Retail's AnimationModule manager checks GameSystem.isPaused()
-            // before visiting its animation list.
-            if (!processManager.IsPaused()) AdvanceAnimationClock(simDtMs);
-
             ConfigureUnconfiguredEntities();
+            ServiceSaveDataRequests();
             vm.Tick(scriptDtMs);
             ServiceGameMonkeyScriptCleanPass(vm.Machine());
             GetEngineContext().gameSystem.currentTick++;
@@ -673,7 +709,13 @@ int main(int argc, char** argv) {
             const bool gamePaused = processManager.IsPaused();
             const bool updateEntities = GetEngineContext().gameSystem.shouldUpdateEntities
                 && !gamePaused;
-            const bool stepPhysics = !gamePaused
+            processManager.UpdateAll(simDtMs, [&]() {
+                if (GetEngineContext().gameSystem.shouldUpdateEntities)
+                    UpdateEntitiesWithNativeUpdateHook(simDtMs);
+            });
+            // Retail dispatches process updates before physics and checks these
+            // flags after the callbacks, which can change the loading state.
+            const bool stepPhysics = !processManager.IsPaused()
                 && !GetEngineContext().gameSystem.isLoadingFlag;
             if (stepPhysics) {
                 StepPhysicsBodyMovement(simDtMs);
@@ -682,22 +724,30 @@ int main(int argc, char** argv) {
             } else recordPhase(1);
             recordPhase(2);
 
-            processManager.UpdateAll(simDtMs, [&]() {
-                if (GetEngineContext().gameSystem.shouldUpdateEntities)
-                    UpdateEntitiesWithNativeUpdateHook(simDtMs);
-            });
-            // Retail AudioManager has a fixed-step pass after ProcessManager.
-            AdvanceAudioVoices(simDtMs);
             CallGlobalHookIfPresent(vm.Machine(), "GAME_Update",
                                      static_cast<int>(scriptDtMs), true);
             if (updateEntities) PostUpdateEntitiesWithNativeHook(simDtMs);
             processManager.PostUpdateAll(simDtMs);
+            // Retail advances attached animations after process postUpdate.
+            if (!processManager.IsPaused()) AdvanceAnimationClock(simDtMs);
+            // Retail advances the audio manager after process postUpdate.
+            AdvanceAudioVoices(simDtMs);
             FlushEntityManagerFrameBoundary();
+            // Retail advances +0xe98 once per simulation update, unless the
+            // GameSystem pause flag is set. Keep this after script/process
+            // callbacks so they observe the value from the previous update.
+            if (!processManager.IsPaused())
+                GetEngineContext().gameSystem.AdvancePlayTimer(simDtMs);
             recordPhase(3);
             simulationAccumulatorMs -= kRetailSimulationStepMs;
         }
 
         renderer.BeginFrame();
+        if (GetEngineContext().video.needsFlushStaticSurface && renderer.BeginStaticSurface()) {
+            RefreshStaticEntityDrawLists();
+            renderer.EndStaticSurface();
+            GetEngineContext().video.needsFlushStaticSurface = false;
+        }
         UpdateVideoTextureMaintenance();
         // Keep the shared DrawContext's colour-mask mirror in step with the
         // colour writes BeginFrame just re-enabled (see
@@ -706,9 +756,11 @@ int main(int argc, char** argv) {
         // value that no longer reflects real GL state, re-disabling colour
         // writes for everything after it.
         GetDrawContext().colourMask = false;
+        BeginDrawListFrame();
         processManager.PreDrawAll();
         recordPhase(4); // clear and process preDraw lists
         std::vector<int> nativeDrawnUids;
+        MarkDrawListEntityBegin();
         if (GetEngineContext().video.shouldDrawEntities) {
             // Retail entities have an independent preDraw callback. Player's
             // native draw caches this method for auxiliary geometry.
@@ -717,11 +769,15 @@ int main(int argc, char** argv) {
             // retail key 0x200000ff, are sorted and replayed in this pass.
             // Script-authored drawAlpha is a later, separate retail pass.
             nativeDrawnUids = DrawEntitiesWithNativeDrawHook();
+            MarkDrawListEntityEnd();
             DrawEntitiesWithNativeDrawAlphaHook();
+        } else {
+            MarkDrawListEntityEnd();
         }
         recordPhase(6); // entity and player rendering
         processManager.PostDrawAll();
         CallGlobalHookIfPresent(vm.Machine(), "GAME_PostDraw", 0, false);
+        ReplayDrawListFrame();
         if (physicsDebugDraw) {
             DrawAllPhysicsBodies(nativeDrawnUids);
         }
@@ -815,6 +871,7 @@ int main(int argc, char** argv) {
         if (harness.QuitRequested()) running = false;
     }
 
+    ShutdownSaveDataRequests();
     if (trace) fprintf(trace, "[TRACE] shutting down renderer\n"), fflush(trace);
     ShutdownAudioOutput();
     ReleaseTextureResourceLeases(renderer);

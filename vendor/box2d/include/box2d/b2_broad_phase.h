@@ -27,6 +27,7 @@
 #include "b2_settings.h"
 #include "b2_collision.h"
 #include "b2_dynamic_tree.h"
+#include <algorithm>
 
 struct B2_API b2Pair
 {
@@ -192,10 +193,23 @@ void b2BroadPhase::UpdatePairs(T* callback)
 		m_tree.Query(this, fatAABB);
 	}
 
+	// Retail processes proxy pairs in ascending order, once per pair.
+	std::sort(m_pairBuffer, m_pairBuffer + m_pairCount,
+		[](const b2Pair& a, const b2Pair& b)
+		{
+			return a.proxyIdA < b.proxyIdA ||
+				(a.proxyIdA == b.proxyIdA && a.proxyIdB < b.proxyIdB);
+		});
+
 	// Send pairs to caller
 	for (int32 i = 0; i < m_pairCount; ++i)
 	{
 		b2Pair* primaryPair = m_pairBuffer + i;
+		if (i > 0 && primaryPair->proxyIdA == primaryPair[-1].proxyIdA &&
+			primaryPair->proxyIdB == primaryPair[-1].proxyIdB)
+		{
+			continue;
+		}
 		void* userDataA = m_tree.GetUserData(primaryPair->proxyIdA);
 		void* userDataB = m_tree.GetUserData(primaryPair->proxyIdB);
 

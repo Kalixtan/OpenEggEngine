@@ -26,6 +26,12 @@ dlc_available_packs =
 ; host window has a different aspect ratio. Set false to fill the whole window.
 letterbox = true
 
+; Enable multisample antialiasing when supported.
+msaa = true
+
+; Optional GLSL 1.20 fragment shader, relative to this INI file.
+frame_shader =
+
 [network]
 ; Replacement server root, for example http://127.0.0.1:10061.
 ; Remote servers require HTTPS for sign-in. Plain HTTP is allowed only for

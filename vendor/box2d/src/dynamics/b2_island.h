@@ -51,7 +51,7 @@ public:
 
 	void Solve(b2Profile* profile, const b2TimeStep& step, const b2Vec2& gravity, bool allowSleep);
 
-	void SolveTOI(const b2TimeStep& subStep, int32 toiIndexA, int32 toiIndexB);
+	void SolveTOI(const b2TimeStep& subStep, int32 toiIndexA, int32 toiIndexB, int32 activeCount);
 
 	void Add(b2Body* body)
 	{

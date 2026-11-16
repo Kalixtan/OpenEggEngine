@@ -7,6 +7,7 @@
 #include "gmTableObject.h"
 #include "gmCall.h"
 #include "vector2d_bindings.h"
+#include "sequencer_bindings.h"
 #include "../core/strict_calls.h"
 #include <cstdio>
 #include <cstdlib>
@@ -465,7 +466,10 @@ int GM_CDECL gmf_openConsole(gmThread* a_thread) {
 
 
 int GM_CDECL gmf_resetSimulationTimer(gmThread* a_thread) {
-    GetEngineContext().gameSystem.ResetPlayTimer();
+    (void)a_thread;
+    // Retail also resets two native wall clocks and private accumulators.
+    // The script-visible play timer is separate and is not reset here.
+    ResetSequencerStepTimers();
     return GM_OK;
 }
 int GM_CDECL gmf_getMSAlive(gmThread* a_thread) {
@@ -511,14 +515,15 @@ int GM_CDECL gmf_getRandomAngle(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_getRandomSign(gmThread* a_thread) {
-    a_thread->PushFloat(Random01() < 0.5f ? -1.0f : 1.0f);
+    // Retail maps integer draw 0 to +1 and draw 1 to -1.
+    a_thread->PushFloat(Random01() < 0.5f ? 1.0f : -1.0f);
     return GM_OK;
 }
 
 int GM_CDECL gmf_getRandomSignAndReal(gmThread* a_thread) {
     int n = a_thread->GetNumParams();
     float lo, hi;
-    if (n >= 2) {
+    if (n == 2) {
         GM_FLOAT_OR_INT_PARAM(a, 0, 0.0f);
         GM_FLOAT_OR_INT_PARAM(b, 1, 0.0f);
         lo = a; hi = b;
@@ -528,27 +533,30 @@ int GM_CDECL gmf_getRandomSignAndReal(gmThread* a_thread) {
     } else {
         return GM_EXCEPTION;
     }
-    float sign = (Random01() < 0.5f) ? 1.0f : -1.0f;
+    // Retail draws the magnitude range first, then the 0/1 sign selector.
     float mag = lo + (hi - lo) * Random01();
+    float sign = (Random01() < 0.5f) ? 1.0f : -1.0f;
     a_thread->PushFloat(sign * mag);
     return GM_OK;
 }
 
 int GM_CDECL gmf_getRandomReal(gmThread* a_thread) {
     int n = a_thread->GetNumParams();
-    if (n >= 4) {
+    if (n == 4) {
         GM_FLOAT_OR_INT_PARAM(lo, 0, 0.0f);
         GM_FLOAT_OR_INT_PARAM(hi, 1, 1.0f);
         GM_FLOAT_OR_INT_PARAM(biasLo, 2, 0.0f);
         GM_FLOAT_OR_INT_PARAM(biasHi, 3, 1.0f);
         float t = biasLo + (biasHi - biasLo) * Random01();
         a_thread->PushFloat(lo + (hi - lo) * t);
-    } else if (n >= 2) {
+    } else if (n == 2) {
         GM_FLOAT_OR_INT_PARAM(lo, 0, 0.0f);
         GM_FLOAT_OR_INT_PARAM(hi, 1, 1.0f);
         a_thread->PushFloat(lo + (hi - lo) * Random01());
-    } else {
+    } else if (n == 0) {
         a_thread->PushFloat(Random01());
+    } else {
+        return GM_EXCEPTION;
     }
     return GM_OK;
 }
@@ -761,15 +769,8 @@ int GM_CDECL gmf_Watermelon_Prepare_Screenshot(gmThread* a_thread) {
     if (width < 4 || height < 4) return GM_OK;
     try {
         std::vector<std::uint8_t> rgba(static_cast<std::size_t>(width) * height * 4);
-        GLint previousReadBuffer = GL_BACK, previousPackAlignment = 4;
-        glGetIntegerv(GL_READ_BUFFER, &previousReadBuffer);
-        glGetIntegerv(GL_PACK_ALIGNMENT, &previousPackAlignment);
-        glReadBuffer(GL_BACK);
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-        glPixelStorei(GL_PACK_ALIGNMENT, previousPackAlignment);
-        glReadBuffer(static_cast<GLenum>(previousReadBuffer));
-        capture.Sample(rgba.data(), width, height);
+        if (context.renderer->ReadBackbuffer(0, 0, width, height, rgba.data(), true))
+            capture.Sample(rgba.data(), width, height);
     } catch (const std::bad_alloc&) {
         capture.Clear();
     }

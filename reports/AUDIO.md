@@ -1,10 +1,19 @@
 # Audio test report
 
-Generated: 2026-10-22 13:55 UTC
+Generated: 2026-12-12 17:47 UTC
 
-Matched: **148/148 (100%)** comparable script readings; 4 skipped after retail setup failures; 24 clock-dependent readings excluded. Effect-chain calls without a getter only check completion. This does not test emitted audio or DSP parity.
+Matched: **148/148 (100%)** comparable script readings; 4 skipped after retail setup failures; 24 clock-dependent and 28 pending-retail readings excluded. Effect-chain calls without a getter only check completion. This does not test emitted audio or DSP parity.
 
 Asset probes: tested with user supplied sound. Functions with readings: **69/76**.
+
+## Process update timing
+
+A paired eight-tick PS3/OpenEgg probe checks a playing voice’s speed ramp in
+process `update` and `postUpdate`, including pause and a ramp change. Both
+engines match all 16 speed observations after moving the audio manager update
+after `postUpdate`. Before the change, all eight post-update observations were
+one audio tick ahead. The voice was valid on both engines; this does not test
+waveforms, asynchronous playback timing, or every pause condition.
 
 ## Retail setup warnings
 
@@ -13,84 +22,84 @@ Asset probes: tested with user supplied sound. Functions with readings: **69/76*
 
 ## Per function
 
-| Function | Matched | Compared | Setup skip | Clock | Status |
-| --- | ---: | ---: | ---: | ---: | --- |
-| `Audio.checkDiracPoolIntegrity` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.createEffectChain` | 4 | 4 | 0 | 0 | PASS |
-| `Audio.fadeOutVoice` | 3 | 3 | 0 | 0 | PASS |
-| `Audio.freeEffectChain` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.freeSoundEffect` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.getAllVoices` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.getDefaultBaseNote` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.getFreeMemory` | 0 | 0 | 0 | 0 | untested |
-| `Audio.getFrequencyMultiplier` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.getMasterEffectChain` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.getMasterVolume` | 4 | 4 | 0 | 0 | PASS |
-| `Audio.getMusicVolume` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.getNumDiracDSPChannelsUsed` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.getNumDiracDSPs` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.getNumDiracDSPsFree` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.getNumDiracDSPsUsed` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.getRetriggerTime` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.getSFXVolume` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.getSoundLength` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.getVoiceLength` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.getVoicePosition` | 4 | 4 | 0 | 1 | PASS |
-| `Audio.getVoiceSpeed` | 5 | 5 | 0 | 0 | PASS |
-| `Audio.getVoiceVolume` | 4 | 4 | 0 | 0 | PASS |
-| `Audio.hack_setEnabled` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.isPlayingScript` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.isRecording` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.isRecordingScript` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.isRetriggering` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.isVoicePaused` | 4 | 4 | 0 | 0 | PASS |
-| `Audio.isVoiceValid` | 5 | 5 | 0 | 0 | PASS |
-| `Audio.loadSampleList` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.loadScriptFromFile` | 0 | 0 | 0 | 0 | untested |
-| `Audio.loadSound` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.loadSoundSlicker` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.onVoiceEndFreeEffectChain` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.onVoiceEndFreeSoundEffect` | 0 | 0 | 0 | 0 | untested |
-| `Audio.playSound` | 11 | 11 | 0 | 11 | PASS |
-| `Audio.playSoundSlicker` | 0 | 0 | 2 | 0 | SKIP |
-| `Audio.playStream` | 2 | 2 | 2 | 0 | PASS |
-| `Audio.saveScriptToFile` | 0 | 0 | 0 | 0 | untested |
-| `Audio.setFrequencyMultiplier` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.setMasterVolume` | 3 | 3 | 0 | 0 | PASS |
-| `Audio.setMusicVolume` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.setRetriggerTime` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.setSFXVolume` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.setVoiceGateTime` | 7 | 7 | 0 | 0 | PASS |
-| `Audio.setVoiceLoop` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.setVoiceLoopCount` | 2 | 2 | 0 | 12 | PASS |
-| `Audio.setVoiceNote` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.setVoicePan` | 0 | 0 | 0 | 0 | untested |
-| `Audio.setVoicePause` | 4 | 4 | 0 | 0 | PASS |
-| `Audio.setVoicePitchBend` | 3 | 3 | 0 | 0 | PASS |
-| `Audio.setVoicePosition` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.setVoiceSpeed` | 2 | 2 | 0 | 0 | PASS |
-| `Audio.setVoiceVolume` | 3 | 3 | 0 | 0 | PASS |
-| `Audio.spawnSoundSlicker` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.startPlayingScript` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.startRecording` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.startRecordingScript` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.startRetriggering` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.stopAllVoices` | 5 | 5 | 0 | 0 | PASS |
-| `Audio.stopPlayingScript` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.stopRecording` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.stopRecordingScript` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.stopRetriggering` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.stopVoice` | 7 | 7 | 0 | 0 | PASS |
-| `Audio.unloadAllSounds` | 1 | 1 | 0 | 0 | PASS |
-| `Audio.unloadSound` | 3 | 3 | 0 | 0 | PASS |
-| `EffectChain.addEffect` | 2 | 2 | 0 | 0 | PASS |
-| `EffectChain.addEffectChain` | 0 | 0 | 0 | 0 | untested |
-| `EffectChain.addVoice` | 0 | 0 | 0 | 0 | untested |
-| `EffectChain.freeAllChildEffectChains` | 1 | 1 | 0 | 0 | PASS |
-| `EffectChain.freeAllChildEffects` | 1 | 1 | 0 | 0 | PASS |
-| `SoundEffect.getType` | 1 | 1 | 0 | 0 | PASS |
-| `SoundEffect.setBypass` | 1 | 1 | 0 | 0 | PASS |
-| `SoundEffect.setParam` | 1 | 1 | 0 | 0 | PASS |
+| Function | Matched | Compared | Setup skip | Clock | Pending | Status |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `Audio.checkDiracPoolIntegrity` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.createEffectChain` | 4 | 4 | 0 | 0 | 0 | PASS |
+| `Audio.fadeOutVoice` | 3 | 3 | 0 | 0 | 0 | PASS |
+| `Audio.freeEffectChain` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.freeSoundEffect` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.getAllVoices` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.getDefaultBaseNote` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.getFreeMemory` | 0 | 0 | 0 | 0 | 0 | untested |
+| `Audio.getFrequencyMultiplier` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.getMasterEffectChain` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.getMasterVolume` | 4 | 4 | 0 | 0 | 0 | PASS |
+| `Audio.getMusicVolume` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.getNumDiracDSPChannelsUsed` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.getNumDiracDSPs` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.getNumDiracDSPsFree` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.getNumDiracDSPsUsed` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.getRetriggerTime` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.getSFXVolume` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.getSoundLength` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.getVoiceLength` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.getVoicePosition` | 4 | 4 | 0 | 1 | 0 | PASS |
+| `Audio.getVoiceSpeed` | 5 | 5 | 0 | 0 | 0 | PASS |
+| `Audio.getVoiceVolume` | 4 | 4 | 0 | 0 | 0 | PASS |
+| `Audio.hack_setEnabled` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.isPlayingScript` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.isRecording` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.isRecordingScript` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.isRetriggering` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.isVoicePaused` | 4 | 4 | 0 | 0 | 0 | PASS |
+| `Audio.isVoiceValid` | 5 | 5 | 0 | 0 | 0 | PASS |
+| `Audio.loadSampleList` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.loadScriptFromFile` | 0 | 0 | 0 | 0 | 0 | untested |
+| `Audio.loadSound` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.loadSoundSlicker` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.onVoiceEndFreeEffectChain` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.onVoiceEndFreeSoundEffect` | 0 | 0 | 0 | 0 | 0 | untested |
+| `Audio.playSound` | 11 | 11 | 0 | 11 | 0 | PASS |
+| `Audio.playSoundSlicker` | 0 | 0 | 2 | 0 | 0 | SKIP |
+| `Audio.playStream` | 2 | 2 | 2 | 0 | 0 | PASS |
+| `Audio.saveScriptToFile` | 0 | 0 | 0 | 0 | 0 | untested |
+| `Audio.setFrequencyMultiplier` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.setMasterVolume` | 3 | 3 | 0 | 0 | 0 | PASS |
+| `Audio.setMusicVolume` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.setRetriggerTime` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.setSFXVolume` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.setVoiceGateTime` | 7 | 7 | 0 | 0 | 0 | PASS |
+| `Audio.setVoiceLoop` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.setVoiceLoopCount` | 2 | 2 | 0 | 12 | 0 | PASS |
+| `Audio.setVoiceNote` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.setVoicePan` | 0 | 0 | 0 | 0 | 0 | untested |
+| `Audio.setVoicePause` | 4 | 4 | 0 | 0 | 0 | PASS |
+| `Audio.setVoicePitchBend` | 3 | 3 | 0 | 0 | 0 | PASS |
+| `Audio.setVoicePosition` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.setVoiceSpeed` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `Audio.setVoiceVolume` | 3 | 3 | 0 | 0 | 0 | PASS |
+| `Audio.spawnSoundSlicker` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.startPlayingScript` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.startRecording` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.startRecordingScript` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.startRetriggering` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.stopAllVoices` | 5 | 5 | 0 | 0 | 0 | PASS |
+| `Audio.stopPlayingScript` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.stopRecording` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.stopRecordingScript` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.stopRetriggering` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.stopVoice` | 7 | 7 | 0 | 0 | 28 | PENDING |
+| `Audio.unloadAllSounds` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `Audio.unloadSound` | 3 | 3 | 0 | 0 | 0 | PASS |
+| `EffectChain.addEffect` | 2 | 2 | 0 | 0 | 0 | PASS |
+| `EffectChain.addEffectChain` | 0 | 0 | 0 | 0 | 0 | untested |
+| `EffectChain.addVoice` | 0 | 0 | 0 | 0 | 0 | untested |
+| `EffectChain.freeAllChildEffectChains` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `EffectChain.freeAllChildEffects` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `SoundEffect.getType` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `SoundEffect.setBypass` | 1 | 1 | 0 | 0 | 0 | PASS |
+| `SoundEffect.setParam` | 1 | 1 | 0 | 0 | 0 | PASS |
 
 ## Readings
 
@@ -218,11 +227,19 @@ Asset probes: tested with user supplied sound. Functions with readings: **69/76*
 | `Audio.fadeOutVoice` | Audio.fadeOutVoice.active | `1` | `1` | PASS |
 | `Audio.stopVoice` | Audio.stopVoice.timedActive | `1` | `1` | PASS |
 | `Audio.stopVoice` | Audio.stopVoice.fadeActive | `1` | `1` | PASS |
+| `Audio.stopVoice` | Audio.stopVoice.zero.active | `None` | `1` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.negative.active | `None` | `1` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortFloat.active | `None` | `1` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortInt.active | `None` | `1` | PENDING |
 | `Audio.playSound` | Audio.playSound.naturalStart | `1` | `1` | PASS |
 | `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.active | `1` | `1` | PASS |
 | `Audio.setVoicePause` | Audio.setVoicePause.active | `1` | `1` | PASS |
 | `Audio.onVoiceEndFreeEffectChain` | Audio.onVoiceEndFreeEffectChain.pending | `1` | `1` | PASS |
 | `Audio.unloadSound` | Audio.unloadSound.activeVoice | `1` | `1` | PASS |
+| `Audio.stopVoice` | Audio.stopVoice.zero.t1 | `None` | `1` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.negative.t1 | `None` | `1` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortFloat.t1 | `None` | `0` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortInt.t1 | `None` | `0` | PENDING |
 | `Audio.fadeOutVoice` | Audio.fadeOutVoice.after1 | `1` | `1` | PASS |
 | `Audio.stopVoice` | Audio.stopVoice.timedAfter1 | `1` | `1` | PASS |
 | `Audio.stopVoice` | Audio.stopVoice.fadeAfter1 | `1` | `1` | PASS |
@@ -231,29 +248,49 @@ Asset probes: tested with user supplied sound. Functions with readings: **69/76*
 | `Audio.playSound` | Audio.playSound.natural.valid1 | `0` | `1` | CLOCK |
 | `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.position1 | `0` | `16` | CLOCK |
 | `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.valid1 | `0` | `1` | CLOCK |
-| `Audio.playSound` | Audio.playSound.natural.position2 | `0` | `33` | CLOCK |
+| `Audio.stopVoice` | Audio.stopVoice.zero.t2 | `None` | `1` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.negative.t2 | `None` | `1` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortFloat.t2 | `None` | `0` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortInt.t2 | `None` | `0` | PENDING |
+| `Audio.playSound` | Audio.playSound.natural.position2 | `0` | `32` | CLOCK |
 | `Audio.playSound` | Audio.playSound.natural.valid2 | `0` | `1` | CLOCK |
-| `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.position2 | `0` | `33` | CLOCK |
+| `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.position2 | `0` | `32` | CLOCK |
 | `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.valid2 | `0` | `1` | CLOCK |
+| `Audio.stopVoice` | Audio.stopVoice.zero.t3 | `None` | `1` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.negative.t3 | `None` | `1` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortFloat.t3 | `None` | `0` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortInt.t3 | `None` | `0` | PENDING |
 | `Audio.getVoicePosition` | Audio.getVoicePosition.pausedHeld | `0` | `0` | PASS |
 | `Audio.setVoicePause` | Audio.setVoicePause.resumed | `0` | `0` | PASS |
-| `Audio.playSound` | Audio.playSound.natural.position3 | `0` | `49` | CLOCK |
+| `Audio.playSound` | Audio.playSound.natural.position3 | `0` | `48` | CLOCK |
 | `Audio.playSound` | Audio.playSound.natural.valid3 | `0` | `1` | CLOCK |
-| `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.position3 | `0` | `49` | CLOCK |
+| `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.position3 | `0` | `48` | CLOCK |
 | `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.valid3 | `0` | `1` | CLOCK |
+| `Audio.stopVoice` | Audio.stopVoice.zero.t4 | `None` | `1` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.negative.t4 | `None` | `1` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortFloat.t4 | `None` | `0` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortInt.t4 | `None` | `0` | PENDING |
 | `Audio.getVoicePosition` | Audio.getVoicePosition.resumed | `15` | `16` | CLOCK |
 | `Audio.playSound` | Audio.playSound.naturalBeforeEnd | `0` | `1` | CLOCK |
-| `Audio.playSound` | Audio.playSound.natural.position4 | `0` | `66` | CLOCK |
-| `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.position4 | `0` | `66` | CLOCK |
+| `Audio.playSound` | Audio.playSound.natural.position4 | `0` | `64` | CLOCK |
+| `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.position4 | `0` | `64` | CLOCK |
 | `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.valid4 | `0` | `1` | CLOCK |
-| `Audio.playSound` | Audio.playSound.natural.position5 | `0` | `83` | CLOCK |
+| `Audio.stopVoice` | Audio.stopVoice.zero.t5 | `None` | `0` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.negative.t5 | `None` | `0` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortFloat.t5 | `None` | `0` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortInt.t5 | `None` | `0` | PENDING |
+| `Audio.playSound` | Audio.playSound.natural.position5 | `0` | `80` | CLOCK |
 | `Audio.playSound` | Audio.playSound.natural.valid5 | `0` | `1` | CLOCK |
-| `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.position5 | `0` | `83` | CLOCK |
+| `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.position5 | `0` | `80` | CLOCK |
 | `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.valid5 | `0` | `1` | CLOCK |
+| `Audio.stopVoice` | Audio.stopVoice.zero.t6 | `None` | `0` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.negative.t6 | `None` | `0` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortFloat.t6 | `None` | `0` | PENDING |
+| `Audio.stopVoice` | Audio.stopVoice.shortInt.t6 | `None` | `0` | PENDING |
 | `Audio.playSound` | Audio.playSound.naturalEnd | `0` | `0` | PASS |
 | `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.secondPass | `0` | `1` | CLOCK |
 | `Audio.playSound` | Audio.playSound.natural.position6 | `0` | `0` | CLOCK |
-| `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.position6 | `0` | `12` | CLOCK |
+| `Audio.setVoiceLoopCount` | Audio.setVoiceLoopCount.position6 | `0` | `8` | CLOCK |
 | `Audio.fadeOutVoice` | Audio.fadeOutVoice.complete | `0` | `0` | PASS |
 | `Audio.stopVoice` | Audio.stopVoice.timedComplete | `0` | `0` | PASS |
 | `Audio.stopVoice` | Audio.stopVoice.fadeComplete | `0` | `0` | PASS |

@@ -6,6 +6,23 @@
 
 namespace {
 
+// Retail FUN_00194484/FUN_00194494 access two effect-state bytes.
+bool g_gameEffects[2] = {};
+
+int GM_CDECL gmf_GAME_IsEffectOn(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    const int id = a_thread->Param(0).m_value.m_int;
+    a_thread->PushInt(id >= 0 && id < 2 && g_gameEffects[id] ? 1 : 0);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_GAME_SetIsEffectOn(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(2);
+    const int id = a_thread->Param(0).m_value.m_int;
+    if (id >= 0 && id < 2) g_gameEffects[id] = a_thread->Param(1).m_value.m_int != 0;
+    return GM_OK;
+}
+
 int GM_CDECL gmf_NOTES_GetNoteNumber(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
     GM_STRING_PARAM(name, 0, "");
@@ -44,29 +61,36 @@ int GM_CDECL gmf_NOTES_GetNoteNumber(gmThread* a_thread) {
 
 } // namespace
 
+bool GameEffectEnabled(int id) { return id >= 0 && id < 2 && g_gameEffects[id]; }
+
 void RegisterConstantsBindings(gmMachine& a_machine) {
     gmTableObject* g = a_machine.GetGlobals();
     a_machine.RegisterLibraryFunction("NOTES_GetNoteNumber", gmf_NOTES_GetNoteNumber);
+    a_machine.RegisterLibraryFunction("GAME_IsEffectOn", gmf_GAME_IsEffectOn);
+    a_machine.RegisterLibraryFunction("GAME_SetIsEffectOn", gmf_GAME_SetIsEffectOn);
+    g->Set(&a_machine, "GAMEBOY_EFFECTID", gmVariable((gmint)0));
+    g->Set(&a_machine, "GROUND_OUTLINES_EFFECTID", gmVariable((gmint)1));
+    g->Set(&a_machine, "NUM_EFFECTS", gmVariable((gmint)2));
 
     g->Set(&a_machine, "STEP_OFF", gmVariable((gmint)0));
     g->Set(&a_machine, "STEP_ON", gmVariable((gmint)1));
     g->Set(&a_machine, "STEP_SUSTAIN", gmVariable((gmint)2));
 
     g->Set(&a_machine, "SOUNDEFFECTTYPE_LOWPASS", gmVariable((gmint)3));
-    g->Set(&a_machine, "SOUNDEFFECTTYPE_LOWPASSSIMPLE", gmVariable((gmint)20));
+    g->Set(&a_machine, "SOUNDEFFECTTYPE_LOWPASSSIMPLE", gmVariable((gmint)18));
     g->Set(&a_machine, "SOUNDEFFECTTYPE_LOWPASSIT", gmVariable((gmint)4));
     g->Set(&a_machine, "SOUNDEFFECTTYPE_HIGHPASS", gmVariable((gmint)5));
     g->Set(&a_machine, "SOUNDEFFECTTYPE_ECHO", gmVariable((gmint)6));
-    g->Set(&a_machine, "SOUNDEFFECTTYPE_ECHOIT", gmVariable((gmint)17));
+    g->Set(&a_machine, "SOUNDEFFECTTYPE_ECHOIT", gmVariable((gmint)15));
     g->Set(&a_machine, "SOUNDEFFECTTYPE_FLANGE", gmVariable((gmint)7));
     g->Set(&a_machine, "SOUNDEFFECTTYPE_DISTORTION", gmVariable((gmint)8));
     g->Set(&a_machine, "SOUNDEFFECTTYPE_NORMALIZE", gmVariable((gmint)9));
-    g->Set(&a_machine, "SOUNDEFFECTTYPE_PITCHSHIFT", gmVariable((gmint)12));
-    g->Set(&a_machine, "SOUNDEFFECTTYPE_CHORUS", gmVariable((gmint)13));
-    g->Set(&a_machine, "SOUNDEFFECTTYPE_SFXREVERB", gmVariable((gmint)19));
-    g->Set(&a_machine, "SOUNDEFFECTTYPE_COMPRESSOR", gmVariable((gmint)18));
-    g->Set(&a_machine, "SOUNDEFFECTTYPE_DELAY", gmVariable((gmint)21));
-    g->Set(&a_machine, "SOUNDEFFECTTYPE_TREMOLO", gmVariable((gmint)22));
+    g->Set(&a_machine, "SOUNDEFFECTTYPE_PITCHSHIFT", gmVariable((gmint)11));
+    g->Set(&a_machine, "SOUNDEFFECTTYPE_CHORUS", gmVariable((gmint)12));
+    g->Set(&a_machine, "SOUNDEFFECTTYPE_SFXREVERB", gmVariable((gmint)17));
+    g->Set(&a_machine, "SOUNDEFFECTTYPE_COMPRESSOR", gmVariable((gmint)16));
+    g->Set(&a_machine, "SOUNDEFFECTTYPE_DELAY", gmVariable((gmint)19));
+    g->Set(&a_machine, "SOUNDEFFECTTYPE_TREMOLO", gmVariable((gmint)20));
     g->Set(&a_machine, "SOUNDEFFECTTYPE_TIMESTRETCH", gmVariable((gmint)0x10000));
 
     g->Set(&a_machine, "FILTER_CUTOFF", gmVariable((gmint)0));
@@ -185,24 +209,24 @@ void RegisterConstantsBindings(gmMachine& a_machine) {
     g->Set(&a_machine, "CLEAR_Z", gmVariable((gmfloat)-8.0f));
     g->Set(&a_machine, "KEYBOARD_Z", gmVariable((gmfloat)40.0f));
 
-    g->Set(&a_machine, "VIDEOPARAMS_NEVER", gmVariable((gmint)0));
-    g->Set(&a_machine, "VIDEOPARAMS_LESS", gmVariable((gmint)1));
-    g->Set(&a_machine, "VIDEOPARAMS_EQUAL", gmVariable((gmint)2));
-    g->Set(&a_machine, "VIDEOPARAMS_LEQUAL", gmVariable((gmint)3));
-    g->Set(&a_machine, "VIDEOPARAMS_GREATER", gmVariable((gmint)4));
-    g->Set(&a_machine, "VIDEOPARAMS_NOTEQUAL", gmVariable((gmint)5));
-    g->Set(&a_machine, "VIDEOPARAMS_GEQUAL", gmVariable((gmint)6));
-    g->Set(&a_machine, "VIDEOPARAMS_ALWAYS", gmVariable((gmint)7));
-    g->Set(&a_machine, "VIDEOPARAMS_DISABLE", gmVariable((gmint)8));
+    g->Set(&a_machine, "VIDEOPARAMS_NEVER", gmVariable((gmint)7));
+    g->Set(&a_machine, "VIDEOPARAMS_LESS", gmVariable((gmint)8));
+    g->Set(&a_machine, "VIDEOPARAMS_EQUAL", gmVariable((gmint)12));
+    g->Set(&a_machine, "VIDEOPARAMS_LEQUAL", gmVariable((gmint)9));
+    g->Set(&a_machine, "VIDEOPARAMS_GREATER", gmVariable((gmint)10));
+    g->Set(&a_machine, "VIDEOPARAMS_NOTEQUAL", gmVariable((gmint)13));
+    g->Set(&a_machine, "VIDEOPARAMS_GEQUAL", gmVariable((gmint)11));
+    g->Set(&a_machine, "VIDEOPARAMS_ALWAYS", gmVariable((gmint)14));
+    g->Set(&a_machine, "VIDEOPARAMS_DISABLE", gmVariable((gmint)0));
 
-    g->Set(&a_machine, "VIDEOPARAMS_KEEP", gmVariable((gmint)100));
-    g->Set(&a_machine, "VIDEOPARAMS_REPLACE", gmVariable((gmint)101));
-    g->Set(&a_machine, "VIDEOPARAMS_INCR", gmVariable((gmint)102));
-    g->Set(&a_machine, "VIDEOPARAMS_DECR", gmVariable((gmint)103));
-    g->Set(&a_machine, "VIDEOPARAMS_INVERT", gmVariable((gmint)104));
+    g->Set(&a_machine, "VIDEOPARAMS_KEEP", gmVariable((gmint)1));
+    g->Set(&a_machine, "VIDEOPARAMS_REPLACE", gmVariable((gmint)3));
+    g->Set(&a_machine, "VIDEOPARAMS_INCR", gmVariable((gmint)4));
+    g->Set(&a_machine, "VIDEOPARAMS_DECR", gmVariable((gmint)5));
+    g->Set(&a_machine, "VIDEOPARAMS_INVERT", gmVariable((gmint)6));
     g->Set(&a_machine, "VIDEOPARAMS_INCR_WRAP", gmVariable((gmint)105));
     g->Set(&a_machine, "VIDEOPARAMS_DECR_WRAP", gmVariable((gmint)106));
-    g->Set(&a_machine, "VIDEOPARAMS_ZERO", gmVariable((gmint)107));
+    g->Set(&a_machine, "VIDEOPARAMS_ZERO", gmVariable((gmint)2));
 
     // Retail drawList.clear(mode) consumes four independent mode bits in
     // GE3_Internal_DrawListReplayCommands: bit 0 selects colour writes, bit 1

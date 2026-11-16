@@ -310,7 +310,9 @@ void b2Island::Solve(b2Profile* profile, const b2TimeStep& step, const b2Vec2& g
 
 		// Integrate
 		c = FusedAdvance(c, h, v);
-		a += h * w;
+		// PS3 FUN_00157bd8 uses `fmadds dt, angularVelocity, angle` at
+		// 0x00158014 before storing the new angle at 0x00158024.
+		a = std::fma(h, w, a);
 
 		m_positions[i].c = c;
 		m_positions[i].a = a;
@@ -320,7 +322,6 @@ void b2Island::Solve(b2Profile* profile, const b2TimeStep& step, const b2Vec2& g
 
 	// Solve position constraints
 	timer.Reset();
-	bool positionSolved = false;
 	for (int32 i = 0; i < step.positionIterations; ++i)
 	{
 		bool contactsOkay = contactSolver.SolvePositionConstraints();
@@ -335,7 +336,6 @@ void b2Island::Solve(b2Profile* profile, const b2TimeStep& step, const b2Vec2& g
 		if (contactsOkay && jointsOkay)
 		{
 			// Exit early if the position errors are small.
-			positionSolved = true;
 			break;
 		}
 	}
@@ -398,7 +398,8 @@ void b2Island::Solve(b2Profile* profile, const b2TimeStep& step, const b2Vec2& g
 			}
 		}
 
-		if (minSleepTime >= b2_timeToSleep && positionSolved)
+		// Retail 0x158260 checks sleep time without gating on position solving.
+		if (minSleepTime >= b2_timeToSleep)
 		{
 			for (int32 i = 0; i < m_bodyCount; ++i)
 			{
@@ -409,7 +410,7 @@ void b2Island::Solve(b2Profile* profile, const b2TimeStep& step, const b2Vec2& g
 	}
 }
 
-void b2Island::SolveTOI(const b2TimeStep& subStep, int32 toiIndexA, int32 toiIndexB)
+void b2Island::SolveTOI(const b2TimeStep& subStep, int32 toiIndexA, int32 toiIndexB, int32 activeCount)
 {
 	b2Assert(toiIndexA < m_bodyCount);
 	b2Assert(toiIndexB < m_bodyCount);
@@ -429,67 +430,26 @@ void b2Island::SolveTOI(const b2TimeStep& subStep, int32 toiIndexA, int32 toiInd
 	contactSolverDef.count = m_contactCount;
 	contactSolverDef.allocator = m_allocator;
 	contactSolverDef.step = subStep;
+	contactSolverDef.retainManifoldImpulses = true;
 	contactSolverDef.positions = m_positions;
 	contactSolverDef.velocities = m_velocities;
 	b2ContactSolver contactSolver(&contactSolverDef);
-
-	// Solve position constraints.
-	for (int32 i = 0; i < subStep.positionIterations; ++i)
-	{
-		bool contactsOkay = contactSolver.SolveTOIPositionConstraints(toiIndexA, toiIndexB);
-		if (contactsOkay)
-		{
-			break;
-		}
-	}
-
-#if 0
-	// Is the new position really safe?
-	for (int32 i = 0; i < m_contactCount; ++i)
-	{
-		b2Contact* c = m_contacts[i];
-		b2Fixture* fA = c->GetFixtureA();
-		b2Fixture* fB = c->GetFixtureB();
-
-		b2Body* bA = fA->GetBody();
-		b2Body* bB = fB->GetBody();
-
-		int32 indexA = c->GetChildIndexA();
-		int32 indexB = c->GetChildIndexB();
-
-		b2DistanceInput input;
-		input.proxyA.Set(fA->GetShape(), indexA);
-		input.proxyB.Set(fB->GetShape(), indexB);
-		input.transformA = bA->GetTransform();
-		input.transformB = bB->GetTransform();
-		input.useRadii = false;
-
-		b2DistanceOutput output;
-		b2SimplexCache cache;
-		cache.count = 0;
-		b2Distance(&output, &cache, &input);
-
-		if (output.distance == 0 || cache.count == 3)
-		{
-			cache.count += 0;
-		}
-	}
-#endif
-
-	// Leap of faith to new safe state.
-	m_bodies[toiIndexA]->m_sweep.c0 = m_positions[toiIndexA].c;
-	m_bodies[toiIndexA]->m_sweep.a0 = m_positions[toiIndexA].a;
-	m_bodies[toiIndexB]->m_sweep.c0 = m_positions[toiIndexB].c;
-	m_bodies[toiIndexB]->m_sweep.a0 = m_positions[toiIndexB].a;
 
 	// No warm starting is needed for TOI events because warm
 	// starting impulses were applied in the discrete solver.
 	contactSolver.InitializeVelocityConstraints();
 
+	b2SolverData solverData;
+	solverData.step = subStep;
+	solverData.positions = m_positions;
+	solverData.velocities = m_velocities;
+	for (int32 i=0; i<m_jointCount; ++i) m_joints[i]->InitVelocityConstraints(solverData);
+
 	// Solve velocity constraints.
 	for (int32 i = 0; i < subStep.velocityIterations; ++i)
 	{
 		contactSolver.SolveVelocityConstraints();
+		for (int32 j=0; j<m_jointCount; ++j) m_joints[j]->SolveVelocityConstraints(solverData);
 	}
 
 	// Don't store the TOI contact forces for warm starting
@@ -504,6 +464,9 @@ void b2Island::SolveTOI(const b2TimeStep& subStep, int32 toiIndexA, int32 toiInd
 		float a = m_positions[i].a;
 		b2Vec2 v = m_velocities[i].v;
 		float w = m_velocities[i].w;
+
+		// Constraints can reference bodies outside the active island.
+		if (i >= activeCount || m_bodies[i]->m_type == b2_staticBody) continue;
 
 		// Check for large velocities
 		b2Vec2 translation = h * v;
@@ -522,19 +485,33 @@ void b2Island::SolveTOI(const b2TimeStep& subStep, int32 toiIndexA, int32 toiInd
 
 		// Integrate
 		c = FusedAdvance(c, h, v);
-		a += h * w;
+		a = fmaf(h, w, a);
 
 		m_positions[i].c = c;
 		m_positions[i].a = a;
 		m_velocities[i].v = v;
 		m_velocities[i].w = w;
 
-		// Sync bodies
+	}
+
+	for (int32 i = 0; i < subStep.positionIterations; ++i)
+	{
+		bool contactsOkay = contactSolver.SolvePositionConstraints(0.75f);
+		bool jointsOkay = true;
+		for (int32 j=0; j<m_jointCount; ++j) jointsOkay = m_joints[j]->SolvePositionConstraints(solverData) && jointsOkay;
+		if (contactsOkay && jointsOkay) break;
+	}
+	for (int32 i = 0; i < m_bodyCount; ++i)
+	{
 		b2Body* body = m_bodies[i];
-		body->m_sweep.c = c;
-		body->m_sweep.a = a;
-		body->m_linearVelocity = v;
-		body->m_angularVelocity = w;
+		if (i < activeCount && body->m_type != b2_staticBody) {
+			body->m_sweep.c0 = body->m_sweep.c;
+			body->m_sweep.a0 = body->m_sweep.a;
+		}
+		body->m_sweep.c = m_positions[i].c;
+		body->m_sweep.a = m_positions[i].a;
+		body->m_linearVelocity = m_velocities[i].v;
+		body->m_angularVelocity = m_velocities[i].w;
 		body->SynchronizeTransform();
 	}
 

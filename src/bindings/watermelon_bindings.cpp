@@ -3,7 +3,7 @@
 #include "gmTableObject.h"
 #include "gmStringObject.h"
 #include "../core/network_client.h"
-#include "../core/save_data.h"
+#include "savedata_bindings.h"
 #include "../core/system_config.h"
 #include "../core/engine_context.h"
 #include "../core/file_helper.h"
@@ -1052,29 +1052,13 @@ int GM_CDECL gmf_GetContentImage(gmThread* a_thread) {
     return GM_OK;
 }
 
-bool ReadPublishTicket(gmMachine& machine, const gmVariable& ticket, std::string& data) {
-    if (ticket.m_type != GM_TABLE) return false;
-    auto* table = static_cast<gmTableObject*>(machine.GetObject(ticket.m_value.m_ref));
-    if (!table) return false;
-    const gmVariable filename = table->Get(&machine, "filename");
-    const gmVariable size = table->Get(&machine, "size");
-    const gmVariable error = table->Get(&machine, "error");
-    if (filename.m_type != GM_STRING || size.m_type != GM_INT || size.m_value.m_int < 0 ||
-        (error.m_type == GM_INT && error.m_value.m_int != 0)) return false;
-    auto* name = static_cast<gmStringObject*>(machine.GetObject(filename.m_value.m_ref));
-    if (!name || !SaveData::ReadFile(name->GetString(), data) || static_cast<size_t>(size.m_value.m_int) > data.size()) return false;
-    data.resize(static_cast<size_t>(size.m_value.m_int));
-    return true;
-}
-
 int GM_CDECL gmf_PublishLevel(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(10);
-    gmMachine& machine = *a_thread->GetMachine();
     if (!g_networkClient || !g_networkClient->IdentityReady()) { a_thread->PushInt(0); return GM_OK; }
     std::string level, image, sound, title, description, levelId, versionId;
-    if (!ReadPublishTicket(machine, a_thread->Param(3), level) ||
-        !ReadPublishTicket(machine, a_thread->Param(4), image) ||
-        !ReadPublishTicket(machine, a_thread->Param(5), sound) ||
+    if (!ReadSaveTicketBytes(a_thread->Param(3), level) ||
+        !ReadSaveTicketBytes(a_thread->Param(4), image) ||
+        !ReadSaveTicketBytes(a_thread->Param(5), sound) ||
         !ReadOptionalString(a_thread, 6, title) || !ReadOptionalString(a_thread, 7, description)) {
         a_thread->PushInt(0); return GM_OK;
     }

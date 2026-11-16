@@ -4,6 +4,7 @@
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 namespace {
 
@@ -164,6 +165,13 @@ int GM_CDECL gmf_FindCircleCircleIntersection(gmThread* a_thread) {
         GM_EXCEPTION_MSG("MATHUTIL_FindCircleCircleIntersection: expecting 5 or 7 params");
         return GM_EXCEPTION;
     }
+    // The PS3 wrapper reads each scalar payload as float without converting integers.
+    auto scalar = [a_thread](int index) {
+        const gmVariable value = a_thread->Param(index);
+        float result;
+        std::memcpy(&result, &value.m_value, sizeof(result));
+        return result;
+    };
     float c1x, c1y, c2x, c2y;
     float r1, r2;
     gmTableObject* out;
@@ -172,26 +180,18 @@ int GM_CDECL gmf_FindCircleCircleIntersection(gmThread* a_thread) {
             GM_EXCEPTION_MSG("MATHUTIL_FindCircleCircleIntersection: expecting vector2D params");
             return GM_EXCEPTION;
         }
-        GM_FLOAT_OR_INT_PARAM(radius1, 1, 0.0f);
-        GM_FLOAT_OR_INT_PARAM(radius2, 3, 0.0f);
         GM_CHECK_TABLE_PARAM(output, 4);
-        r1 = radius1;
-        r2 = radius2;
+        r1 = scalar(1);
+        r2 = scalar(3);
         out = output;
     } else {
-        GM_FLOAT_OR_INT_PARAM(center1X, 0, 0.0f);
-        GM_FLOAT_OR_INT_PARAM(center1Y, 1, 0.0f);
-        GM_FLOAT_OR_INT_PARAM(radius1, 2, 0.0f);
-        GM_FLOAT_OR_INT_PARAM(center2X, 3, 0.0f);
-        GM_FLOAT_OR_INT_PARAM(center2Y, 4, 0.0f);
-        GM_FLOAT_OR_INT_PARAM(radius2, 5, 0.0f);
         GM_CHECK_TABLE_PARAM(output, 6);
-        c1x = center1X;
-        c1y = center1Y;
-        c2x = center2X;
-        c2y = center2Y;
-        r1 = radius1;
-        r2 = radius2;
+        c1x = scalar(0);
+        c1y = scalar(1);
+        r1 = scalar(2);
+        c2x = scalar(3);
+        c2y = scalar(4);
+        r2 = scalar(5);
         out = output;
     }
 

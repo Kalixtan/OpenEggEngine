@@ -1,11 +1,14 @@
+#include "entity_handle.h"
 #include "gmThread.h"
 #include "script_compat_bindings.h"
 #include "gmTableObject.h"
 #include "gmCall.h"
 #include "../core/engine_context.h"
+#include "../core/strict_calls.h"
 #include "vector2d_bindings.h"
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -51,11 +54,9 @@ int GM_CDECL gmf_RANDOM_GetRandomBoolean(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_REALPOINT(gmThread* a_thread) {
-    GM_CHECK_NUM_PARAMS(2);
-    GM_FLOAT_OR_INT_PARAM(x, 0, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(y, 1, 0.0f);
-    a_thread->Push(MakeRealPoint(*a_thread->GetMachine(), x, y));
-    return GM_OK;
+    if (StrictCalls::GetMode() != StrictCalls::Mode::Off)
+        std::fputs("[strict] REALPOINT() raises a GameMonkey exception on PS3.\n", stderr);
+    return GM_EXCEPTION;
 }
 
 static int g_alarmIDCounter = 0;
@@ -222,7 +223,9 @@ void EnsureAlarmHandleType(gmMachine& a_machine) {
 }
 
 int GM_CDECL gmf_ALARM(gmThread* a_thread) {
-    GM_CHECK_NUM_PARAMS(0);
+    // Retail accepts zero, one, or two arguments. The native wrapper reads
+    // the first value as the interval and ignores a second argument.
+    if (a_thread->GetNumParams() > 2) return GM_EXCEPTION;
     AlarmHandleData* handle = new AlarmHandleData();
     handle->standalone = true;
     if (a_thread->GetNumParams() >= 1) {
@@ -246,7 +249,7 @@ gmVariable MakeAlarmHandle(gmMachine& a_machine, const gmVariable& a_owner, int 
 // getAlarm(id) call later, but returning a real handle here (rather than
 // null) costs nothing and matches retail's own `ALARM(...)`-return shape.
 int GM_CDECL gmf_addAlarm(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(2);
     GM_INT_PARAM(id, 0, 0);
@@ -271,7 +274,7 @@ int GM_CDECL gmf_addAlarm(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_deleteAlarm(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_OK;
     GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(id, 0, 0);
     gmVariable owner = CanonicalOwner(*a_thread->GetMachine(), gmVariable(self));
@@ -286,7 +289,7 @@ int GM_CDECL gmf_deleteAlarm(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_getAlarm(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(id, 0, 0);
     gmMachine& m = *a_thread->GetMachine();
@@ -325,7 +328,7 @@ void TickAlarms(gmMachine& a_machine, float a_deltaMs) {
         }
         if (target->Get(&a_machine, "onAlarm").m_type != GM_FUNCTION) continue;
         gmCall call;
-        if (call.BeginTableFunction(&a_machine, "onAlarm", target, targetVar)) {
+        if (call.BeginTableFunction(&a_machine, "onAlarm", target, EntityScriptValue(targetVar))) {
             call.AddParamInt(ev.id);
             call.End();
         }
@@ -333,31 +336,88 @@ void TickAlarms(gmMachine& a_machine, float a_deltaMs) {
 }
 
 gmType g_lfoType = -1;
-struct LFOData { float phase = 0.0f; float rate = 1.0f; float lo = 0.0f; float hi = 1.0f; int waveform = 0; };
+struct LFOData {
+    float phase = 0.0f;
+    float pulsePhase = 0.0f;
+    float rateScalar = 0.001f;
+    float lo = 0.0f;
+    float hi = 1.0f;
+    float contourX = 0.5f;
+    float contourY = 0.5f;
+    int waveform = 0;
+};
 LFOData* ThisLFO(gmThread* a_thread) { return (LFOData*)a_thread->ThisUserCheckType(g_lfoType); }
-int GM_CDECL gmf_lfo_setPhase(gmThread* a_thread) { LFOData* l = ThisLFO(a_thread); if (!l) return GM_OK; GM_CHECK_NUM_PARAMS(1); GM_FLOAT_OR_INT_PARAM(v, 0, 0.0f); l->phase = v; return GM_OK; }
-int GM_CDECL gmf_lfo_setRate(gmThread* a_thread) { LFOData* l = ThisLFO(a_thread); if (!l) return GM_OK; GM_CHECK_NUM_PARAMS(1); GM_FLOAT_OR_INT_PARAM(v, 0, 1.0f); l->rate = v; return GM_OK; }
+void SetLfoPhase(LFOData* l, float v) {
+    if (l->waveform == 1) {
+        l->phase = v > 0.5f ? 1.0f : 0.0f;
+        l->pulsePhase = v > 0.5f ? (2.0f * v - 1.0f) : (2.0f * v);
+    } else {
+        l->phase = std::max(0.0f, std::min(1.0f, v));
+    }
+}
+float LfoContourValue(float phase, float contourX, float contourY) {
+    if (contourX == 0.0f || contourX == 1.0f) return 0.0f;
+    if (phase < contourX) return (phase / contourX) * contourY;
+    return ((phase - contourX) / (1.0f - contourX)) *
+        (1.0f - contourY) + contourY;
+}
+float LfoOutputValue(float phase, float lo, float hi, float contourX, float contourY) {
+    if (contourX == 0.0f) return lo;
+    if (contourX == 1.0f) return hi;
+    const float shaped = LfoContourValue(phase, contourX, contourY);
+    return lo + (hi - lo) * shaped;
+}
+int GM_CDECL gmf_lfo_setPhase(gmThread* a_thread) {
+    LFOData* l = ThisLFO(a_thread); if (!l) return GM_OK;
+    GM_CHECK_NUM_PARAMS(1); GM_FLOAT_OR_INT_PARAM(v, 0, 0.0f);
+    SetLfoPhase(l, v);
+    return GM_OK;
+}
+int GM_CDECL gmf_lfo_setRandomPhase(gmThread* a_thread) {
+    LFOData* l = ThisLFO(a_thread); if (!l) return GM_OK;
+    SetLfoPhase(l, GetEngineContext().gameSystem.NextRandom01());
+    return GM_OK;
+}
+int GM_CDECL gmf_lfo_setRate(gmThread* a_thread) {
+    LFOData* l = ThisLFO(a_thread); if (!l) return GM_OK;
+    GM_CHECK_NUM_PARAMS(1); GM_FLOAT_OR_INT_PARAM(v, 0, 1.0f);
+    l->rateScalar = v > 0.0f ? 2.0f / v : 2.0f;
+    return GM_OK;
+}
 int GM_CDECL gmf_lfo_setRange(gmThread* a_thread) { LFOData* l = ThisLFO(a_thread); if (!l) return GM_OK; GM_CHECK_NUM_PARAMS(2); GM_FLOAT_OR_INT_PARAM(lo, 0, 0.0f); GM_FLOAT_OR_INT_PARAM(hi, 1, 1.0f); l->lo = lo; l->hi = hi; return GM_OK; }
-int GM_CDECL gmf_lfo_setContour(gmThread*) { return GM_OK; }
+int GM_CDECL gmf_lfo_setContour(gmThread* a_thread) {
+    LFOData* l = ThisLFO(a_thread); if (!l) return GM_OK;
+    GM_CHECK_NUM_PARAMS(2);
+    GM_FLOAT_OR_INT_PARAM(x, 0, 0.5f);
+    GM_FLOAT_OR_INT_PARAM(y, 1, 0.5f);
+    if (x == 0.0f || x == 1.0f) return GM_EXCEPTION;
+    l->contourX = x;
+    l->contourY = y;
+    return GM_OK;
+}
 int GM_CDECL gmf_lfo_getValue(gmThread* a_thread) {
     LFOData* l = ThisLFO(a_thread);
     if (!l) { a_thread->PushFloat(0.0f); return GM_OK; }
-    float t = l->phase - std::floor(l->phase); // [0,1) sawtooth phase
-    float shaped;
-    if (l->waveform == 1) { // PULSELFO -- square
-        shaped = (t < 0.5f) ? 0.0f : 1.0f;
-    } else if (l->waveform == 2) { // TRIANGLELFO
-        shaped = (t < 0.5f) ? (t * 2.0f) : (2.0f - t * 2.0f);
-    } else { // SAWLFO
-        shaped = t;
-    }
-    a_thread->PushFloat(l->lo + (l->hi - l->lo) * shaped);
+    a_thread->PushFloat(LfoOutputValue(l->phase, l->lo, l->hi,
+                                        l->contourX, l->contourY));
     return GM_OK;
 }
 int GM_CDECL gmf_lfo_update(gmThread* a_thread) {
     LFOData* l = ThisLFO(a_thread); if (!l) return GM_OK;
     GM_CHECK_NUM_PARAMS(1); GM_FLOAT_OR_INT_PARAM(ms, 0, 0.0f);
-    l->phase += (ms * 0.001f) * l->rate;
+    float step = ms * l->rateScalar;
+    if (!(step > 0.0f)) step = 0.0f;
+    else if (step > 1.0f) step = 1.0f;
+    if (l->waveform == 1) {
+        l->pulsePhase += step;
+        if (l->pulsePhase > 1.0f) {
+            l->pulsePhase -= 1.0f;
+            l->phase = l->phase == 0.0f ? 1.0f : 0.0f;
+        }
+    } else {
+        l->phase += step;
+        if (l->phase > 1.0f) l->phase -= 1.0f;
+    }
     return GM_OK;
 }
 gmVariable MakeLFO(gmMachine& a_machine, int a_waveform) {
@@ -365,7 +425,7 @@ gmVariable MakeLFO(gmMachine& a_machine, int a_waveform) {
         g_lfoType = a_machine.CreateUserType("LFO");
         static gmFunctionEntry lib[] = {
             {"setPhase", gmf_lfo_setPhase, nullptr},
-            {"setRandomPhase", gmf_lfo_setPhase, nullptr},
+            {"setRandomPhase", gmf_lfo_setRandomPhase, nullptr},
             {"setRate", gmf_lfo_setRate, nullptr},
             {"setRange", gmf_lfo_setRange, nullptr},
             {"setContour", gmf_lfo_setContour, nullptr},
@@ -388,7 +448,7 @@ int GM_CDECL gmf_PULSELFO(gmThread* a_thread) { a_thread->Push(MakeLFO(*a_thread
 std::string LfoSlot(int a_id) { return "__lfo_" + std::to_string(a_id); }
 
 int GM_CDECL gmf_addLFO(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(2);
     GM_INT_PARAM(id, 0, 0);
@@ -400,7 +460,7 @@ int GM_CDECL gmf_addLFO(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_deleteLFO(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(id, 0, 0);
     gmMachine& machine = *a_thread->GetMachine();

@@ -73,7 +73,7 @@ struct b2SeparationFunction
 			float s = m_axis.Normalize();
 			return s;
 		}
-		else if (cache->indexA[0] == cache->indexA[1])
+		else if (cache->indexA[0] == cache->indexA[1] && cache->indexB[0] != cache->indexB[1])
 		{
 			// Two points on B and one on A.
 			m_type = e_faceB;
@@ -97,6 +97,34 @@ struct b2SeparationFunction
 				s = -s;
 			}
 			return s;
+		}
+		else if (cache->indexB[0] != cache->indexB[1])
+		{
+			// Select the separating axis for two edges.
+			b2Vec2 a0 = proxyA->GetVertex(cache->indexA[0]);
+			b2Vec2 a1 = proxyA->GetVertex(cache->indexA[1]);
+			b2Vec2 b0 = proxyB->GetVertex(cache->indexB[0]);
+			b2Vec2 b1 = proxyB->GetVertex(cache->indexB[1]);
+			b2Vec2 wa0 = b2Mul(xfA, a0), wb0 = b2Mul(xfB, b0);
+			b2Vec2 u = b2Mul(xfA.q, a1-a0), v = b2Mul(xfB.q, b1-b0), w = wa0-wb0;
+			float aa=b2Dot(u,u), bb=b2Dot(u,v), cc=b2Dot(v,v);
+			float dd=b2Dot(u,w), ee=b2Dot(v,w), det=fmaf(aa,cc,-(bb*bb));
+			float sa = det != 0.0f ? b2Clamp(fmaf(bb,ee,-(dd*cc))/det,0.0f,1.0f) : 0.0f;
+			float sb = (bb*sa+ee)/cc;
+			if (sb < 0.0f) { sb=0.0f; sa=b2Clamp(-dd/aa,0.0f,1.0f); }
+			else if (sb > 1.0f) { sb=1.0f; sa=b2Clamp((bb-dd)/aa,0.0f,1.0f); }
+			b2Vec2 localA=a0+sa*(a1-a0), localB=b0+sb*(b1-b0);
+			b2Vec2 pointA=b2Mul(xfA,localA), pointB=b2Mul(xfB,localB);
+			if (sa==0.0f || sa==1.0f) {
+				m_type=e_faceB; m_axis=b2Cross(b1-b0,1.0f); m_axis.Normalize(); m_localPoint=localB;
+				float separation=b2Dot(pointA-pointB,b2Mul(xfB.q,m_axis));
+				if (separation<0.0f) { m_axis=-m_axis; separation=-separation; }
+				return separation;
+			}
+			m_type=e_faceA; m_axis=b2Cross(a1-a0,1.0f); m_axis.Normalize(); m_localPoint=localA;
+			float separation=b2Dot(pointB-pointA,b2Mul(xfA.q,m_axis));
+			if (separation<0.0f) { m_axis=-m_axis; separation=-separation; }
+			return separation;
 		}
 		else
 		{
@@ -245,6 +273,12 @@ struct b2SeparationFunction
 		}
 	}
 
+	float EvaluateRetail(float t) const
+	{
+		int32 a, b;
+		return FindMinSeparation(&a, &b, t);
+	}
+
 	const b2DistanceProxy* m_proxyA;
 	const b2DistanceProxy* m_proxyB;
 	b2Sweep m_sweepA, m_sweepB;
@@ -270,221 +304,52 @@ void b2TimeOfImpact(b2TOIOutput* output, const b2TOIInput* input)
 	b2Sweep sweepA = input->sweepA;
 	b2Sweep sweepB = input->sweepB;
 
-	// Large rotations can make the root finder fail, so we normalize the
-	// sweep angles.
-	sweepA.Normalize();
-	sweepB.Normalize();
+	// Retail evaluates the original sweep angles without normalization.
 
 	float tMax = input->tMax;
 
-	float totalRadius = proxyA->m_radius + proxyB->m_radius;
-	float target = b2Max(b2_linearSlop, totalRadius - 3.0f * b2_linearSlop);
-	float tolerance = 0.25f * b2_linearSlop;
-	b2Assert(target > tolerance);
-
-	float t1 = 0.0f;
-	const int32 k_maxIterations = 20;	// TODO_ERIN b2Settings
-	int32 iter = 0;
-
-	// Prepare input for distance query.
-	b2SimplexCache cache;
-	cache.count = 0;
-	b2DistanceInput distanceInput;
-	distanceInput.proxyA = input->proxyA;
-	distanceInput.proxyB = input->proxyB;
-	distanceInput.useRadii = false;
-
-	// The outer loop progressively attempts to compute new separating axes.
-	// This loop terminates when an axis is repeated (no progress is made).
-	for(;;)
+	// Recompute the separating axis after each accepted root.
 	{
-		b2Transform xfA, xfB;
-		sweepA.GetTransform(&xfA, t1);
-		sweepB.GetTransform(&xfB, t1);
-
-		// Get the distance between shapes. We can also use the results
-		// to get a separating axis.
-		distanceInput.transformA = xfA;
-		distanceInput.transformB = xfB;
-		b2DistanceOutput distanceOutput;
-		b2Distance(&distanceOutput, &cache, &distanceInput);
-
-		// If the shapes are overlapped, we give up on continuous collision.
-		if (distanceOutput.distance <= 0.0f)
-		{
-			// Failure!
-			output->state = b2TOIOutput::e_overlapped;
-			output->t = 0.0f;
-			break;
+		const float radius = proxyA->m_radius + proxyB->m_radius;
+		const float slop = 0.005f;
+		float fraction = 0.0f, target = 0.0f;
+		b2SimplexCache cache{};
+		b2DistanceInput distanceInput;
+		distanceInput.proxyA = *proxyA; distanceInput.proxyB = *proxyB;
+		distanceInput.useRadii = false;
+		for (int outer=0; outer<10; ++outer) {
+			b2Transform xfA, xfB;
+			sweepA.GetTransform(&xfA, fraction); sweepB.GetTransform(&xfB, fraction);
+			distanceInput.transformA=xfA; distanceInput.transformB=xfB;
+			b2DistanceOutput distance;
+			b2Distance(&distance, &cache, &distanceInput);
+			if (distance.distance <= 0.0f) { fraction=tMax; break; }
+			b2SeparationFunction axis;
+			axis.Initialize(&cache, proxyA, sweepA, proxyB, sweepB, fraction);
+			int32 ia,ib;
+			float start=axis.FindMinSeparation(&ia,&ib,fraction);
+			if (start <= 0.0f) { fraction=tMax; break; }
+			if (outer==0) {
+				target=b2Max((start > radius ? .75f : .02f)*radius,b2Min(radius,start)-slop);
+			}
+			if (start-target < .5f*slop) { if (outer==0) fraction=tMax; break; }
+			float end=axis.FindMinSeparation(&ia,&ib,tMax);
+			if (end >= target) { fraction=tMax; break; }
+			float lo=fraction, hi=tMax, candidate=fraction;
+			bool converged=false;
+			for (int root=0; root<10; ++root) {
+				candidate = (root & 1) ? lo+(target-start)*(hi-lo)/(end-start) : .5f*(lo+hi);
+				float sep=axis.FindMinSeparation(&ia,&ib,candidate);
+				if (b2Abs(sep-target) < .025f*slop) { converged=true; break; }
+				if (sep > target) { lo=candidate; start=sep; }
+				else { hi=candidate; end=sep; }
+			}
+			if (!converged || candidate < fraction*1.0000119f) break;
+			fraction=candidate;
 		}
-
-		if (distanceOutput.distance < target + tolerance)
-		{
-			// Victory!
-			output->state = b2TOIOutput::e_touching;
-			output->t = t1;
-			break;
-		}
-
-		// Initialize the separating axis.
-		b2SeparationFunction fcn;
-		fcn.Initialize(&cache, proxyA, sweepA, proxyB, sweepB, t1);
-#if 0
-		// Dump the curve seen by the root finder
-		{
-			const int32 N = 100;
-			float dx = 1.0f / N;
-			float xs[N+1];
-			float fs[N+1];
-
-			float x = 0.0f;
-
-			for (int32 i = 0; i <= N; ++i)
-			{
-				sweepA.GetTransform(&xfA, x);
-				sweepB.GetTransform(&xfB, x);
-				float f = fcn.Evaluate(xfA, xfB) - target;
-
-				printf("%g %g\n", x, f);
-
-				xs[i] = x;
-				fs[i] = f;
-
-				x += dx;
-			}
-		}
-#endif
-
-		// Compute the TOI on the separating axis. We do this by successively
-		// resolving the deepest point. This loop is bounded by the number of vertices.
-		bool done = false;
-		float t2 = tMax;
-		int32 pushBackIter = 0;
-		for (;;)
-		{
-			// Find the deepest point at t2. Store the witness point indices.
-			int32 indexA, indexB;
-			float s2 = fcn.FindMinSeparation(&indexA, &indexB, t2);
-
-			// Is the final configuration separated?
-			if (s2 > target + tolerance)
-			{
-				// Victory!
-				output->state = b2TOIOutput::e_separated;
-				output->t = tMax;
-				done = true;
-				break;
-			}
-
-			// Has the separation reached tolerance?
-			if (s2 > target - tolerance)
-			{
-				// Advance the sweeps
-				t1 = t2;
-				break;
-			}
-
-			// Compute the initial separation of the witness points.
-			float s1 = fcn.Evaluate(indexA, indexB, t1);
-
-			// Check for initial overlap. This might happen if the root finder
-			// runs out of iterations.
-			if (s1 < target - tolerance)
-			{
-				output->state = b2TOIOutput::e_failed;
-				output->t = t1;
-				done = true;
-				break;
-			}
-
-			// Check for touching
-			if (s1 <= target + tolerance)
-			{
-				// Victory! t1 should hold the TOI (could be 0.0).
-				output->state = b2TOIOutput::e_touching;
-				output->t = t1;
-				done = true;
-				break;
-			}
-
-			// Compute 1D root of: f(x) - target = 0
-			int32 rootIterCount = 0;
-			float a1 = t1, a2 = t2;
-			for (;;)
-			{
-				// Use a mix of the secant rule and bisection.
-				float t;
-				if (rootIterCount & 1)
-				{
-					// Secant rule to improve convergence.
-					t = a1 + (target - s1) * (a2 - a1) / (s2 - s1);
-				}
-				else
-				{
-					// Bisection to guarantee progress.
-					t = 0.5f * (a1 + a2);
-				}
-
-				++rootIterCount;
-				++b2_toiRootIters;
-
-				float s = fcn.Evaluate(indexA, indexB, t);
-
-				if (b2Abs(s - target) < tolerance)
-				{
-					// t2 holds a tentative value for t1
-					t2 = t;
-					break;
-				}
-
-				// Ensure we continue to bracket the root.
-				if (s > target)
-				{
-					a1 = t;
-					s1 = s;
-				}
-				else
-				{
-					a2 = t;
-					s2 = s;
-				}
-				
-				if (rootIterCount == 50)
-				{
-					break;
-				}
-			}
-
-			b2_toiMaxRootIters = b2Max(b2_toiMaxRootIters, rootIterCount);
-
-			++pushBackIter;
-
-			if (pushBackIter == b2_maxPolygonVertices)
-			{
-				break;
-			}
-		}
-
-		++iter;
-		++b2_toiIters;
-
-		if (done)
-		{
-			break;
-		}
-
-		if (iter == k_maxIterations)
-		{
-			// Root finder got stuck. Semi-victory.
-			output->state = b2TOIOutput::e_failed;
-			output->t = t1;
-			break;
-		}
+		output->t=fraction;
+		output->state=fraction < tMax ? b2TOIOutput::e_touching : b2TOIOutput::e_separated;
+		return;
 	}
 
-	b2_toiMaxIters = b2Max(b2_toiMaxIters, iter);
-
-	float time = timer.GetMilliseconds();
-	b2_toiMaxTime = b2Max(b2_toiMaxTime, time);
-	b2_toiTime += time;
 }

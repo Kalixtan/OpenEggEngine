@@ -48,6 +48,10 @@ void InvalidatePhysicsCollisionInfoView(uintptr_t a_physicsData,
 gmVariable MakePhysicsData(gmMachine& a_machine, gmVariable a_ownerEntity = gmVariable::s_null,
                            int a_type = 0);
 
+// Measures the same multi-body bounds as PhysicsData.getWidth/getHeight.
+bool GetPhysicsDataSize(gmThread* a_thread, const gmVariable& a_physicsDataVar,
+                        float& a_width, float& a_height);
+
 // For entity_bindings.cpp's getMinCX/getMaxCX/getMinCY/getMaxCY: reads a
 // PhysicsData handle's main body AABB (same computation as
 // PhysicsData.getAABB()) without needing a gmThread/GM call. Returns false
@@ -65,6 +69,15 @@ bool GetPhysicsDataAllBodiesAABB(gmMachine& a_machine, const gmVariable& a_physi
 // bodies yet.
 gmVariable GetPhysicsDataMainBodyVar(gmMachine& a_machine, const gmVariable& a_physicsDataVar);
 
+// Appends the edit sensor fixture to the supplied anchor PhysicsBody. Retail
+// creates no auxiliary body here; the new fixture uses zero density when the
+// anchor body has zero mass and 0.0001 density otherwise.
+bool AppendEditSensorCircle(gmMachine& a_machine, const gmVariable& a_bodyVar,
+                            float a_radius, float a_offsetX, float a_offsetY);
+bool AppendEditSensorBox(gmMachine& a_machine, const gmVariable& a_bodyVar,
+                         float a_width, float a_height,
+                         float a_offsetX, float a_offsetY);
+
 // Used by the entity scheduler to distinguish a disabled entity awaiting
 // normal screen registration from one whose screen-change cleanup has
 // already removed every body.
@@ -77,11 +90,20 @@ void SetPhysicsDataAwake(gmMachine& a_machine, const gmVariable& a_physicsDataVa
 bool GetPhysicsDataPos(gmMachine& a_machine, const gmVariable& a_physicsDataVar,
                        float& a_x, float& a_y);
 
+bool GetPhysicsDataVelocity(gmMachine& a_machine, const gmVariable& a_physicsDataVar,
+                            float& a_x, float& a_y);
+
+bool GetPhysicsDataAIDimensions(gmMachine& a_machine, const gmVariable& a_physicsDataVar,
+                                float& a_width, float& a_height);
+
 // Reads the first PhysicsBody's native direction vector, including its cached
 // direction when rotation is locked. Used by Entity.getRadiansToFace.
 bool GetPhysicsDataFacingDirection(gmMachine& a_machine,
                                    const gmVariable& a_physicsDataVar,
                                    float& a_x, float& a_y);
+
+bool FacePhysicsDataDirection(gmMachine& a_machine, const gmVariable& a_physicsDataVar,
+                              float a_x, float a_y);
 
 void SetPhysicsDataOwnerEntity(gmMachine& a_machine, const gmVariable& a_physicsDataVar, const gmVariable& a_ownerEntity);
 

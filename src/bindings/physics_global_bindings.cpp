@@ -1,3 +1,4 @@
+#include "entity_handle.h"
 #include "gmThread.h"
 #include "physics_global_bindings.h"
 #include "physics_joint_bindings.h"
@@ -47,7 +48,7 @@ int GM_CDECL gmf_Physics_getEntityFromShapeID(gmThread* a_thread) {
     GM_INT_PARAM(sid, 0, 0);
     b2Fixture* fx = FindFixtureByGlobalId(sid);
     if (!fx) { a_thread->PushNull(); return GM_OK; }
-    a_thread->Push(FindOwnerEntityForB2Body(fx->GetBody()));
+    a_thread->Push(EntityScriptValue(FindOwnerEntityForB2Body(fx->GetBody())));
     return GM_OK;
 }
 
@@ -165,7 +166,7 @@ int GM_CDECL gmf_Physics_raycastOne(gmThread* a_thread) {
     resultTable->Set(&m, "nx", gmVariable(cb.normal.x));
     resultTable->Set(&m, "ny", gmVariable(cb.normal.y));
     resultTable->Set(&m, "sid", gmVariable((gmint)(int)cb.fixture->GetUserData().pointer));
-    resultTable->Set(&m, "entity", FindOwnerEntityForB2Body(cb.fixture->GetBody()));
+    resultTable->Set(&m, "entity", EntityScriptValue(FindOwnerEntityForB2Body(cb.fixture->GetBody())));
     a_thread->PushInt(1);
     return GM_OK;
 }
@@ -340,7 +341,7 @@ int GM_CDECL gmf_rayIter_goToNext(gmThread* a_thread) {
 }
 int GM_CDECL gmf_rayIter_get(gmThread* a_thread) {
     RayEntityIterData* it = (RayEntityIterData*)a_thread->ThisUserCheckType(g_rayIterType);
-    if (it && it->index < it->entities.size()) a_thread->Push(it->entities[it->index]);
+    if (it && it->index < it->entities.size()) a_thread->Push(EntityScriptValue(it->entities[it->index]));
     else a_thread->PushNull();
     return GM_OK;
 }

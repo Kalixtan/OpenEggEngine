@@ -8,6 +8,7 @@ void RegisterVector2DBindings(gmMachine& a_machine);
 // plain {x=,y=} table stand-ins used before this type existed.
 gmVariable MakeVector2D(gmMachine& a_machine, float a_x, float a_y);
 gmVariable MakeRealPoint(gmMachine& a_machine, float a_x, float a_y);
+bool GetRealPoint(const gmVariable& a_value, float& a_x, float& a_y);
 
 // Construct a vector2D proxy whose component writes are reflected back to a
 // native object. The owner handle is rooted for the proxy's lifetime.

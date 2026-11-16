@@ -1,10 +1,12 @@
 #include "animation_bindings.h"
 #include "video_bindings.h"
+#include "texture_bindings.h"
 #include "gmThread.h"
 #include "../render/fsa_bci.h"
 #include "../render/draw_context.h"
 #include "../render/draw_list.h"
 #include "../render/texture.h"
+#include "../render/palette_conversion.h"
 #include "../core/engine_context.h"
 #include "vector2d_bindings.h"
 #include "shape_bindings.h"
@@ -100,11 +102,12 @@ struct AnimationData {
     std::shared_ptr<FsaAsset> asset;
     std::shared_ptr<FsaPaletteResources> paletteResources;
 
-    float recordDurationMs = 1000.0f;
     float playTimeSpeed = 1.0f;
     // Retail stores the live cursor in seconds at animation +0x38. Advance it
     // once per manager tick to preserve its float rounding and mode behavior.
     float playPositionSeconds = 0.0f;
+    // FSA loader records 0.5 when it selects a PS3_ resource.
+    float sourcePixelScale = 1.0f;
     bool playing = false;
     // Retail manager removal clears Animation+0x4d and stops manager ticks,
     // while leaving the script-visible playback mode and resources intact.
@@ -316,13 +319,13 @@ const std::vector<std::pair<int, float>>& CustomSequence(const AnimationData* a)
 
 const std::vector<std::pair<int, float>>& CustomSequence(const AnimationData* a) {
     static const std::vector<std::pair<int, float>> empty;
-    return a->asset ? a->asset->customSequence : empty;
+    return a && a->asset ? a->asset->customSequence : empty;
 }
 
 float TotalDurationMs(const AnimationData* a) {
     const int count = NumFrames(a);
     if (count <= 0) return 0.0f;
-    return a->recordDurationMs;
+    return a->asset ? a->asset->recordDurationMs : 1000.0f;
 }
 
 float ElapsedPlaybackMs(const AnimationData* a) {
@@ -409,7 +412,6 @@ void FinalizeAnimationUnload(gmMachine& machine, AnimationData* animation) {
     FreeTextures(animation);
     animation->asset.reset();
     PurgeExpiredGlobalShapes();
-    animation->recordDurationMs = 0.0f;
     animation->playing = false;
     animation->defaultPlayback = false;
     animation->unloadPending = false;
@@ -427,33 +429,13 @@ void RebuildTextures(AnimationData* a, AnimationPaletteBank& bank) {
     bank.texValid = false;
     if (!renderer || !bank.haveTint) return;
 
-    unsigned char palette[16][4] = {};
-    auto byte = [](float value) -> unsigned char {
-        const float scaled = value * 255.0f;
-        if (!std::isfinite(scaled) || scaled >= 0x1p63f || scaled < -0x1p63f)
-            return 0;
-        const int64_t converted = (int64_t)scaled; // truncates toward zero
-        return (unsigned char)((uint64_t)converted & 0xffu);
-    };
-    const unsigned char fill[3] = {byte(bank.fillR), byte(bank.fillG), byte(bank.fillB)};
-    const unsigned char outline[3] = {byte(bank.outR), byte(bank.outG), byte(bank.outB)};
-    constexpr unsigned char alpha[5] = {255, 212, 169, 127, 84};
-    for (int i = 0; i < 5; ++i) {
-        for (int channel = 0; channel < 3; ++channel) {
-            palette[i + 1][channel] = fill[channel];
-            palette[i + 6][channel] = outline[channel];
-        }
-        palette[i + 1][3] = alpha[i];
-        palette[i + 6][3] = alpha[i];
-        const float t = (float)(i + 1) / 6.0f;
-        for (int channel = 0; channel < 3; ++channel) {
-            float blended = (float)fill[channel] +
-                ((float)outline[channel] - (float)fill[channel]) * t;
-            palette[i + 11][channel] = (unsigned char)std::clamp(
-                blended + 0.5f, 0.0f, 255.0f);
-        }
-        palette[i + 11][3] = 255;
-    }
+    // Retail animation and texture palette setters call the same generator.
+    // Its storage is ABGR; decoded animation frames need RGBA.
+    PaletteData generated;
+    SetGeneratedPaletteColours(generated, bank.fillR, bank.fillG, bank.fillB,
+                               bank.outR, bank.outG, bank.outB);
+    unsigned char palette[16][4];
+    ConvertRetailPaletteToRGBA(generated.rgba.data(), &palette[0][0], 16);
 
     if (!a->asset) return;
     bank.frameTex.assign(a->asset->frames.size(), 0);
@@ -643,16 +625,15 @@ int GM_CDECL gmf_anim_setAnimSequence(gmThread* a_thread) {
         entries.emplace_back(frameIndex, duration);
         total = static_cast<float>((double)total + (double)duration);
     }
-    a->recordDurationMs = total;
-    // Retail rounds the reciprocal to float once, then multiplies each
-    // float weight by that rounded reciprocal in double before rounding the
-    // product back to float. Dividing each weight directly can differ by ULP.
-    const float inverseTotal = static_cast<float>(1.0 / (double)total);
+    if (!a->asset) return GM_EXCEPTION;
+    a->asset->recordDurationMs = total;
+    // Retail uses fdivs for the reciprocal and fmuls for each normalized
+    // weight; keep both operations at float precision.
+    const float inverseTotal = 1.0f / total;
     for (auto& entry : entries) {
-        entry.second = static_cast<float>(
-            (double)entry.second * (double)inverseTotal);
+        entry.second *= inverseTotal;
     }
-    if (a->asset) a->asset->customSequence = std::move(entries);
+    a->asset->customSequence = std::move(entries);
     return GM_OK;
 }
 
@@ -660,7 +641,8 @@ int GM_CDECL gmf_anim_setIsReversed(gmThread* a_thread) {
     AnimationData* a = ThisAnim(a_thread);
     if (!a) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
-    a->reversed = a_thread->Param(0).m_type == GM_INT && a_thread->Param(0).m_value.m_int != 0;
+    // Retail compares the raw argument payload word to zero before storing +0x4c.
+    a->reversed = a_thread->Param(0).m_value.m_int != 0;
     return GM_OK;
 }
 
@@ -770,12 +752,12 @@ int GM_CDECL gmf_anim_setPlayTime(gmThread* a_thread) {
     const int recordCount = NumImages(a) > 0 ? 1 : 0; // current loader exposes one FSA record
     if (a_thread->GetNumParams() == 1) {
         if (recordCount > 0) {
-            a->recordDurationMs = ms;
+            if (a->asset) a->asset->recordDurationMs = ms;
         }
     } else {
         GM_INT_PARAM(record, 0, -1);
         if (record >= 0 && record < recordCount) {
-            a->recordDurationMs = ms;
+            if (a->asset) a->asset->recordDurationMs = ms;
         }
     }
     return GM_OK;
@@ -843,13 +825,15 @@ int GM_CDECL gmf_anim_getNumImages(gmThread* a_thread) {
 int GM_CDECL gmf_anim_getSourcePixelWidth(gmThread* a_thread) {
     AnimationData* a = ThisAnim(a_thread);
     if (!a) return GM_EXCEPTION;
-    a_thread->PushFloat(NumImages(a) > 0 ? (float)a->asset->frames[0].width : 0.0f);
+    a_thread->PushFloat(NumImages(a) > 0
+        ? (float)(int)(a->asset->frames[0].width * a->sourcePixelScale) : 0.0f);
     return GM_OK;
 }
 int GM_CDECL gmf_anim_getSourcePixelHeight(gmThread* a_thread) {
     AnimationData* a = ThisAnim(a_thread);
     if (!a) return GM_EXCEPTION;
-    a_thread->PushFloat(NumImages(a) > 0 ? (float)a->asset->frames[0].height : 0.0f);
+    a_thread->PushFloat(NumImages(a) > 0
+        ? (float)(int)(a->asset->frames[0].height * a->sourcePixelScale) : 0.0f);
     return GM_OK;
 }
 int GM_CDECL gmf_anim_getTextureExt(gmThread* a_thread) {
@@ -949,7 +933,8 @@ int GM_CDECL gmf_animationModuleLoad(gmThread* a_thread) {
     if (resolved.empty())
         ReportMissingAnimationResource("AnimationModule.loadAnimation", path);
     // Standalone module loads are not attached to the entity animation clock.
-    PushNewAnimation(a_thread, resolved, false, centeredLayout ? 1 : 0);
+    PushNewAnimation(a_thread, resolved, false, centeredLayout ? 1 : 0,
+                     RetailTextureResizeFactor(1, path));
     return GM_OK;
 }
 
@@ -1131,8 +1116,9 @@ void RegisterAnimationBindings(gmMachine& a_machine) {
 }
 
 void PushNewAnimation(gmThread* a_thread, const std::string& a_resolvedPath,
-                      bool a_attachToManager, int a_fsaShapeLayout) {
+                      bool a_attachToManager, int a_fsaShapeLayout, float a_pixelScale) {
     AnimationData* data = new AnimationData();
+    data->sourcePixelScale = a_pixelScale;
     if (!a_resolvedPath.empty()) {
         auto it = s_animationResources.find(a_resolvedPath);
         if (it != s_animationResources.end()) {
@@ -1325,12 +1311,10 @@ int GM_CDECL DC_gmf_drawAnimation(gmThread* a_thread) {
     if (a->unloaded || a->unloadPending) return GM_OK;
 
     const bool pairedAnimation = a->overlay != nullptr;
-    const unsigned int paletteBankIndex = a->selectedPaletteBank;
     auto keepAlive = machine
         ? std::make_shared<AnimationDrawLease>(*machine, animationObject, a)
         : std::shared_ptr<AnimationDrawLease>{};
-    return DC_RecordOrRun(a_thread, [a, animVar, pairedAnimation,
-                                     paletteBankIndex, machine, keepAlive] {
+    return DC_RecordOrRun(a_thread, [a, animVar, pairedAnimation, machine, keepAlive] {
         // Retail opcode 8 checks Animation+0x4e, but opcode 9 (the attached
         // animation path selected by Animation+0x28) does not check either
         // animation's hidden byte. Route paired commands through the same
@@ -1346,8 +1330,8 @@ int GM_CDECL DC_gmf_drawAnimation(gmThread* a_thread) {
         }
         if (a->hidden) return;
         if (!a->paletteResources) return;
-        if ((size_t)paletteBankIndex >= a->paletteResources->banks.size()) return;
-        const AnimationPaletteBank& bank = a->paletteResources->banks[paletteBankIndex];
+        if ((size_t)a->selectedPaletteBank >= a->paletteResources->banks.size()) return;
+        const AnimationPaletteBank& bank = a->paletteResources->banks[a->selectedPaletteBank];
         if (!bank.texValid) return;
         int idx = a->selectedFrame;
         if (idx < 0 || idx >= (int)bank.frameTex.size()) return;

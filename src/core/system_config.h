@@ -28,6 +28,8 @@ struct SystemConfig {
     // game aspect ratio and draw black bars in the unused window area.
     // Disable to use the full host window, matching the pre-letterbox port.
     bool letterbox = true;
+    bool msaa = true;
+    std::string frameShaderPath;
 
     // Optional replacement OTG server root. Empty keeps online requests disabled.
     std::string networkBaseUrl;

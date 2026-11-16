@@ -1,3 +1,4 @@
+#include "../bindings/entity_handle.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -401,8 +402,8 @@ void DispatchContactEvent(gmMachine* a_machine, const DeferredContactEvent& a_ev
         !a_machine->IsCPPOwnedGMObject(otherObject);
     if (rootSelf) a_machine->AddCPPOwnedGMObject(selfObject);
     if (rootOther) a_machine->AddCPPOwnedGMObject(otherObject);
-    if (call.BeginTableFunction(a_machine, a_event.method, table, a_event.self)) {
-        call.AddParam(a_event.other);
+    if (call.BeginTableFunction(a_machine, a_event.method, table, EntityScriptValue(a_event.self))) {
+        call.AddParam(EntityScriptValue(a_event.other));
         call.End();
     }
     // Only release roots this dispatch added. EntityRegistry or PhysicsData
@@ -513,6 +514,8 @@ public:
         DispatchSeparateEvents(separateEvents, !suppressHandlers);
     }
     void PreSolve(b2Contact* a_contact, const b2Manifold*) override {
+        // Retail compares contact speed in world units per millisecond.
+        a_contact->SetRestitutionThreshold(0.0005f);
         if (gmMachine* m = GetEngineContext().machine) {
             b2Fixture* a = a_contact->GetFixtureA();
             b2Fixture* b = a_contact->GetFixtureB();
@@ -659,8 +662,8 @@ private:
         gmTableObject* table = (gmTableObject*)m->GetObject(self.m_value.m_ref);
         if (!table || table->Get(m, method).m_type != GM_FUNCTION) return;
         gmCall call;
-        if (!call.BeginTableFunction(m, method, table, self)) return;
-        call.AddParam(other);
+        if (!call.BeginTableFunction(m, method, table, EntityScriptValue(self))) return;
+        call.AddParam(EntityScriptValue(other));
         call.End();
     }
 

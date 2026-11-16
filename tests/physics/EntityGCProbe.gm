@@ -1,4 +1,0 @@
-global EntityGCProbe=function(handle) {
-    return table(Entity=handle,constructor=function() {},
-        configure=function() { return true; });
-};

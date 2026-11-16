@@ -262,6 +262,11 @@ public:
 	/// the mass and you later want to reset the mass.
 	void ResetMassData();
 
+	// Retail GameEngine3 classifies bodies from inverse mass/inertia while
+	// retaining existing contacts. The stock SetType API destroys contacts.
+	void ResetMassDataRetail();
+	void SetMassDataRetail(const b2MassData* data);
+
 	/// Get the world coordinates of a point given the local coordinates.
 	/// @param localPoint a point on the body measured relative the the body's origin.
 	/// @return the same point expressed in world coordinates.
@@ -431,6 +436,7 @@ private:
 
 	void SynchronizeFixtures();
 	void SynchronizeTransform();
+	void UpdateRetailMassType(b2BodyType previousType);
 
 	// This is used to prevent connected bodies from colliding.
 	// It may lie, depending on the collideConnected flag.
@@ -514,7 +520,8 @@ inline void b2Body::SetLinearVelocity(const b2Vec2& v)
 		return;
 	}
 
-	if (b2Dot(v,v) > 0.0f)
+	// Retail only resets sleep time when a sleeping body is woken.
+	if (!IsAwake() && b2Dot(v,v) > 0.0f)
 	{
 		SetAwake(true);
 	}
@@ -534,7 +541,7 @@ inline void b2Body::SetAngularVelocity(float w)
 		return;
 	}
 
-	if (w * w > 0.0f)
+	if (!IsAwake() && w * w > 0.0f)
 	{
 		SetAwake(true);
 	}

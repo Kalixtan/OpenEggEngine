@@ -1,1 +1,0 @@
-Platformer/sounds/fx/button-high.wav

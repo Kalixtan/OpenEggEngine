@@ -5,14 +5,15 @@
 
 struct DrawContext {
     bool depthTest = true;
+    int depthCompareIndex = 2; // VIDEOPARAMS_LESS_EQUAL
     bool depthWrite = true;
     // "is the colour mask enabled", i.e. true = colour writes BLOCKED (see
     // Renderer::SetColourMask). The default must be false: a frame starts
     // drawing visible colour, and only a stencil-only pass turns it off.
     bool colourMask = false;
-    int stencilFunc = 8;   // VIDEOPARAMS_DISABLE
+    int stencilFunc = -1;  // no active stencil descriptor
     int stencilRef = 0;
-    int stencilSfail = 100, stencilDpfail = 100, stencilDppass = 100; // VIDEOPARAMS_KEEP
+    int stencilSfail = 1, stencilDpfail = 1, stencilDppass = 1; // VIDEOPARAMS_KEEP
     int culling = 0; // setAttrCulling: 0 disabled, 1 back/CW, 2 front/CCW
     float fontEdge = 0.5f;
     float fontWidth = 0.45f;
@@ -28,11 +29,13 @@ struct DrawContext {
     // context before replay. The desktop carries that selector through the
     // same scope; shader-config selection consumes it in the renderer port.
     bool selectionFragmentProgram = false;
+    bool selectionDepthPass = false;
 
     unsigned int currentTextureHandle = 0;
 
     struct Attrs {
         bool depthTest, depthWrite, colourMask;
+        int depthCompareIndex;
         int stencilFunc, stencilRef, stencilSfail, stencilDpfail, stencilDppass;
         int culling;
     };

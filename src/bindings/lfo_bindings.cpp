@@ -1,14 +1,15 @@
 #include "gmThread.h"
 #include "lfo_bindings.h"
+#include "../core/engine_context.h"
 #include <algorithm>
-#include <cstdlib>
 
 namespace {
 
 gmType g_triangleLfoType = -1;
 
 struct TriangleLfoData {
-    float periodMs = 250.0f;
+    // Retail stores 2 / rate here; the effective rate is cycles per ms.
+    float rateScalar = 0.001f;
     float rangeMin = 0.0f;     // setRange()
     float rangeMax = 1.0f;
     float contourX = 0.5f;
@@ -43,13 +44,13 @@ int GM_CDECL gmf_TRIANGLELFO(gmThread* a_thread) {
 int GM_CDECL gmf_setRate(gmThread* a_thread) {
     TriangleLfoData* p = ThisTriangleLfo(a_thread); if (!p) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_FLOAT_OR_INT_PARAM(v, 0, 1000.0f);
-    p->periodMs = std::max(0.25f, v * 0.25f);
+    p->rateScalar = v > 0.0f ? 2.0f / v : 2.0f;
     return GM_OK;
 }
 
 int GM_CDECL gmf_getRate(gmThread* a_thread) {
     TriangleLfoData* p = ThisTriangleLfo(a_thread); if (!p) return GM_EXCEPTION;
-    a_thread->PushFloat(p->periodMs);
+    a_thread->PushFloat(1.0f / (p->rateScalar * 2.0f));
     return GM_OK;
 }
 
@@ -74,7 +75,7 @@ int GM_CDECL gmf_setPhase(gmThread* a_thread) {
 
 int GM_CDECL gmf_setRandomPhase(gmThread* a_thread) {
     TriangleLfoData* p = ThisTriangleLfo(a_thread); if (!p) return GM_EXCEPTION;
-    p->phase01 = (float)std::rand() / (float)RAND_MAX;
+    p->phase01 = GetEngineContext().gameSystem.NextRandom01();
     RecomputeValue(p);
     return GM_OK;
 }
@@ -84,7 +85,8 @@ int GM_CDECL gmf_setContour(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(2);
     GM_FLOAT_OR_INT_PARAM(x, 0, 0.5f);
     GM_FLOAT_OR_INT_PARAM(y, 1, 0.5f);
-    if (x <= 0.0f || x >= 1.0f) return GM_EXCEPTION;
+    // Retail rejects the two singular endpoints but passes other values on.
+    if (x == 0.0f || x == 1.0f) return GM_EXCEPTION;
     p->contourX = x;
     p->contourY = y;
     RecomputeValue(p);
@@ -95,16 +97,16 @@ int GM_CDECL gmf_setContour(gmThread* a_thread) {
 int GM_CDECL gmf_update(gmThread* a_thread) {
     TriangleLfoData* p = ThisTriangleLfo(a_thread); if (!p) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_FLOAT_OR_INT_PARAM(deltaMs, 0, 0.0f);
-    if (deltaMs > 0.0f && p->periodMs > 0.0f) {
-        const float stepMs = std::min(deltaMs, p->periodMs * 2.0f);
-        p->phase01 += p->direction * stepMs / (p->periodMs * 2.0f);
-        if (p->phase01 >= 1.0f) {
-            p->phase01 = 2.0f - p->phase01;
-            p->direction = -1.0f;
-        } else if (p->phase01 <= 0.0f) {
-            p->phase01 = -p->phase01;
-            p->direction = 1.0f;
-        }
+    float step = deltaMs * p->rateScalar;
+    if (!(step > 0.0f)) step = 0.0f;
+    else if (step > 1.0f) step = 1.0f;
+    p->phase01 += p->direction * step;
+    if (p->phase01 > 1.0f) {
+        p->phase01 = 2.0f - p->phase01;
+        p->direction = -1.0f;
+    } else if (p->phase01 < 0.0f) {
+        p->phase01 = -p->phase01;
+        p->direction = 1.0f;
     }
     RecomputeValue(p);
     return GM_OK;

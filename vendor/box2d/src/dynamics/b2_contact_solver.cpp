@@ -43,6 +43,8 @@ B2_API bool g_blockSolve = true;
 
 struct b2ContactPositionConstraint
 {
+	float bodyMassA, bodyMassB;
+	float positionMass[b2_maxManifoldPoints];
 	b2Vec2 localPoints[b2_maxManifoldPoints];
 	b2Vec2 localNormal;
 	b2Vec2 localPoint;
@@ -102,6 +104,8 @@ b2ContactSolver::b2ContactSolver(b2ContactSolverDef* def)
 		vc->normalMass.SetZero();
 
 		b2ContactPositionConstraint* pc = m_positionConstraints + i;
+		pc->bodyMassA = bodyA->GetMass();
+		pc->bodyMassB = bodyB->GetMass();
 		pc->indexA = bodyA->m_islandIndex;
 		pc->indexB = bodyB->m_islandIndex;
 		pc->invMassA = bodyA->m_invMass;
@@ -122,7 +126,12 @@ b2ContactSolver::b2ContactSolver(b2ContactSolverDef* def)
 			b2ManifoldPoint* cp = manifold->points + j;
 			b2VelocityConstraintPoint* vcp = vc->points + j;
 	
-			if (m_step.warmStarting)
+			if (def->retainManifoldImpulses)
+			{
+				vcp->normalImpulse = cp->normalImpulse;
+				vcp->tangentImpulse = cp->tangentImpulse;
+			}
+			else if (m_step.warmStarting)
 			{
 				vcp->normalImpulse = m_step.dtRatio * cp->normalImpulse;
 				vcp->tangentImpulse = m_step.dtRatio * cp->tangentImpulse;
@@ -207,6 +216,10 @@ void b2ContactSolver::InitializeVelocityConstraints()
 			float rnB = b2Cross(vcp->rB, vc->normal);
 
 			float kNormal = mA + mB + iA * rnA * rnA + iB * rnB * rnB;
+			// Retail 0x15b4c8 caches a mass-weighted position effective mass.
+			float positionK = pc->bodyMassA * (mA + iA * rnA * rnA) +
+			                  pc->bodyMassB * (mB + iB * rnB * rnB);
+			pc->positionMass[j] = positionK > 0.0f ? 1.0f / positionK : 0.0f;
 
 			vcp->normalMass = kNormal > 0.0f ? 1.0f / kNormal : 0.0f;
 
@@ -243,8 +256,8 @@ void b2ContactSolver::InitializeVelocityConstraints()
 			float k22 = mA + mB + iA * rn2A * rn2A + iB * rn2B * rn2B;
 			float k12 = mA + mB + iA * rn1A * rn2A + iB * rn1B * rn2B;
 
-			// Ensure a reasonable condition number.
-			const float k_maxConditionNumber = 1000.0f;
+			// Retail contact constructor 0x15b4c8 uses a condition limit of 100.
+			const float k_maxConditionNumber = 100.0f;
 			if (k11 * k11 < k_maxConditionNumber * (k11 * k22 - k12 * k12))
 			{
 				// K is safe to invert.
@@ -254,9 +267,9 @@ void b2ContactSolver::InitializeVelocityConstraints()
 			}
 			else
 			{
-				// The constraints are redundant, just use one.
-				// TODO_ERIN use deepest?
+				// Retail uses this reduced count for both solver passes.
 				vc->pointCount = 1;
+				pc->pointCount = 1;
 			}
 		}
 	}
@@ -683,6 +696,11 @@ struct b2PositionSolverManifold
 // Sequential solver.
 bool b2ContactSolver::SolvePositionConstraints()
 {
+	return SolvePositionConstraints(b2_baumgarte);
+}
+
+bool b2ContactSolver::SolvePositionConstraints(float coefficient)
+{
 	float minSeparation = 0.0f;
 
 	for (int32 i = 0; i < m_count; ++i)
@@ -697,6 +715,10 @@ bool b2ContactSolver::SolvePositionConstraints()
 		b2Vec2 localCenterB = pc->localCenterB;
 		float mB = pc->invMassB;
 		float iB = pc->invIB;
+		mA *= pc->bodyMassA;
+		iA *= pc->bodyMassA;
+		mB *= pc->bodyMassB;
+		iB *= pc->bodyMassB;
 		int32 pointCount = pc->pointCount;
 
 		b2Vec2 cA = m_positions[indexA].c;
@@ -705,17 +727,21 @@ bool b2ContactSolver::SolvePositionConstraints()
 		b2Vec2 cB = m_positions[indexB].c;
 		float aB = m_positions[indexB].a;
 
-		// Solve normal constraints
+		// Retail computes each point before applying contact corrections.
+		b2Transform xfA, xfB;
+		xfA.q.Set(aA);
+		xfB.q.Set(aB);
+		xfA.p = cA - b2Mul(xfA.q, localCenterA);
+		xfB.p = cB - b2Mul(xfB.q, localCenterB);
+		b2PositionSolverManifold points[b2_maxManifoldPoints];
 		for (int32 j = 0; j < pointCount; ++j)
 		{
-			b2Transform xfA, xfB;
-			xfA.q.Set(aA);
-			xfB.q.Set(aB);
-			xfA.p = cA - b2Mul(xfA.q, localCenterA);
-			xfB.p = cB - b2Mul(xfB.q, localCenterB);
+			points[j].Initialize(pc, xfA, xfB, j);
+		}
 
-			b2PositionSolverManifold psm;
-			psm.Initialize(pc, xfA, xfB, j);
+		for (int32 j = 0; j < pointCount; ++j)
+		{
+			const b2PositionSolverManifold& psm = points[j];
 			b2Vec2 normal = psm.normal;
 
 			b2Vec2 point = psm.point;
@@ -728,15 +754,11 @@ bool b2ContactSolver::SolvePositionConstraints()
 			minSeparation = b2Min(minSeparation, separation);
 
 			// Prevent large corrections and allow slop.
-			float C = b2Clamp(b2_baumgarte * (separation + b2_linearSlop), -b2_maxLinearCorrection, 0.0f);
+			// Retail 0x15c350 clamps position correction to -20 world units.
+			float C = b2Clamp(coefficient * (separation + b2_linearSlop), -20.0f, 0.0f);
 
-			// Compute the effective mass.
-			float rnA = b2Cross(rA, normal);
-			float rnB = b2Cross(rB, normal);
-			float K = mA + mB + iA * rnA * rnA + iB * rnB * rnB;
-
-			// Compute normal impulse
-			float impulse = K > 0.0f ? - C / K : 0.0f;
+			// The retail position mass is computed when the contact is initialized.
+			float impulse = -C * pc->positionMass[j];
 
 			b2Vec2 P = impulse * normal;
 
@@ -756,7 +778,8 @@ bool b2ContactSolver::SolvePositionConstraints()
 
 	// We can't expect minSpeparation >= -b2_linearSlop because we don't
 	// push the separation above -b2_linearSlop.
-	return minSeparation >= -3.0f * b2_linearSlop;
+	// The PS3 solver uses 1.5 slop for this early-exit threshold.
+	return minSeparation >= -1.5f * b2_linearSlop;
 }
 
 // Sequential position solver for position constraints.

@@ -16,6 +16,10 @@ struct BciFrame {
 
 struct FsaAsset {
     std::vector<BciFrame> frames;
+
+    // Retail stores sequence records on the cached FSA resource. Animations
+    // loaded from the same path share this state until the module cache clears.
+    float recordDurationMs = 1000.0f;
     std::vector<std::pair<int, float>> customSequence;
 
     bool LoadFromFile(const std::string& a_path);

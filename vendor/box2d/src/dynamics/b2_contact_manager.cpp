@@ -144,10 +144,12 @@ void b2ContactManager::Collide()
 			c->m_flags &= ~b2Contact::e_filterFlag;
 		}
 
-		bool activeA = bodyA->IsAwake() && bodyA->m_type != b2_staticBody;
-		bool activeB = bodyB->IsAwake() && bodyB->m_type != b2_staticBody;
+		// Retail contact manager 0x157038 checks each body's sleeping bit
+		// even when the body has been classified as static by zero mass.
+		bool activeA = bodyA->IsAwake();
+		bool activeB = bodyB->IsAwake();
 
-		// At least one body must be awake and it must be dynamic or kinematic.
+		// At least one body must be awake.
 		if (activeA == false && activeB == false)
 		{
 			c = c->GetNext();

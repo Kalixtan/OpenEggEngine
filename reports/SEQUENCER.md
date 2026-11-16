@@ -1,11 +1,11 @@
 # Sequencer test report
 
-Generated: 2026-10-22 00:34 UTC
+Generated: 2026-12-14 01:04 UTC
 Retail: `tests/sequencer/retail-baseline.tsv` and `tests/sequencer/edge-baselines/` | OpenEgg: `tests/_results/sequencer/`
 
 Matched: **204/204 declared readings (100%)** | Known gaps: **0** | Failures: **0** | Uncaptured: **0** | Edge groups run: **20** | Clock samples: **4** | Undefined retail outputs: **3**
 
-Local assertions: **49/49 passed (100%)**
+Local assertions: **50/50 passed (100%)**
 
 Verdict: **all captured readings match**. Coverage is limited to the readings below.
 
@@ -26,6 +26,7 @@ Retail marks final packed words in 512-step `SEQUENCE_ToTable` cases undefined f
 | Trigger forms | 13 | 13 | 100% |
 | Actions | 6 | 6 | 100% |
 | Sequence conversion | 9 | 9 | 100% |
+| Simulation timer reset | 1 | 1 | 100% |
 
 ## Per function
 
@@ -50,7 +51,7 @@ Retail marks final packed words in 512-step `SEQUENCE_ToTable` cases undefined f
 | `Sequencer.getCurrentStep16` | 1/1 (100%) | 0/0 | 0 | PASS |
 | `Sequencer.getMSPerStep` | 6/6 (100%) | 4/4 | 1 | LIMITED |
 | `Sequencer.getMSTillNextNoteStep` | 1/1 (100%) | 0/0 | 0 | PASS |
-| `Sequencer.getMSTillNextStep` | 4/4 (100%) | 4/4 | 1 | LIMITED |
+| `Sequencer.getMSTillNextStep` | 4/4 (100%) | 5/5 | 1 | LIMITED |
 | `Sequencer.getMSTillNextStep16` | 4/4 (100%) | 1/1 | 1 | LIMITED |
 | `Sequencer.getMSTillNextStepAccurate` | 4/4 (100%) | 1/1 | 1 | LIMITED |
 | `Sequencer.getNextNotePattern` | 12/12 (100%) | 2/2 | 1 | LIMITED |
@@ -62,7 +63,7 @@ Retail marks final packed words in 512-step `SEQUENCE_ToTable` cases undefined f
 | `Sequencer.getObjectID` | 2/2 (100%) | 1/1 | 1 | LIMITED |
 | `Sequencer.getWrappedStep` | 25/25 (100%) | 0/0 | 1 | LIMITED |
 | `Sequencer.gotoStep` | 1/1 (100%) | 1/1 | 0 | PASS |
-| `Sequencer.isPlaying` | 5/5 (100%) | 3/3 | 0 | PASS |
+| `Sequencer.isPlaying` | 5/5 (100%) | 4/4 | 0 | PASS |
 | `Sequencer.moveTriggerToFront` | 19/19 (100%) | 2/2 | 2 | LIMITED |
 | `Sequencer.restart` | 5/5 (100%) | 1/1 | 1 | LIMITED |
 | `Sequencer.setBPM` | 13/13 (100%) | 3/3 | 2 | LIMITED |

@@ -1,3 +1,4 @@
+#include "../bindings/entity_handle.h"
 #include "process_manager.h"
 #include "../bindings/audio_bindings.h"
 #include "../bindings/sequencer_bindings.h"
@@ -45,22 +46,25 @@ namespace {
 
 void StepRetailPingPongScalar(float a_deltaMs, float a_scale,
                               float& a_phase, float& a_rate) {
+    // FUN_00015918 multiplies elapsed time by the LFO's rate scalar, rounds
+    // to f32, then clamps the step to [0, 1].
     const float scaledDelta = static_cast<float>(
         static_cast<double>(a_deltaMs) * static_cast<double>(a_scale));
-    const double scaledDeltaWide = static_cast<double>(scaledDelta);
-    double clampedDelta = 0.0;
-    if (0.0 - scaledDeltaWide < 0.0) clampedDelta = scaledDeltaWide;
-    if (1.0 - clampedDelta < 0.0) clampedDelta = 1.0;
-    const float next = static_cast<float>(
-        clampedDelta * static_cast<double>(a_rate) +
-        static_cast<double>(a_phase));
+    float clampedDelta = 0.0f;
+    if (0.0f - scaledDelta < 0.0f) clampedDelta = scaledDelta;
+    if (1.0f - clampedDelta < 0.0f) clampedDelta = 1.0f;
+    // Native TriangleLfo update (0x16810) uses fmadds for phase +
+    // direction*step, so preserve the single-precision fused operation.
+    const float next = std::fma(clampedDelta, a_rate, a_phase);
     a_phase = next;
     if (next < 0.0f) {
         a_rate = -a_rate;
         a_phase = std::fabs(next);
     } else if (next > 1.0f) {
         a_rate = -a_rate;
-        a_phase = 1.0f - next;
+        // Native TriangleLfo update (0x16810) reflects around 1.0:
+        // phase=2-phase after reversing direction.
+        a_phase = 2.0f - next;
     }
 }
 
@@ -661,7 +665,7 @@ void ProcessManager::NotifyEntityDeleted(const gmVariable& a_entity) {
 
         gmCall call;
         if (call.BeginTableFunction(&m_machine, "onEntityDelete", table, tableVar)) {
-            call.AddParam(a_entity);
+            call.AddParam(EntityScriptValue(a_entity));
             call.End();
         }
     }
@@ -754,7 +758,8 @@ void ProcessManager::PreDrawAll() {
             }
         }
     }
-    ReplayDrawListsInOrder(orderedLists);
+    // Retail submits process lists outside the sorted entity range.
+    ReplayDrawListsInOrder(orderedLists, false);
 }
 
 void ProcessManager::PostDrawAll() {
@@ -787,7 +792,7 @@ void ProcessManager::PostDrawAll() {
             }
         }
     }
-    ReplayDrawListsInOrder(orderedLists);
+    ReplayDrawListsInOrder(orderedLists, false);
 }
 
 void ProcessManager::ApplyPauseState(bool a_active, int a_exemptProcessId) {

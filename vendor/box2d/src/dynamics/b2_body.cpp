@@ -282,6 +282,53 @@ void b2Body::DestroyFixture(b2Fixture* fixture)
 	ResetMassData();
 }
 
+void b2Body::UpdateRetailMassType(b2BodyType previousType)
+{
+	m_type = (m_invMass != 0.0f || m_invI != 0.0f) ? b2_dynamicBody : b2_staticBody;
+	if (m_type == previousType)
+	{
+		return;
+	}
+
+	// Retail marks existing contacts for filtering without destroying them.
+	for (b2ContactEdge* edge = m_contactList; edge; edge = edge->next)
+	{
+		edge->contact->FlagForFiltering();
+	}
+	b2BroadPhase* broadPhase = &m_world->m_contactManager.m_broadPhase;
+	for (b2Fixture* fixture = m_fixtureList; fixture; fixture = fixture->m_next)
+	{
+		for (int32 i = 0; i < fixture->m_proxyCount; ++i)
+		{
+			broadPhase->TouchProxy(fixture->m_proxies[i].proxyId);
+		}
+	}
+}
+
+void b2Body::ResetMassDataRetail()
+{
+	if (m_world->IsLocked()) return;
+	const b2BodyType previousType = m_type;
+	m_type = b2_dynamicBody;
+	ResetMassData();
+	UpdateRetailMassType(previousType);
+}
+
+void b2Body::SetMassDataRetail(const b2MassData* data)
+{
+	if (m_world->IsLocked()) return;
+	const b2BodyType previousType = m_type;
+	m_type = b2_dynamicBody;
+	SetMassData(data);
+	UpdateRetailMassType(previousType);
+	// The retail explicit mass setter stops a body classified as static.
+	if (m_type == b2_staticBody)
+	{
+		m_linearVelocity.SetZero();
+		m_angularVelocity = 0.0f;
+	}
+}
+
 void b2Body::ResetMassData()
 {
 	// Compute mass data from shapes. Each shape has its own density.

@@ -1,4 +1,5 @@
 #include "strict_calls.h"
+#include "../bindings/entity_handle.h"
 #include "gmFunctionObject.h"
 #include "gmStringObject.h"
 #include <algorithm>
@@ -231,6 +232,15 @@ bool IsKnownRetailNullCall(gmThread* a_thread, const std::string& a_name) {
     if (a_name == "setEntityUID") return receiverIsLibrary("EntityManager");
     if (a_name == "unloadTexturebyHandle") return receiverIsLibrary("Video");
 
+    if (a_name == "getWhichSide") {
+        gmMachine* machine = a_thread->GetMachine();
+        const gmVariable& receiver = a_thread->GetLastNullReceiver();
+        if (IsEntityHandle(receiver)) return true;
+        if (IsScriptExtensibleNativeTable(machine, receiver)) {
+            auto* table = static_cast<gmTableObject*>(machine->GetObject(receiver.m_value.m_ref));
+            if (table->Get(machine, "__objectID").m_type == GM_INT) return true;
+        }
+    }
     if (a_name == "stopSound" || a_name == "playSoundWithMixer")
         return receiverIsLibrary("Audio");
     if (a_name == "setRotateSpeed" || a_name == "dot" ||
@@ -265,7 +275,7 @@ void OnNullCall(gmThread* a_thread, const char* a_symbol) {
     const gmVariable& receiver = a_thread->GetLastNullReceiver();
     bool receiverIsNative = IsNativeTable(a_thread->GetMachine(), receiver);
     bool receiverIsScriptExtensibleNative =
-        IsScriptExtensibleNativeTable(a_thread->GetMachine(), receiver);
+        IsEntityHandle(receiver) || IsScriptExtensibleNativeTable(a_thread->GetMachine(), receiver);
     // GM_USER and every type above it are registered by native code. Their
     // method lookup uses the type library rather than a marked table, so a
     // missing method must be reported even if the retail symbol index has

@@ -1,9 +1,18 @@
 # Animation probe
 
-Generated: 2026-10-22 00:35 UTC
+Generated: 2026-12-12 23:23 UTC
 Retail comparison: **39/39 matched**.
 Asset: `Platformer/gameAssets/checkpointTriggeredInactive.fsa` (copied from the supplied extracted game data for this run).
 Local checks: **16/16 passed**.
+
+## Update and draw timing
+
+A paired fixed-step probe starts, pauses, restarts and seeks two attached
+animations during process update and postUpdate, including a pause toggle.
+All 16 update/post observations match retail. Three render callbacks were
+observed on both engines; their animation positions now match after moving
+the animation update after postUpdate. Five retail draw callbacks were skipped
+when multiple simulation ticks ran per render, so those frames are unverified.
 
 ## Checks
 
@@ -71,3 +80,21 @@ Local checks: **16/16 passed**.
 | `Animation.getPlayPosition.moduleLoadDetached` | `1` | `1` | yes |
 | `Animation.getNumImages.missingResource` | `0` | `retail fault at 0x48` | retail crash confirmed |
 | `Entity.loadAnimation.missingResource` | `0` | `retail fault at 0x48` | retail crash confirmed |
+
+The PS3 `COLOURSCHEME_SetAnimationPaletteColour` binding (`0x1d317c`)
+resolves the two scheme colours and calls `0xb6b08`. That helper updates the
+selected animation palette bank using the same generator (`0x47498`) as the
+texture palette path. OpenEgg now uses that shared generator and converts its
+ABGR storage to RGBA for animation uploads. A packed-channel check and an
+OpenEgg SwayingTree frame using scheme 100 pass; the sampled fill and outline
+match the retail scene's colours. A separate retail animation capture showed
+those colours but omitted its control marker and was rejected: exact animation
+pixel parity and capture synchronization remain unverified.
+
+A follow-up uses one paused SwayingTree animation at frame 0 with scheme 100,
+an independent red marker, disabled culling, and a larger draw list. Retail's
+second and third captures match and contain both the tree and marker; OpenEgg
+renders the same sampled fill and outline. The unmasked 1920×1080 comparison
+matches 99.902103% of pixels (2,030 differ). The marker does not prove native
+animation submission timing, so this remains unverified for full pixel parity.
+Earlier two-draw captures omitted the second animation and are not scored.

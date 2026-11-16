@@ -1,5 +1,49 @@
 cmake_minimum_required(VERSION 3.16)
-project(OpenEgg VERSION 0.1.0 LANGUAGES CXX)
+
+# PSn00bSDK's MIPS `as` can precede host binutils in PATH. Seed GCC's host
+# tool search before CMake tests the compiler; explicit cross toolchains keep
+# their configured assembler.
+find_program(OPENEGG_PATH_ASSEMBLER NAMES as)
+set(OPENEGG_MIPS_ASSEMBLER_IN_PATH OFF)
+if(OPENEGG_PATH_ASSEMBLER MATCHES "mipsel-none-elf/bin/as$")
+  set(OPENEGG_MIPS_ASSEMBLER_IN_PATH ON)
+endif()
+if(OPENEGG_MIPS_ASSEMBLER_IN_PATH AND
+   (NOT DEFINED CMAKE_SYSTEM_NAME OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
+   NOT DEFINED CMAKE_TOOLCHAIN_FILE AND
+   NOT DEFINED CMAKE_C_COMPILER AND
+   NOT DEFINED CMAKE_CXX_COMPILER AND
+   NOT DEFINED ENV{CC} AND
+   NOT DEFINED ENV{CXX})
+  set(CMAKE_C_FLAGS_INIT "${CMAKE_C_FLAGS_INIT} -B/usr/bin/")
+  set(CMAKE_CXX_FLAGS_INIT "${CMAKE_CXX_FLAGS_INIT} -B/usr/bin/")
+  set(CMAKE_EXE_LINKER_FLAGS_INIT "${CMAKE_EXE_LINKER_FLAGS_INIT} -B/usr/bin/")
+endif()
+unset(OPENEGG_PATH_ASSEMBLER CACHE)
+
+project(OpenEgg VERSION 0.1.0 LANGUAGES C CXX)
+
+# Keep existing native x86-64 Linux build trees on the same host tools.
+if(OPENEGG_MIPS_ASSEMBLER_IN_PATH AND
+   CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+   CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  execute_process(
+    COMMAND "${CMAKE_CXX_COMPILER}" -dumpmachine
+    RESULT_VARIABLE OPENEGG_COMPILER_TARGET_STATUS
+    OUTPUT_VARIABLE OPENEGG_COMPILER_TARGET
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+  )
+  if(OPENEGG_COMPILER_TARGET_STATUS EQUAL 0 AND
+     OPENEGG_COMPILER_TARGET MATCHES "^x86_64.*-linux-gnu$")
+    if(NOT CMAKE_CXX_FLAGS MATCHES "(^| )-B/usr/bin(/| )")
+      add_compile_options("-B/usr/bin/")
+    endif()
+    if(NOT CMAKE_EXE_LINKER_FLAGS MATCHES "(^| )-B/usr/bin(/| )")
+      add_link_options("-B/usr/bin/")
+    endif()
+  endif()
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -34,20 +78,17 @@ if(WIN32)
     endif()
   endif()
   find_package(GLEW CONFIG REQUIRED)
-  find_package(Freetype REQUIRED)
   set(GE3_GLEW_TARGET GLEW::GLEW)
-  set(GE3_FREETYPE_TARGET Freetype::Freetype)
 else()
   find_package(PkgConfig REQUIRED)
   if(GE3_USE_SDL_FRONTEND)
     pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
   endif()
   pkg_check_modules(GLEW REQUIRED IMPORTED_TARGET glew)
-  # Match retail glyph rasterization with FreeType.
-  pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
   set(GE3_GLEW_TARGET PkgConfig::GLEW)
-  set(GE3_FREETYPE_TARGET PkgConfig::FREETYPE)
 endif()
+add_subdirectory(vendor/freetype-2.4.4)
+set(GE3_FREETYPE_TARGET opengg_freetype)
 find_package(OpenGL REQUIRED)
 if(WIN32)
   find_package(CURL REQUIRED)
@@ -57,6 +98,8 @@ endif()
 # Prefer static zlib where available.
 set(ZLIB_USE_STATIC_LIBS ON)
 find_package(ZLIB REQUIRED)
+find_package(PNG REQUIRED)
+find_package(Threads REQUIRED)
 set(GE3_ZLIB_TARGET ZLIB::ZLIB)
 if(UNIX AND NOT APPLE)
   # Some CMake modules ignore the static preference; find libz.a directly.
@@ -115,16 +158,19 @@ target_include_directories(tinyxml2 PUBLIC vendor/tinyxml2)
 add_library(OpenEgg_backend STATIC
   src/platform/headless_harness.cpp
   src/core/gm_vm.cpp
+  src/core/script_reflection.cpp
   src/core/strict_calls.cpp
   src/core/save_data.cpp
   src/core/system_config.cpp
   src/core/network_client.cpp
+  src/core/gamemonkey_json.cpp
   src/core/network_level_data.cpp
   src/core/network_translation.cpp
   src/core/sha1.cpp
   src/core/file_helper.cpp
   src/core/psarc_archive.cpp
   src/core/process_manager.cpp
+  src/render/screenshot_png.cpp
   src/render/renderer.cpp
   src/render/shader.cpp
   src/render/texture.cpp
@@ -147,6 +193,7 @@ add_library(OpenEgg_backend STATIC
   src/bindings/video_draw_buffer_bindings.cpp
   src/bindings/shape_bindings.cpp
   src/bindings/colour_bindings.cpp
+  src/bindings/entity_handle.cpp
   src/bindings/entity_bindings.cpp
   src/bindings/animation_bindings.cpp
   src/bindings/input_bindings.cpp
@@ -192,6 +239,8 @@ target_link_libraries(OpenEgg_backend PUBLIC
   ${GE3_FREETYPE_TARGET}
   OpenGL::GL
   ${GE3_ZLIB_TARGET}
+  PNG::PNG
+  Threads::Threads
 )
 
 if(WIN32)
@@ -222,6 +271,10 @@ endif()
 
 add_executable(OpenEgg src/platform/main.cpp)
 target_link_libraries(OpenEgg PRIVATE OpenEgg_frontend OpenEgg_backend)
+if(UNIX AND NOT APPLE)
+  # Keep the vendored version private when desktop libraries use system FreeType.
+  target_link_options(OpenEgg PRIVATE "LINKER:--exclude-libs,libopengg_freetype.a")
+endif()
 if(WIN32)
   # Launch as a GUI app; main.cpp supplies WinMain.
   set_target_properties(OpenEgg PROPERTIES WIN32_EXECUTABLE TRUE)

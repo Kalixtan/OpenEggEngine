@@ -27,6 +27,7 @@ compile_commands.json
 *.self
 /reveng/
 /ghidra/
+/networking/
 /desktop_overrides/
 /savedata/
 *.ini
@@ -36,7 +37,6 @@ psn_ticket.bin
 *.ticket
 *.log
 *.ppm
-/tests/_results/
 __pycache__/
 
 # Local IDE and editor state
@@ -50,4 +50,6 @@ settings.ini
 /dist/
 
 # Local game and engine experiments
+/tests/
 /projects/
+/docs/

@@ -12,6 +12,7 @@
 #include "../render/draw_list.h"
 #include "../bindings/physics_body_bindings.h"
 #include "../bindings/entity_bindings.h"
+#include "../bindings/entity_handle.h"
 #include "../bindings/colour_bindings.h"
 #include "gmTableObject.h"
 #include <box2d/box2d.h>
@@ -44,10 +45,10 @@ constexpr float kRetailGroundEmitterInsetSelector = -1.0f;
 constexpr float kGroundRegistrationInsetDefault = 0.02f;
 constexpr float kGroundRegistrationInsetId1 = -0.01f;
 
-constexpr int kGreater = 4;
-constexpr int kDisable = 8;
-constexpr int kKeep = 100;
-constexpr int kReplace = 101;
+constexpr int kGreater = 10;
+constexpr int kDisable = -1;
+constexpr int kKeep = 1;
+constexpr int kReplace = 3;
 
 enum ShapeKind { kCircle, kPolygon, kEdgeChain };
 
@@ -622,9 +623,9 @@ void DrawNormal(Renderer& a_r, const GroundGeometry& a_g) {
     DrawNormalFill(a_r, a_g);
 }
 
-// The native per-cell handoff maps no-climb geometry to its fill child list.
-// The script stub's separate outline path targets a list that is not submitted
-// by the traced style-1 handoff.
+// Style 1 uses the no-climb fill palette here. Retail also initializes a
+// separate ground_noClimb_out child list; its geometry contents and relationship
+// to this cached per-cell record are still unresolved, so no outline is guessed.
 void DrawNoClimb(Renderer& a_r, const GroundGeometry& a_g) {
     SetColourByName(a_r, "ground_noClimb_fill");
     a_r.SetStencilFunc(kGreater, kNoclimbStencilValue);
@@ -753,8 +754,8 @@ void DrawGroundsNativeNow() {
     // painter order when ground shapes overlap.
     for (const auto& registration : registrations) {
         gmVariable* ownerEntity = FindEntityByObjectID(registration.first);
-        if (!ownerEntity || ownerEntity->m_type != GM_TABLE) continue;
-        gmTableObject* et = (gmTableObject*)machine->GetObject(ownerEntity->m_value.m_ref);
+        if (!ownerEntity) continue;
+        gmTableObject* et = EntityStorage(*ownerEntity);
         if (!et) continue;
         gmVariable physicsData = et->Get(machine, "PhysicsData");
         if (physicsData.m_type == GM_NULL)
@@ -892,11 +893,10 @@ void DrawGroundsNativeNow() {
     for (const FireGroundGeometry& fire : fireGrounds)
         DrawFireOutline(*renderer, fire);
 
-    // Do not add the diagonal no-climb hatch from the archived
-    // PORTED_TO_CPP______Platformer_GroundProcessNEW script here. The active
-    // retail entry is native (0x1ce4a0); this hatch is not emitted by its
-    // per-cell geometry handoff. Its trailing +0x190 child-list replays remain
-    // under audit, so any equivalent native pattern must come from that path.
+    // The archived script's diagonal hatch is not in the active native function
+    // (0x1ce4a0). Retail does initialize a separate no-climb outline list above;
+    // until its cached geometry payload is traced, keep that separate from the
+    // script-only hatch and don't invent replacement geometry.
 }
 } // namespace
 

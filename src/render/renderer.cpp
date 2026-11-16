@@ -1,9 +1,12 @@
 #include "renderer.h"
+#include "screenshot_png.h"
 #include "draw_context.h"
 #include "../core/engine_context.h"
 #include "../core/retail_math.h"
 #include "../core/system_config.h"
 #include "../bindings/colour_bindings.h"
+#include "../bindings/constants_bindings.h"
+#include <sstream>
 #include <cstdio>
 #include <fstream>
 #include <cstdlib>
@@ -77,20 +80,6 @@ void LoadRetailOrthographicMatrix(float a_left, float a_right,
     glLoadMatrixf(matrix);
 }
 
-// Keep the desktop NOTE_BASS silhouette calibration attached to the texture
-// asset rather than to one renderer entry point. A TextureDist asset can
-// reach the same fragment program through a normal textured quad or a
-// textured VMSHAPE/polygon submission; both must see identical uniforms.
-float NoteTextureDistanceBias(const std::string& a_sourcePath,
-                              int a_textureShaderType) {
-    if (a_textureShaderType != 8) return 0.0f;
-    std::string normalizedPath = a_sourcePath;
-    std::replace(normalizedPath.begin(), normalizedPath.end(), '\\', '/');
-    const bool noteDistanceFieldTexture =
-        normalizedPath.find("/images/NOTE_") != std::string::npos ||
-        normalizedPath.find("/images/note_loop") != std::string::npos;
-    return noteDistanceFieldTexture ? 0.15f : 0.0f;
-}
 
 } // namespace
 
@@ -124,7 +113,7 @@ bool Renderer::Init(PlatformWindow& a_window, int a_width, int a_height) {
                      samples);
     } else {
         glDisable(GL_MULTISAMPLE);
-        std::fprintf(stderr, "Renderer: multisample antialiasing unavailable; using line smoothing\n");
+        std::fprintf(stderr, "Renderer: multisample antialiasing unavailable or disabled\n");
     }
 
     static const char* kDistanceTextureVS = R"GLSL(#version 120
@@ -134,56 +123,43 @@ void main() {
     v_uv = gl_MultiTexCoord0.st;
 }
 )GLSL";
-    static const char* kDistanceTextureFS = R"GLSL(#version 120
-uniform sampler2D u_texture;
-uniform float u_discardLevel;
-uniform float u_smoothLevel;
-uniform vec4 u_color;
-varying vec2 v_uv;
-void main() {
-    float distanceValue = texture2D(u_texture, v_uv).a;
-    // Retail TextureDist microcode first kills samples at or below its
-    // discard level, then performs a signed divide, clamp, and the cubic
-    // smooth-coverage polynomial.  GLSL smoothstep is undefined when the
-    // edges are equal or reversed, while the retail instruction sequence
-    // executes its signed divide and clamp directly for those inputs.
-    if (distanceValue <= u_discardLevel) discard;
-    float edgeSpan = u_smoothLevel - u_discardLevel;
-    float signedSpan = max(abs(edgeSpan), 1.0e-15) * sign(edgeSpan);
-    float t = clamp((distanceValue - u_discardLevel) / signedSpan, 0.0, 1.0);
-    float coverage = t * t * (3.0 - 2.0 * t);
-    gl_FragColor = vec4(u_color.rgb, u_color.a * coverage);
-}
-)GLSL";
-    m_distanceTextureShaderReady = m_distanceTextureShader.Compile(
-        kDistanceTextureVS, kDistanceTextureFS);
-    if (!m_distanceTextureShaderReady)
-        std::fprintf(stderr, "Renderer: distance-field texture shader unavailable; note edges will use raw texture alpha\n");
-
-    // Glyphs are textured quads, so polygon MSAA does not smooth their
-    // outlines. Keep their style thresholds, but widen sub-pixel transitions
-    // to the sampled distance field's screen-space footprint.
+    ReloadFrameShader(true);
+    // TextureDist derives its transition from the screen-space derivative of
+    // atlas coordinates, scaled by aDiscardLevel, around aSmoothLevel.
     static const char* kGlyphDistanceFS = R"GLSL(#version 120
 uniform sampler2D u_texture;
 uniform float u_discardLevel;
 uniform float u_smoothLevel;
 uniform vec4 u_color;
+uniform vec2 u_size;
 varying vec2 v_uv;
 void main() {
     float distanceValue = texture2D(u_texture, v_uv).a;
-    float low = min(u_discardLevel, u_smoothLevel);
-    float high = max(u_discardLevel, u_smoothLevel);
-    float center = 0.5 * (low + high);
-    float transition = max(high - low, fwidth(distanceValue));
-    // Do not retain TextureDist's hard discard at `low`: normal FontHelper
-    // settings produce equal thresholds (0.5, 0.5), and that discard clips
-    // half of the derivative-sized fringe, causing the visible stair steps.
-    if (distanceValue <= center - 0.5 * transition) discard;
-    float t = clamp(0.5 + (distanceValue - center) / transition, 0.0, 1.0);
+    float footprint = abs(dFdx(dot(v_uv, u_size))) * u_discardLevel;
+    float high = u_smoothLevel + footprint * 0.25;
+    float low = high - footprint * 0.5;
+    if (distanceValue <= low) discard;
+    float t = clamp((distanceValue - low) / max(high - low, 1.0e-15), 0.0, 1.0);
     float coverage = t * t * (3.0 - 2.0 * t);
     gl_FragColor = vec4(u_color.rgb, u_color.a * coverage);
 }
 )GLSL";
+
+    m_distanceTextureShaderReady = m_distanceTextureShader.Compile(
+        kDistanceTextureVS, kGlyphDistanceFS);
+    if (!m_distanceTextureShaderReady)
+        std::fprintf(stderr, "Renderer: distance-field texture shader unavailable; note edges will use raw texture alpha\n");
+
+    // Retail PS3 sets its video-output gamma to 1.1 after rendering.
+    static const char* kDisplayGammaFS = R"GLSL(#version 120
+uniform sampler2D u_texture;
+varying vec2 v_uv;
+void main() {
+    vec4 color = texture2D(u_texture, v_uv);
+    gl_FragColor = vec4(pow(color.rgb, vec3(1.1)), color.a);
+}
+)GLSL";
+    m_displayGammaShaderReady = m_displayGammaShader.Compile(kDistanceTextureVS, kDisplayGammaFS);
 
     static const char* kTextureTransFS = R"GLSL(#version 120
 uniform sampler2D u_texture;
@@ -283,6 +259,19 @@ void main() {
     if (!m_textureDistSelectionShaderReady)
         std::fprintf(stderr, "Renderer: TextureDistSelection_f unavailable; selected distance fields use their base shader\n");
 
+    // Retail selects TextureGrey for glyphs generated from a font face.
+    static const char* kGlyphGreyFS = R"GLSL(#version 120
+uniform sampler2D u_texture;
+uniform vec4 u_color;
+varying vec2 v_uv;
+void main() {
+    float coverage = texture2D(u_texture, v_uv).a;
+    if (coverage <= 0.0) discard;
+    gl_FragColor = vec4(u_color.rgb, u_color.a * coverage);
+}
+)GLSL";
+    m_glyphGreyShaderReady = m_glyphGreyShader.Compile(kDistanceTextureVS, kGlyphGreyFS);
+
     m_glyphMaskShaderReady = m_glyphMaskShader.Compile(
         kDistanceTextureVS, kGlyphDistanceFS);
     if (!m_glyphMaskShaderReady)
@@ -372,8 +361,19 @@ void main() { gl_FragColor = vColor; }
 
     // Desktop render defaults. Sound Shapes is a PS3 title and does not
     // import OpenGL, so this is not a literal retail call sequence.
-    glHint(GL_LINE_SMOOTH_HINT, GL_NICEST);
-    glEnable(GL_LINE_SMOOTH);
+    if (const char* noSmooth = std::getenv("GE3_TEST_NO_SMOOTH");
+        noSmooth && std::strcmp(noSmooth, "1") == 0) {
+        const auto* renderer = glGetString(GL_RENDERER);
+        std::fprintf(stderr, "Renderer: test GL renderer %s\n",
+                     renderer ? reinterpret_cast<const char*>(renderer) : "unknown");
+        glDisable(GL_LINE_SMOOTH);
+        glDisable(GL_POLYGON_SMOOTH);
+        if (!glIsEnabled(GL_LINE_SMOOTH) && !glIsEnabled(GL_POLYGON_SMOOTH))
+            std::fprintf(stderr, "Renderer: test smoothing disabled\n");
+    } else {
+        glHint(GL_LINE_SMOOTH_HINT, GL_NICEST);
+        glEnable(GL_LINE_SMOOTH);
+    }
     SetLineWidth(kDefaultLineWidth);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -501,6 +501,18 @@ void Renderer::DrawLetterboxBars() {
 }
 
 void Renderer::Shutdown() {
+    if (m_staticDepth) glDeleteRenderbuffers(1, &m_staticDepth);
+    if (m_staticTexture) glDeleteTextures(1, &m_staticTexture);
+    if (m_staticFramebuffer) glDeleteFramebuffers(1, &m_staticFramebuffer);
+    m_staticDepth = m_staticTexture = m_staticFramebuffer = 0;
+    m_staticWidth = m_staticHeight = 0;
+    if (m_displayGammaTexture) glDeleteTextures(1, &m_displayGammaTexture);
+    m_displayGammaTexture = 0;
+    m_displayGammaWidth = m_displayGammaHeight = 0;
+    m_frameShader.Destroy();
+    m_frameShaderReady = false;
+    m_displayGammaShader.Destroy();
+    m_displayGammaShaderReady = false;
     m_distanceTextureShader.Destroy();
     m_distanceTextureShaderReady = false;
     m_textureTransShader.Destroy();
@@ -515,6 +527,8 @@ void Renderer::Shutdown() {
     m_textureDistSelectionShaderReady = false;
     m_paletteOverlayShader.Destroy();
     m_paletteOverlayShaderReady = false;
+    m_glyphGreyShader.Destroy();
+    m_glyphGreyShaderReady = false;
     m_glyphMaskShader.Destroy();
     m_glyphMaskShaderReady = false;
     m_fireGroundShader.Destroy();
@@ -524,9 +538,177 @@ void Renderer::Shutdown() {
     m_window = nullptr;
 }
 
+bool Renderer::BeginStaticSurface() {
+    if (m_width <= 0 || m_height <= 0) return false;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &m_savedFramebuffer);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &m_savedReadFramebuffer);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &m_savedRenderbuffer);
+    glGetIntegerv(GL_MATRIX_MODE, &m_savedMatrixMode);
+    if (!m_staticFramebuffer) {
+        glGenFramebuffers(1, &m_staticFramebuffer);
+        glGenTextures(1, &m_staticTexture);
+        glGenRenderbuffers(1, &m_staticDepth);
+    }
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glBindFramebuffer(GL_FRAMEBUFFER, m_staticFramebuffer);
+    if (m_staticWidth != m_width || m_staticHeight != m_height) {
+        glBindTexture(GL_TEXTURE_2D, m_staticTexture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, m_width, m_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_staticTexture, 0);
+        glBindRenderbuffer(GL_RENDERBUFFER, m_staticDepth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, m_width, m_height);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_staticDepth);
+        m_staticWidth = m_width;
+        m_staticHeight = m_height;
+    }
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        glBindFramebuffer(GL_FRAMEBUFFER, m_savedFramebuffer);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, m_savedReadFramebuffer);
+        glBindRenderbuffer(GL_RENDERBUFFER, m_savedRenderbuffer);
+        glPopAttrib();
+        return false;
+    }
+    glMatrixMode(GL_PROJECTION); glPushMatrix();
+    glMatrixMode(GL_MODELVIEW); glPushMatrix();
+    glMatrixMode(m_savedMatrixMode);
+    glViewport(0, 0, m_width, m_height);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    // The retail static refresh sets the colour scheme's "clear" colour
+    // before clearing the static target, which becomes the level background.
+    float clearR = 0.0f, clearG = 0.0f, clearB = 0.0f;
+    GetLoadedSchemeColourRGB("clear", clearR, clearG, clearB);
+    glClearColor(clearR, clearG, clearB, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    return true;
+}
+
+void Renderer::EndStaticSurface() {
+    glMatrixMode(GL_MODELVIEW); glPopMatrix();
+    glMatrixMode(GL_PROJECTION); glPopMatrix();
+    glMatrixMode(m_savedMatrixMode);
+    glBindFramebuffer(GL_FRAMEBUFFER, m_savedFramebuffer);
+    GLint samples = 0, depthBits = 0, stencilBits = 0;
+    glGetIntegerv(GL_SAMPLES, &samples);
+    glGetIntegerv(GL_DEPTH_BITS, &depthBits);
+    glGetIntegerv(GL_STENCIL_BITS, &stencilBits);
+    if (samples == 0 && depthBits == 24) {
+        // Retail binds the same depth memory to the static target and to a
+        // two-sample-wide main target. A single-sample host represents that
+        // shared memory at half the main target's horizontal extent.
+        // This loses individual sample values; multisample targets still
+        // need a representation that preserves both samples.
+        glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, m_staticFramebuffer);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_savedFramebuffer);
+        glBlitFramebuffer(0, 0, m_staticWidth, m_staticHeight,
+                          m_barX, m_barY, m_barX + m_width / 2, m_barY + m_height,
+                          GL_DEPTH_BUFFER_BIT | (stencilBits == 8 ? GL_STENCIL_BUFFER_BIT : 0),
+                          GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, m_savedFramebuffer);
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, m_savedReadFramebuffer);
+    glBindRenderbuffer(GL_RENDERBUFFER, m_savedRenderbuffer);
+    glPopAttrib();
+}
+
+void Renderer::DrawStaticSurface() {
+    if (!m_staticTexture || !m_staticWidth || !m_staticHeight) return;
+    GLint program = 0, matrixMode = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    glGetIntegerv(GL_MATRIX_MODE, &matrixMode);
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    GLint drawFramebuffer = 0, readFramebuffer = 0, samples = 0, depthBits = 0, stencilBits = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer);
+    glGetIntegerv(GL_SAMPLES, &samples);
+    glGetIntegerv(GL_DEPTH_BITS, &depthBits);
+    glGetIntegerv(GL_STENCIL_BITS, &stencilBits);
+    if (samples == 0 && depthBits == 24) {
+        const GLboolean scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, m_staticFramebuffer);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(drawFramebuffer));
+        glBlitFramebuffer(0, 0, m_staticWidth, m_staticHeight,
+                          m_barX, m_barY, m_barX + m_width, m_barY + m_height,
+                          GL_DEPTH_BUFFER_BIT | (stencilBits == 8 ? GL_STENCIL_BUFFER_BIT : 0),
+                          GL_NEAREST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(readFramebuffer));
+        if (scissorEnabled) glEnable(GL_SCISSOR_TEST);
+    }
+    glUseProgram(0);
+    glActiveTexture(GL_TEXTURE0);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, m_staticTexture);
+    // Retail's static-surface quad uses the TextureTransFastNB program.
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glColor4f(1, 1, 1, 1);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0); glVertex3f(-1, -1, 1);
+    glTexCoord2f(0, 1); glVertex3f(-1, 1, 1);
+    glTexCoord2f(1, 1); glVertex3f(1, 1, 1);
+    glTexCoord2f(1, 0); glVertex3f(1, -1, 1);
+    glEnd();
+    glPopMatrix(); glMatrixMode(GL_PROJECTION); glPopMatrix();
+    glMatrixMode(matrixMode);
+    glUseProgram(program);
+    glPopAttrib();
+}
+
+void Renderer::ReloadFrameShader(bool force) {
+    const auto& path = SystemConfig::Get().frameShaderPath;
+    if (path.empty()) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && now < m_frameShaderNextCheck) return;
+    m_frameShaderNextCheck = now + std::chrono::seconds(1);
+    std::error_code error;
+    const auto timestamp = std::filesystem::last_write_time(std::filesystem::u8path(path), error);
+    if (error) {
+        if (force || m_frameShaderTimestampValid)
+            std::fprintf(stderr, "Renderer: cannot read frame shader '%s'; using normal presentation\n", path.c_str());
+        m_frameShaderTimestampValid = false;
+        m_frameShader.Destroy();
+        m_frameShaderReady = false;
+        return;
+    }
+    if (!force && m_frameShaderTimestampValid && timestamp == m_frameShaderTimestamp) return;
+    m_frameShaderTimestamp = timestamp;
+    m_frameShaderTimestampValid = true;
+    std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+    std::ostringstream source;
+    source << file.rdbuf();
+    const std::string fragment = source.str();
+    m_frameShader.Destroy();
+    m_frameShaderReady = false;
+    if (!file || fragment.find_first_not_of(" \t\r\n") == std::string::npos) {
+        std::fprintf(stderr, "Renderer: empty or unreadable frame shader '%s'; using normal presentation\n", path.c_str());
+        return;
+    }
+    static const char* vertex = R"GLSL(#version 120
+varying vec2 v_uv;
+void main() {
+    gl_Position = ftransform();
+    v_uv = gl_MultiTexCoord0.st;
+}
+)GLSL";
+    m_frameShaderReady = m_frameShader.Compile(vertex, fragment.c_str());
+    if (m_frameShaderReady)
+        std::fprintf(stderr, "Renderer: loaded frame shader '%s'\n", path.c_str());
+    else
+        std::fprintf(stderr, "Renderer: frame shader failed; using normal presentation\n");
+}
+
 void Renderer::BeginFrame() {
-    m_loadingBarProgressShapeExpected = false;
     if (m_window && !m_window->MakeContextCurrent()) return;
+    ReloadFrameShader();
     UpdateLetterboxBars();
     // Verification: desktop frame setup; no equivalent PS3 RSX frame-start
     // command sequence has been established for this viewport/clear policy.
@@ -535,11 +717,6 @@ void Renderer::BeginFrame() {
     // minus twice the floored origin grows the viewport by one pixel whenever
     // the leftover margin is odd, so pass the rounded logical size verbatim.
     glViewport(m_barX, m_barY, m_width, m_height);
-    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    // The desktop port clears these buffers to prevent stale contents. Retail
-    // clear cadence remains open and must be recovered from RSX commands.
-    glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     // Desktop recovery from unbalanced script state. Retail's per-frame
     // colour-mask reset behavior has not been proven.
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -552,7 +729,107 @@ void Renderer::EndFrame() {
     // Bars go on last, over the finished scene -- retail draws them as
     // geometry rather than reserving space for them.
     DrawLetterboxBars();
-    if (m_window) m_window->Present();
+    if (!m_window) return;
+    const bool showGamma = SystemConfig::Get().osId == OsId::PS3 &&
+                           m_displayGammaShaderReady && m_textureTransFastShaderReady &&
+                           !std::getenv("GE3_HEADLESS") && m_rawWidth > 0 && m_rawHeight > 0;
+    GLint samples = 0, framebuffer = 0;
+    const bool customFrame = m_frameShaderReady && m_rawWidth > 0 && m_rawHeight > 0;
+    if (showGamma || customFrame) {
+        glGetIntegerv(GL_SAMPLES, &samples);
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
+    }
+    if ((!showGamma && !customFrame) || framebuffer != 0 || (samples != 0 && !customFrame)) {
+        m_window->Present();
+        return;
+    }
+
+    GLint previousProgram = 0, previousMatrixMode = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
+    glGetIntegerv(GL_MATRIX_MODE, &previousMatrixMode);
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glActiveTexture(GL_TEXTURE0);
+    if (!m_displayGammaTexture) glGenTextures(1, &m_displayGammaTexture);
+    glBindTexture(GL_TEXTURE_2D, m_displayGammaTexture);
+    if (m_displayGammaWidth != m_rawWidth || m_displayGammaHeight != m_rawHeight) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, m_rawWidth, m_rawHeight,
+                     0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        m_displayGammaWidth = m_rawWidth;
+        m_displayGammaHeight = m_rawHeight;
+    }
+    if (samples != 0) {
+        GLuint resolve = 0;
+        glGenFramebuffers(1, &resolve);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolve);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_displayGammaTexture, 0);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        glBlitFramebuffer(0, 0, m_rawWidth, m_rawHeight, 0, 0, m_rawWidth, m_rawHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &resolve);
+    } else {
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_rawWidth, m_rawHeight);
+    }
+    glViewport(0, 0, m_rawWidth, m_rawHeight);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_ALPHA_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    auto drawFrame = [] {
+        glBegin(GL_QUADS);
+        glTexCoord2f(0, 0); glVertex2f(-1, -1);
+        glTexCoord2f(1, 0); glVertex2f(1, -1);
+        glTexCoord2f(1, 1); glVertex2f(1, 1);
+        glTexCoord2f(0, 1); glVertex2f(-1, 1);
+        glEnd();
+    };
+    GLuint gammaInput = 0;
+    if (customFrame) {
+        m_frameShader.Use();
+        glUniform1i(m_frameShader.Uniform("u_texture"), 0);
+        glUniform2f(m_frameShader.Uniform("u_resolution"), static_cast<float>(m_rawWidth), static_cast<float>(m_rawHeight));
+        const GLint effects[] = {GameEffectEnabled(0) ? 1 : 0, GameEffectEnabled(1) ? 1 : 0};
+        glUniform1iv(m_frameShader.Uniform("u_effects"), 2, effects);
+        drawFrame();
+        if (showGamma && samples == 0) {
+            glGenTextures(1, &gammaInput);
+            glBindTexture(GL_TEXTURE_2D, gammaInput);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 0, 0, m_rawWidth, m_rawHeight, 0);
+        }
+    }
+    if (showGamma && samples == 0) {
+        m_displayGammaShader.Use();
+        glUniform1i(m_displayGammaShader.Uniform("u_texture"), 0);
+        drawFrame();
+    }
+    m_window->Present();
+
+    // Restore the unmodified render target to the new back buffer: game
+    // screenshot requests and frames that retain colour must not see gamma.
+    if (gammaInput) {
+        glBindTexture(GL_TEXTURE_2D, m_displayGammaTexture);
+        glDeleteTextures(1, &gammaInput);
+    }
+    m_textureTransFastShader.Use();
+    glUniform1i(m_textureTransFastShader.Uniform("u_texture"), 0);
+    drawFrame();
+    glMatrixMode(GL_MODELVIEW); glPopMatrix();
+    glMatrixMode(GL_PROJECTION); glPopMatrix();
+    glUseProgram(static_cast<GLuint>(previousProgram));
+    glPopAttrib();
+    glMatrixMode(static_cast<GLenum>(previousMatrixMode));
 }
 
 // Only meaningful in WorldPerspective mode -- the other three modes have
@@ -567,6 +844,48 @@ float Renderer::GetWorldHalfWidth() const {
     const float fullWidth = static_cast<float>(
         static_cast<double>(m_cameraZ) * kWorldViewExtentBase * 4.0);
     return fullWidth * 0.5f;
+}
+
+bool Renderer::ReadBackbuffer(int x, int y, int width, int height,
+                              unsigned char* pixels, bool rgba) const {
+    if (!m_window || !pixels || width <= 0 || height <= 0) return false;
+
+    GLint previousReadFramebuffer = 0, previousReadBuffer = GL_BACK;
+    GLint previousPackBuffer = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousReadFramebuffer);
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &previousPackBuffer);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    glGetIntegerv(GL_READ_BUFFER, &previousReadBuffer);
+    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glReadBuffer(GL_BACK);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glReadPixels(x, y, width, height, rgba ? GL_RGBA : GL_RGB,
+                 GL_UNSIGNED_BYTE, pixels);
+    const GLenum error = glGetError();
+    glReadBuffer(static_cast<GLenum>(previousReadBuffer));
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previousReadFramebuffer));
+    glPopClientAttrib();
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(previousPackBuffer));
+    return error == GL_NO_ERROR;
+}
+
+bool Renderer::CaptureSaveScreenshot(int divisor, std::string& png) const {
+    png.clear();
+    if (!m_window || divisor < 1 || m_width < divisor || m_height < divisor ||
+        static_cast<std::size_t>(m_width) > std::vector<std::uint8_t>().max_size() / m_height / 3)
+        return false;
+
+    try {
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(m_width) * m_height * 3);
+        return ReadBackbuffer(m_barX, m_barY, m_width, m_height, pixels.data(), false) &&
+               EncodeSaveScreenshot(pixels, m_width, m_height, divisor, png);
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
 }
 
 // Debug-only: dumps the just-rendered frame as a PPM (P6). Reads the full
@@ -734,21 +1053,12 @@ bool Renderer::SetTexturePalette(unsigned int a_handle, const unsigned char* a_p
     // upload from preserved PNG indices so palette edits affect the source
     // texels (including alpha) instead of heuristically tinting expanded RGB.
     std::vector<unsigned char> rgba((size_t)tex.potWidth * tex.potHeight * 4, 0);
-    const unsigned char keyR = (unsigned char)(tex.keyR * 255.0f + 0.5f);
-    const unsigned char keyG = (unsigned char)(tex.keyG * 255.0f + 0.5f);
-    const unsigned char keyB = (unsigned char)(tex.keyB * 255.0f + 0.5f);
     for (int y = 0; y < tex.height; ++y) {
         for (int x = 0; x < tex.width; ++x) {
             const size_t index = tex.indexedPixels[(size_t)y * tex.width + x];
             const unsigned char* src = a_paletteAbgr + index * 4;
             unsigned char* dst = rgba.data() + ((size_t)y * tex.potWidth + x) * 4;
             dst[0] = src[3]; dst[1] = src[2]; dst[2] = src[1]; dst[3] = src[0];
-
-            if (tex.isChromaKeyMask && tex.sourcePaletteRgba.size() >= (size_t)(index + 1) * 4) {
-                const unsigned char* source = tex.sourcePaletteRgba.data() + index * 4;
-                if (source[0] == keyR && source[1] == keyG && source[2] == keyB)
-                    dst[3] = 0;
-            }
         }
     }
     glBindTexture(GL_TEXTURE_2D, tex.id);
@@ -900,6 +1210,10 @@ void Renderer::SetColourMask(bool a_maskEnabled) {
 }
 
 void Renderer::SetCulling(int a_mode) {
+    // Retail always selects CCW front faces, but leaves the cull mode and
+    // enable state alone for values outside 0..2.
+    glFrontFace(GL_CCW);
+    if (a_mode < 0 || a_mode > 2) return;
     if (a_mode == 0) {
         glDisable(GL_CULL_FACE);
         return;
@@ -921,39 +1235,40 @@ namespace {
 // VIDEOPARAMS_* -> real GL enum, see constants_bindings.cpp.
 GLenum VideoParamsToGLFunc(int a_func) {
     switch (a_func) {
-        case 0: return GL_NEVER;
-        case 1: return GL_LESS;
-        case 2: return GL_EQUAL;
-        case 3: return GL_LEQUAL;
-        case 4: return GL_GREATER;
-        case 5: return GL_NOTEQUAL;
-        case 6: return GL_GEQUAL;
+        case 7: return GL_NEVER;
+        case 8: return GL_LESS;
+        case 9: return GL_LEQUAL;
+        case 10: return GL_GREATER;
+        case 11: return GL_GEQUAL;
+        case 12: return GL_EQUAL;
+        case 13: return GL_NOTEQUAL;
         default: return GL_ALWAYS;
     }
 }
 GLenum VideoParamsToGLOp(int a_op) {
     switch (a_op) {
-        case 101: return GL_REPLACE;
-        case 102: return GL_INCR;
-        case 103: return GL_DECR;
-        case 104: return GL_INVERT;
+        case 2: return GL_ZERO;
+        case 3: return GL_REPLACE;
+        case 4: return GL_INCR;
+        case 5: return GL_DECR;
+        case 6: return GL_INVERT;
         case 105: return GL_INCR_WRAP;
         case 106: return GL_DECR_WRAP;
-        case 107: return GL_ZERO;
         default: return GL_KEEP;
     }
 }
 } // namespace
 
 void Renderer::SetStencilFunc(int a_func, int a_ref, unsigned int a_mask) {
-    constexpr int kDisable = 8; // VIDEOPARAMS_DISABLE
+    constexpr int kDisable = -1; // no active stencil descriptor
     if (a_func == kDisable) {
         glDisable(GL_STENCIL_TEST);
         return;
     }
     glEnable(GL_STENCIL_TEST);
     const GLenum compare = VideoParamsToGLFunc(a_func);
-    glStencilFunc(compare, a_ref, a_mask);
+    // Retail's stencil descriptor sends only the low byte of the reference.
+    glStencilFunc(compare, static_cast<unsigned int>(a_ref) & 0xffu, a_mask);
 }
 
 void Renderer::SetStencilOp(int a_sfail, int a_dpfail, int a_dppass) {
@@ -1058,16 +1373,17 @@ void Renderer::ApplyProjection() const {
         }
         case ViewMode::AspectRatioOrtho:
         default: {
-            // Translation of the retail orthographic bounds to GL.
             const float aspect = m_hasViewAspectOverride
                 ? m_viewAspectOverride : viewportAspect;
             float halfH = kUIOrthoHalfHeight;
             float halfW = 0.5f * aspect;
-            // Retail consumes +0x81ac in a VMX render
-            // matrix transform (0x59684..0x59700). The frame-level scale is
-            // applied to the completed projection matrix below, matching
-            // base * selectedView instead of approximating it in the bounds.
-            glOrtho(-(double)halfW, (double)halfW, -(double)halfH, (double)halfH, -1.0, 1.0);
+            // Retail builds this view with endpoints 1,0, but the completed
+            // PS3 rendering path has a different effective depth mapping. Paired
+            // retail tests show positive z is nearer and the -1..1 range is
+            // visible; a cross-view test places equal depths at the same z as
+            // setupOrthoView. Use that effective mapping for desktop GL.
+            LoadRetailOrthographicMatrix(-halfW, halfW, -halfH, halfH,
+                                         -1.0f, 1.0f);
             break;
         }
     }
@@ -1087,101 +1403,17 @@ void Renderer::DrawTexturedQuad(float a_x0, float a_y0, float a_x1, float a_y1,
                                  unsigned int a_primitiveMode) {
     if (a_textureHandle == 0) return;
 
-    // Retail screen-space texture helpers express positions and dimensions in
-    // logical screen units (derived from texture pixels and
-    // Video.getScreenWidth/Height). The retail render-context matrix converts
-    // those units before TextureTrans consumes them. Desktop's aspect-ortho
-    // projection is already normalized, so apply the same conversion to
-    // screen-space texture quads here. World-space textures use another view
-    // mode and are left untouched. The loading progress bar is a special case:
-    // its X coordinates are already aspect units and its Y coordinates encode
-    // progress, so it keeps its dedicated Y mapping below.
+    // Keep the native vertex coordinates unchanged. The retail draw submission
+    // stores these positions as given; the active view matrix performs the
+    // screen/world transform. Texture dimensions affect UVs, not quad scale.
     const std::string& texturePath = GetTextureSourcePath(a_textureHandle);
-    // Texture paths retain their resolved filesystem spelling. Windows paths
-    // use backslashes, while these renderer classifications use archive-style
-    // forward slashes. Normalize only the local classification copy so the
-    // same loading and distance-field behavior applies on every host.
-    std::string normalizedTexturePath = texturePath;
-    std::replace(normalizedTexturePath.begin(), normalizedTexturePath.end(), '\\', '/');
-    const bool loadingScreenTexture =
-        normalizedTexturePath.find("/loadingScreens/") != std::string::npos;
-    // BitmapFont submits extFont icons after it has already laid them out in
-    // font units and transformed them with the active DrawList matrix. They
-    // are not screen-pixel-sized helper textures, so applying the viewport
-    // texture factor here collapses a 1-em button glyph to sub-pixel size.
-    const bool fontSpecialTexture =
-        normalizedTexturePath.find("/extFont/") != std::string::npos;
-    const bool loadingBarTexture = loadingScreenTexture &&
-        normalizedTexturePath.size() >= std::strlen("/loadingBar.png") &&
-        normalizedTexturePath.compare(
-            normalizedTexturePath.size() - std::strlen("/loadingBar.png"),
-            std::strlen("/loadingBar.png"), "/loadingBar.png") == 0;
-    if (m_viewMode == ViewMode::AspectRatioOrtho && !loadingBarTexture &&
-        !fontSpecialTexture) {
-        const VideoState& video = GetEngineContext().video;
-        const float logicalHeight = VideoState::RetailScreenExtent(video.numCellsY);
-        if (logicalHeight > 0.0001f) {
-            // The 0.45 factor is measured from the retail loading-screen
-            // panel (which occupies about 47-48% of the active viewport),
-            // against the 0.5 half-height of aspect-ortho. This is the best
-            // shared conversion currently supported by the captures; exact
-            // runtime values for retail's retained render context remain an
-            // open parity check.
-            const float screenUnitScale = 0.45f / logicalHeight;
-            // Texture quads are commonly submitted in a local matrix after
-            // their screen position has already been translated. Convert the
-            // quad's extent around its own center so that translation remains
-            // in the script's normalized layout units. Centering also leaves
-            // the centered loading illustration unchanged apart from scale.
-            const float centerX = (a_x0 + a_x1 + a_x2 + a_x3) * 0.25f;
-            const float centerY = (a_y0 + a_y1 + a_y2 + a_y3) * 0.25f;
-            a_x0 = centerX + (a_x0 - centerX) * screenUnitScale;
-            a_x1 = centerX + (a_x1 - centerX) * screenUnitScale;
-            a_x2 = centerX + (a_x2 - centerX) * screenUnitScale;
-            a_x3 = centerX + (a_x3 - centerX) * screenUnitScale;
-            a_y0 = centerY + (a_y0 - centerY) * screenUnitScale;
-            a_y1 = centerY + (a_y1 - centerY) * screenUnitScale;
-            a_y2 = centerY + (a_y2 - centerY) * screenUnitScale;
-            a_y3 = centerY + (a_y3 - centerY) * screenUnitScale;
-            m_loadingBarProgressShapeExpected = false;
-        }
-    } else if (m_viewMode == ViewMode::AspectRatioOrtho && loadingBarTexture) {
-        const VideoState& video = GetEngineContext().video;
-        const float logicalHeight = VideoState::RetailScreenExtent(video.numCellsY);
-        const float minY = std::min(std::min(a_y0, a_y1), std::min(a_y2, a_y3));
-        const float maxY = std::max(std::max(a_y0, a_y1), std::max(a_y2, a_y3));
-        const float spanY = maxY - minY;
-        if (logicalHeight > 0.0001f && spanY > 0.25f) {
-            const float normalizedSpan = spanY / logicalHeight;
-            auto normalizeBarY = [minY, spanY, normalizedSpan](float y) {
-                return -0.5f + ((y - minY) / spanY) * normalizedSpan;
-            };
-            a_y0 = normalizeBarY(a_y0);
-            a_y1 = normalizeBarY(a_y1);
-            a_y2 = normalizeBarY(a_y2);
-            a_y3 = normalizeBarY(a_y3);
-            m_loadingBarProgressShapeExpected = true;
-        } else {
-            m_loadingBarProgressShapeExpected = false;
-        }
-    } else {
-        m_loadingBarProgressShapeExpected = false;
-    }
-
     // Native textured submission chooses its render config from TEXTURE+0x48.
     // Direct renderer callers omit the selector, so resolve it from the same
     // handle instead of silently defaulting every texture to TextureTrans.
     const int textureShaderType = a_textureShaderType < 0
         ? GetTextureShaderType(a_textureHandle) : a_textureShaderType;
-    // Retail's script/API thresholds are passed through unchanged for normal
-    // textures. The shipped NOTE_* distance fields render visibly too bold on
-    // the desktop backend at those values, so retain the measured note-only
-    // silhouette calibration. Apply it after selector resolution so both
-    // TextureDist variants receive the same pair.
-    const float textureDistanceBias =
-        NoteTextureDistanceBias(normalizedTexturePath, textureShaderType);
-    const float effectiveDiscardLevel = a_distanceDiscardLevel + textureDistanceBias;
-    const float effectiveSmoothLevel = a_distanceSmoothLevel + textureDistanceBias;
+    const float effectiveDiscardLevel = a_distanceDiscardLevel;
+    const float effectiveSmoothLevel = a_distanceSmoothLevel;
 
     ApplyProjection();
 
@@ -1255,17 +1487,18 @@ void Renderer::DrawTexturedQuad(float a_x0, float a_y0, float a_x1, float a_y1,
         m_textureDistSelectionShaderReady;
     const bool useDistanceShader = !useTextureDistSelectionShader &&
         textureShaderType == 8 && m_distanceTextureShaderReady;
-    // Retail texture selectors 0, 1 and 2 map to TextureTrans,
-    // TextureTransFast and TextureTransFastNB. Keep unsupported palette/grey
-    // selectors on the fixed-function fallback until their programs exist.
+    // Palette4bTrans returns the palette sample without vertex-colour
+    // modulation. Indexed pixels are currently expanded before upload.
     const bool useTextureTransShader = !useDistanceShader &&
                                        !useTextureSelectionShader && textureShaderType == 0 &&
                                        m_textureTransShaderReady;
     const bool useTextureTransFastShader = !useDistanceShader &&
-        (textureShaderType == 1 || textureShaderType == 2) &&
+        (textureShaderType == 1 || textureShaderType == 2 || textureShaderType == 5) &&
         m_textureTransFastShaderReady;
+    // Selector 5 is Palette4bTrans: palette alpha uses normal blending.
     const bool knownQuadConfig = textureShaderType == 0 || textureShaderType == 1 ||
-                                 textureShaderType == 2 || textureShaderType == 8;
+                                 textureShaderType == 2 || textureShaderType == 5 ||
+                                 textureShaderType == 8;
     const bool hasShaderProgram = useTextureSelectionShader ||
                                   useTextureDistSelectionShader || useDistanceShader || useTextureTransShader ||
                                   useTextureTransFastShader;
@@ -1279,19 +1512,22 @@ void Renderer::DrawTexturedQuad(float a_x0, float a_y0, float a_x1, float a_y1,
             const VideoState& video = GetEngineContext().video;
             const char* colourName = video.selectionPulseEnabled
                 ? "edit_selected" : "screenClear";
-            GetNamedColourRGB(colourName, selectionColour[0],
-                              selectionColour[1], selectionColour[2]);
+            if (!GetDrawContext().selectionDepthPass)
+                GetNamedColourRGB(colourName, selectionColour[0],
+                                  selectionColour[1], selectionColour[2]);
             Shader& shader = useTextureSelectionShader
                 ? m_textureSelectionShader : m_textureDistSelectionShader;
             shader.Use();
             glUniform1i(shader.Uniform("u_texture"), 0);
             glUniform4fv(shader.Uniform("u_selectColour"), 1, selectionColour);
-            glUniform1f(shader.Uniform("u_pulsePerc"), video.selectionPulsePerc);
+            glUniform1f(shader.Uniform("u_pulsePerc"), GetDrawContext().selectionDepthPass
+                ? 1.0f : video.selectionPulsePerc);
             glUniform1f(shader.Uniform("u_alphaPerc"), video.selectionAlphaPerc);
             if (useTextureDistSelectionShader) {
-                float sizeU = 1.0f, sizeV = 1.0f;
-                GetTextureUVExtent(a_textureHandle, sizeU, sizeV);
-                glUniform2f(shader.Uniform("u_size"), sizeU, sizeV);
+                int textureWidth = 1, textureHeight = 1;
+                GetTextureDimensions(a_textureHandle, textureWidth, textureHeight);
+                glUniform2f(shader.Uniform("u_size"),
+                            static_cast<float>(textureWidth), static_cast<float>(textureHeight));
                 glUniform4fv(shader.Uniform("u_color"), 1, m_colour);
                     glUniform1f(shader.Uniform("u_discardLevel"),
                                 effectiveDiscardLevel);
@@ -1301,6 +1537,10 @@ void Renderer::DrawTexturedQuad(float a_x0, float a_y0, float a_x1, float a_y1,
             glDisable(GL_ALPHA_TEST);
         } else if (useDistanceShader) {
             m_distanceTextureShader.Use();
+            int textureWidth = 1, textureHeight = 1;
+            GetTextureDimensions(a_textureHandle, textureWidth, textureHeight);
+            glUniform2f(m_distanceTextureShader.Uniform("u_size"),
+                        static_cast<float>(textureWidth), static_cast<float>(textureHeight));
             glUniform1i(m_distanceTextureShader.Uniform("u_texture"), 0);
             glUniform1f(m_distanceTextureShader.Uniform("u_discardLevel"),
                         effectiveDiscardLevel);
@@ -1350,36 +1590,7 @@ void Renderer::DrawTexturedQuad(float a_x0, float a_y0, float a_x1, float a_y1,
 void Renderer::DrawPolygon(unsigned int a_glPrimitiveMode, const float* a_xy, int a_count, float a_z) {
     if (a_count <= 0) return;
 
-    std::vector<float> loadingProgressXY;
     const float* xy = a_xy;
-    if (m_loadingBarProgressShapeExpected) {
-        m_loadingBarProgressShapeExpected = false;
-        if (a_count == 4) {
-            float minY = a_xy[1], maxY = a_xy[1];
-            for (int i = 1; i < a_count; ++i) {
-                minY = std::min(minY, a_xy[i * 2 + 1]); maxY = std::max(maxY, a_xy[i * 2 + 1]);
-            }
-            const float logicalHeight = VideoState::RetailScreenExtent(
-                GetEngineContext().video.numCellsY);
-            // The remaining gray fill narrows and translates horizontally as
-            // loading advances. Its width therefore stops spanning the view
-            // well before its height changes. Keep the loading-bar Y mapping
-            // independent of that animated X extent; coupling them makes the
-            // fill jump back to its unconverted (~0.91 screen-unit) height,
-            // briefly drawing a large gray panel over the loading artwork.
-            if (logicalHeight > 0.0001f && maxY - minY > 0.25f &&
-                minY < -0.35f && maxY > 0.25f) {
-                const float spanY = maxY - minY;
-                const float normalizedSpan = spanY / logicalHeight;
-                loadingProgressXY.assign(a_xy, a_xy + a_count * 2);
-                for (int i = 0; i < a_count; ++i) {
-                    loadingProgressXY[i * 2 + 1] = -0.5f +
-                        ((a_xy[i * 2 + 1] - minY) / spanY) * normalizedSpan;
-                }
-                xy = loadingProgressXY.data();
-            }
-        }
-    }
 
     if (std::getenv("GE3_TRACE_UI_QUADS")) {
         static unsigned int traceCount = 0;
@@ -1511,12 +1722,8 @@ void Renderer::DrawPolygonGradient(unsigned int a_glPrimitiveMode, const float* 
     GLint previousProgram = 0;
     const int textureShaderType = a_textureShaderType < 0
         ? GetTextureShaderType(a_textureHandle) : a_textureShaderType;
-    const float textureDistanceBias = NoteTextureDistanceBias(
-        GetTextureSourcePath(a_textureHandle), textureShaderType);
-    const float effectiveDiscardLevel =
-        a_distanceDiscardLevel + textureDistanceBias;
-    const float effectiveSmoothLevel =
-        a_distanceSmoothLevel + textureDistanceBias;
+    const float effectiveDiscardLevel = a_distanceDiscardLevel;
+    const float effectiveSmoothLevel = a_distanceSmoothLevel;
     const bool selectionProgram = GetDrawContext().selectionFragmentProgram;
     const bool useSelectionShader = !textured && selectionProgram &&
                                     m_selectionShaderReady;
@@ -1537,8 +1744,7 @@ void Renderer::DrawPolygonGradient(unsigned int a_glPrimitiveMode, const float* 
     // texture-only fragment shader: the sampled texel is already the final
     // palette colour and must not inherit the unrelated current draw colour
     // left by the preceding solid stem. Retail selects Palette4bTrans for
-    // selector 5; its native Cg program is still awaiting direct decode, so
-    // this is the closest evidence-backed desktop mapping for that route.
+    // selector 5, whose decoded shader returns the palette sample directly.
     const bool useTextureTransFastShader = textured && !useDistanceShader &&
                                            (textureShaderType == 1 ||
                                             textureShaderType == 2 ||
@@ -1556,8 +1762,9 @@ void Renderer::DrawPolygonGradient(unsigned int a_glPrimitiveMode, const float* 
             const VideoState& video = GetEngineContext().video;
             const char* colourName = video.selectionPulseEnabled
                 ? "edit_selected" : "screenClear";
-            GetNamedColourRGB(colourName, selectionColour[0],
-                              selectionColour[1], selectionColour[2]);
+            if (!GetDrawContext().selectionDepthPass)
+                GetNamedColourRGB(colourName, selectionColour[0],
+                                  selectionColour[1], selectionColour[2]);
             Shader& shader = useSelectionShader ? m_selectionShader :
                 (useTextureSelectionShader ? m_textureSelectionShader
                                            : m_textureDistSelectionShader);
@@ -1565,12 +1772,14 @@ void Renderer::DrawPolygonGradient(unsigned int a_glPrimitiveMode, const float* 
             if (useTextureSelectionShader || useTextureDistSelectionShader)
                 glUniform1i(shader.Uniform("u_texture"), 0);
             glUniform4fv(shader.Uniform("u_selectColour"), 1, selectionColour);
-            glUniform1f(shader.Uniform("u_pulsePerc"), video.selectionPulsePerc);
+            glUniform1f(shader.Uniform("u_pulsePerc"), GetDrawContext().selectionDepthPass
+                ? 1.0f : video.selectionPulsePerc);
             glUniform1f(shader.Uniform("u_alphaPerc"), video.selectionAlphaPerc);
             if (useTextureDistSelectionShader) {
-                float sizeU = 1.0f, sizeV = 1.0f;
-                GetTextureUVExtent(a_textureHandle, sizeU, sizeV);
-                glUniform2f(shader.Uniform("u_size"), sizeU, sizeV);
+                int textureWidth = 1, textureHeight = 1;
+                GetTextureDimensions(a_textureHandle, textureWidth, textureHeight);
+                glUniform2f(shader.Uniform("u_size"),
+                            static_cast<float>(textureWidth), static_cast<float>(textureHeight));
                 glUniform4fv(shader.Uniform("u_color"), 1, m_colour);
                 glUniform1f(shader.Uniform("u_discardLevel"),
                             effectiveDiscardLevel);
@@ -1582,6 +1791,10 @@ void Renderer::DrawPolygonGradient(unsigned int a_glPrimitiveMode, const float* 
             glDisable(GL_ALPHA_TEST);
         } else if (useDistanceShader) {
             m_distanceTextureShader.Use();
+            int textureWidth = 1, textureHeight = 1;
+            GetTextureDimensions(a_textureHandle, textureWidth, textureHeight);
+            glUniform2f(m_distanceTextureShader.Uniform("u_size"),
+                        static_cast<float>(textureWidth), static_cast<float>(textureHeight));
             glUniform1i(m_distanceTextureShader.Uniform("u_texture"), 0);
             glUniform1f(m_distanceTextureShader.Uniform("u_discardLevel"),
                         effectiveDiscardLevel);
@@ -1756,18 +1969,14 @@ void Renderer::DrawFullscreenOverlay(float a_z, unsigned int a_mode) {
     GLint previousProgram = 0;
     GLint previousActiveTexture = GL_TEXTURE0;
     GLint previousTextureBinding = 0;
-    GLint previousDepthFunction = GL_LEQUAL;
     GLint previousStencilFunction = GL_ALWAYS;
     GLint previousStencilReference = 0;
     GLint previousStencilValueMask = 0xff;
     GLint previousStencilFail = GL_KEEP;
     GLint previousStencilDepthFail = GL_KEEP;
     GLint previousStencilDepthPass = GL_KEEP;
-    GLint previousCullFace = GL_BACK;
-    GLboolean previousDepthWrite = GL_TRUE;
     GLboolean previousColourMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
     GLboolean previousTexture2d = GL_FALSE;
-    GLboolean previousCullEnabled = GL_FALSE;
     GLboolean previousStencilEnabled = GL_FALSE;
     glGetIntegerv(GL_MATRIX_MODE, &previousMatrixMode);
     glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
@@ -1775,8 +1984,6 @@ void Renderer::DrawFullscreenOverlay(float a_z, unsigned int a_mode) {
     glActiveTexture(GL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTextureBinding);
     previousTexture2d = glIsEnabled(GL_TEXTURE_2D);
-    glGetIntegerv(GL_DEPTH_FUNC, &previousDepthFunction);
-    glGetBooleanv(GL_DEPTH_WRITEMASK, &previousDepthWrite);
     glGetBooleanv(GL_COLOR_WRITEMASK, previousColourMask);
     glGetIntegerv(GL_STENCIL_FUNC, &previousStencilFunction);
     glGetIntegerv(GL_STENCIL_REF, &previousStencilReference);
@@ -1785,8 +1992,6 @@ void Renderer::DrawFullscreenOverlay(float a_z, unsigned int a_mode) {
     glGetIntegerv(GL_STENCIL_PASS_DEPTH_FAIL, &previousStencilDepthFail);
     glGetIntegerv(GL_STENCIL_PASS_DEPTH_PASS, &previousStencilDepthPass);
     previousStencilEnabled = glIsEnabled(GL_STENCIL_TEST);
-    previousCullEnabled = glIsEnabled(GL_CULL_FACE);
-    glGetIntegerv(GL_CULL_FACE_MODE, &previousCullFace);
 
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
@@ -1814,7 +2019,8 @@ void Renderer::DrawFullscreenOverlay(float a_z, unsigned int a_mode) {
     glStencilFunc(GL_ALWAYS, 0, 0xffu);
     const GLenum stencilOp = (a_mode & 4u) ? GL_ZERO : GL_KEEP;
     glStencilOp(stencilOp, stencilOp, stencilOp);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    const GLboolean writeColour = (a_mode & 1u) ? GL_TRUE : GL_FALSE;
+    glColorMask(writeColour, writeColour, writeColour, writeColour);
     if (a_mode & 8u) glEnable(GL_BLEND);
     else glDisable(GL_BLEND);
     glBlendEquation(GL_FUNC_ADD);
@@ -1833,9 +2039,8 @@ void Renderer::DrawFullscreenOverlay(float a_z, unsigned int a_mode) {
     glMatrixMode(GL_PROJECTION);
     glPopMatrix();
 
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(static_cast<GLenum>(previousDepthFunction));
-    glDepthMask(previousDepthWrite);
+    SetDepthTestCompareIndex(GetDrawContext().depthCompareIndex);
+    SetDepthWrite(GetDrawContext().depthWrite);
     if (previousStencilEnabled) glEnable(GL_STENCIL_TEST);
     else glDisable(GL_STENCIL_TEST);
     glStencilFunc(static_cast<GLenum>(previousStencilFunction),
@@ -1846,14 +2051,8 @@ void Renderer::DrawFullscreenOverlay(float a_z, unsigned int a_mode) {
                 static_cast<GLenum>(previousStencilDepthPass));
     glColorMask(previousColourMask[0], previousColourMask[1],
                 previousColourMask[2], previousColourMask[3]);
-    glFrontFace(GL_CCW);
-    if (!previousCullEnabled) {
-        glCullFace(GL_BACK);
-        glDisable(GL_CULL_FACE);
-    } else if (previousCullFace == GL_BACK || previousCullFace == GL_FRONT) {
-        glCullFace(static_cast<GLenum>(previousCullFace));
-        glEnable(GL_CULL_FACE);
-    }
+    // Clear reapplies the current native draw-context attributes.
+    SetCulling(GetDrawContext().culling);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTextureBinding));
     if (previousTexture2d) glEnable(GL_TEXTURE_2D);
@@ -1866,8 +2065,9 @@ void Renderer::DrawFullscreenOverlay(float a_z, unsigned int a_mode) {
 void Renderer::DrawGlyphQuad(float a_x0, float a_y0, float a_x1, float a_y1,
                               float a_x2, float a_y2, float a_x3, float a_y3,
                               unsigned int a_textureHandle, float a_u0, float a_v0, float a_u1, float a_v1,
-                              float a_edge, float a_width, float a_z) {
+                              float a_edge, float a_width, float a_z, bool a_greyscale) {
     ApplyProjection();
+    ApplyRenderConfigBlendState(true);
 
     float uMax, vMax;
     GLint previousActiveTexture = GL_TEXTURE0;
@@ -1878,18 +2078,23 @@ void Renderer::DrawGlyphQuad(float a_x0, float a_y0, float a_x1, float a_y1,
     glColor4f(m_colour[0], m_colour[1], m_colour[2], m_colour[3]);
 
     GLint previousProgram = 0;
-    if (m_glyphMaskShaderReady) {
+    const bool useGrey = a_greyscale && m_glyphGreyShaderReady;
+    const bool useDistance = !a_greyscale && m_glyphMaskShaderReady;
+    if (useGrey) {
+        glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
+        m_glyphGreyShader.Use();
+        glUniform1i(m_glyphGreyShader.Uniform("u_texture"), 0);
+        glUniform4fv(m_glyphGreyShader.Uniform("u_color"), 1, m_colour);
+    } else if (useDistance) {
         glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
         m_glyphMaskShader.Use();
         glUniform1i(m_glyphMaskShader.Uniform("u_texture"), 0);
-        // The bitmap-font path takes two style thresholds. Heavy/bold
-        // FontHelper presets produce them in descending order after the
-        // retail setter conversion; feeding that pair directly to this
-        // host glyph shader makes its signed coverage span erase every
-        // glyph. Normalize only the glyph mask inputs to a valid distance
-        // interval. Generic TextureDist quads retain their recorded order.
-        glUniform1f(m_glyphMaskShader.Uniform("u_discardLevel"), std::min(a_edge, a_width));
-        glUniform1f(m_glyphMaskShader.Uniform("u_smoothLevel"), std::max(a_edge, a_width));
+        glUniform1f(m_glyphMaskShader.Uniform("u_discardLevel"), a_edge);
+        glUniform1f(m_glyphMaskShader.Uniform("u_smoothLevel"), a_width);
+        int textureWidth = 0, textureHeight = 0;
+        GetTextureDimensions(a_textureHandle, textureWidth, textureHeight);
+        glUniform2f(m_glyphMaskShader.Uniform("u_size"),
+                    static_cast<float>(textureWidth), static_cast<float>(textureHeight));
         glUniform4fv(m_glyphMaskShader.Uniform("u_color"), 1, m_colour);
     }
 
@@ -1906,7 +2111,7 @@ void Renderer::DrawGlyphQuad(float a_x0, float a_y0, float a_x1, float a_y1,
     glTexCoord2f(u0, v1);  glVertex3f(a_x3, a_y3, a_z);
     glEnd();
 
-    if (m_glyphMaskShaderReady) glUseProgram((GLuint)previousProgram);
+    if (useGrey || useDistance) glUseProgram((GLuint)previousProgram);
 
     glDisable(GL_TEXTURE_2D);
     glActiveTexture((GLenum)previousActiveTexture);

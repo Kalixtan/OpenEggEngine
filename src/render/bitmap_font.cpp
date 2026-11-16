@@ -6,10 +6,12 @@
 #include FT_FREETYPE_H
 #include "../core/engine_context.h"
 #include "../bindings/animation_bindings.h"
+#include "../bindings/video_bindings.h"
 #include <fstream>
 #include <filesystem>
 #include <sstream>
 #include <cstdio>
+#include <cstdlib>
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -92,8 +94,10 @@ unsigned int GetIconTexture(const std::string& a_token, Renderer& a_renderer) {
     unsigned int handle = 0;
     if (ctx.fileHelper && !ctx.fileHelper->Resolve(
             "Platformer/extFont/" + iconName + ".fsa")) {
-        auto resolved = ctx.fileHelper->Resolve(
-            "Platformer/extFont/" + iconName + ".png");
+        const std::string path = "Platformer/extFont/" + iconName + ".png";
+        auto resolved = ResolvePlatformResourcePath(path.c_str(), 1);
+        if (resolved && std::getenv("GE3_TEXT_DIAG"))
+            std::fprintf(stderr, "[font-icon] %s\n", resolved->c_str());
         if (resolved) handle = a_renderer.LoadTexture(*resolved);
     }
     s_cache[a_token] = handle;
@@ -108,9 +112,22 @@ struct FontToken {
 
 constexpr float kIconWidth = 0.98f;
 constexpr float kIconHeight = 0.98f;
-constexpr float kIconAdvance = 1.06f;
+constexpr float kIconSpacing = 0.08f;
 constexpr float kIconYOfs = 0.12446f;
 constexpr float kIconBearingX = 0.04f;
+
+float RetailIconWidth(const std::string& a_token) {
+    Renderer* renderer = GetEngineContext().renderer;
+    if (!renderer) return kIconWidth;
+    const unsigned int handle = GetIconTexture(a_token, *renderer);
+    int width = 0, height = 0;
+    if (handle) renderer->GetTextureDimensions(handle, width, height);
+    if (width <= 0 || height <= 0) return kIconWidth;
+    // Native glyph construction divides the unsigned dimensions before
+    // converting the quotient to float (PPC divwu at 0x42244).
+    return kIconWidth * static_cast<float>(static_cast<unsigned int>(width) /
+                                           static_cast<unsigned int>(height));
+}
 
 std::vector<FontToken> Tokenize(const std::string& a_text) {
     std::vector<FontToken> out;
@@ -192,6 +209,9 @@ bool BitmapFont::Load(const std::string& a_jsonPath, const std::string& a_imageD
         return false;
     }
     const auto& page = root["pages"][0];
+    if (root.HasMember("pixelsize") && root["pixelsize"].IsNumber() &&
+        root["pixelsize"].GetFloat() > 0.0f)
+        m_metricSize = root["pixelsize"].GetFloat();
 
     if (!page.HasMember("image") || !page["image"].IsString()) return false;
     if (!page.HasMember("characters") || !page["characters"].IsArray()) return false;
@@ -362,7 +382,11 @@ bool BitmapFont::Load(const std::string& a_jsonPath, const std::string& a_imageD
     return true;
 }
 
-bool BitmapFont::LoadTTF(const std::string& a_ttfPath, float a_pixelHeight, Renderer& a_renderer) {
+bool BitmapFont::LoadTTF(const std::string& a_ttfPath, float a_pixelHeight, Renderer& a_renderer,
+                         int a_lastCodepoint, float a_metricSize, bool a_useMissingGlyph) {
+    if (a_metricSize <= 0.0f) a_metricSize = a_pixelHeight;
+    const int normalGlyphCount = std::max(0, a_lastCodepoint - 31);
+    const int glyphCount = normalGlyphCount + (a_useMissingGlyph ? 1 : 0);
     FT_Library ft = nullptr;
     if (FT_Init_FreeType(&ft) != 0) {
         std::fprintf(stderr, "BitmapFont::LoadTTF: FT_Init_FreeType failed\n");
@@ -390,16 +414,22 @@ bool BitmapFont::LoadTTF(const std::string& a_ttfPath, float a_pixelHeight, Rend
     // Simple left-to-right, top-to-bottom shelf packing with a 1px gutter, so
     // linear filtering at a glyph edge cannot bleed in a neighbour.
     const int kPad = 1;
+    const int glyphGap = (a_useMissingGlyph || a_lastCodepoint > 126) ? 2 : 1;
     int penX = kPad, penY = kPad, rowH = 0;
 
     struct Packed { int x, y, w, h, left, top, advance; bool ok; };
-    std::vector<Packed> packed(95);
+    std::vector<Packed> packed(glyphCount);
 
-    for (int i = 0; i < 95; ++i) {
-        const int ch = 32 + i;
+    for (int i = 0; i < glyphCount; ++i) {
+        const int ch = i == normalGlyphCount ? 0 : 32 + i;
         Packed& p = packed[i];
         p = Packed{0, 0, 0, 0, 0, 0, 0, false};
-        if (FT_Load_Char(face, (FT_ULong)ch, FT_LOAD_RENDER) != 0) continue;
+        // Native generated glyphs closely match FreeType's auto-hinter;
+        // prebuilt JSON atlases and other TTF paths keep their existing flags.
+        const FT_Int32 loadFlags = FT_LOAD_RENDER |
+            ((a_useMissingGlyph || a_lastCodepoint > 126) ? FT_LOAD_FORCE_AUTOHINT : 0);
+        if ((ch != 0 && a_lastCodepoint > 126 && FT_Get_Char_Index(face, (FT_ULong)ch) == 0) ||
+            FT_Load_Char(face, (FT_ULong)ch, loadFlags) != 0) continue;
         FT_GlyphSlot gs = face->glyph;
         const int gw = (int)gs->bitmap.width;
         const int gh = (int)gs->bitmap.rows;
@@ -411,7 +441,7 @@ bool BitmapFont::LoadTTF(const std::string& a_ttfPath, float a_pixelHeight, Rend
 
         if (penX + gw + kPad > atlasW) { // next shelf
             penX = kPad;
-            penY += rowH + kPad;
+            penY += rowH + glyphGap;
             rowH = 0;
         }
         if (penY + gh + kPad > atlasH) {
@@ -427,7 +457,7 @@ bool BitmapFont::LoadTTF(const std::string& a_ttfPath, float a_pixelHeight, Rend
             for (int x = 0; x < gw; ++x) dst[x] = src[x];
         }
         p.x = penX; p.y = penY; p.w = gw; p.h = gh;
-        penX += gw + kPad;
+        penX += gw + glyphGap;
         if (gh > rowH) rowH = gh;
     }
 
@@ -450,43 +480,109 @@ bool BitmapFont::LoadTTF(const std::string& a_ttfPath, float a_pixelHeight, Rend
     if (!m_textureHandle) return false;
 
     m_glyphs.clear();
+    m_useMissingGlyph = a_useMissingGlyph;
+    m_greyGlyphs = a_useMissingGlyph || a_lastCodepoint > 126;
+    m_dynamicRenderer = m_greyGlyphs ? &a_renderer : nullptr;
+    m_dynamicFontPath = m_greyGlyphs ? a_ttfPath : std::string();
+    m_dynamicPixelHeight = a_pixelHeight;
+    m_metricSize = a_metricSize;
     m_hasRetailFallbackGlyph = false;
-    for (int i = 0; i < 95; ++i) {
+    for (int i = 0; i < glyphCount; ++i) {
         const Packed& p = packed[i];
         if (!p.ok) continue;
         Glyph g;
-        g.advance = (float)p.advance / a_pixelHeight;
+        g.advance = (float)p.advance / a_metricSize;
         if (!m_hasRetailFallbackGlyph) {
             m_retailFallbackGlyph = g;
             m_hasRetailFallbackGlyph = true;
         }
         if (p.w <= 0 || p.h <= 0) {
-            m_glyphs[32 + i] = g;
+            m_glyphs[i == normalGlyphCount ? -0x110000 : 32 + i] = g;
             continue;
         }
-        g.width = (float)p.w / a_pixelHeight;
-        g.height = (float)p.h / a_pixelHeight;
-        g.bearingX = (float)p.left / a_pixelHeight;
-        g.yOfs = (float)(p.h - p.top) / a_pixelHeight;
-        g.u0 = (float)p.x / atlasW;
-        g.u1 = (float)(p.x + p.w) / atlasW;
+        g.width = (float)p.w / a_metricSize;
+        g.height = (float)p.h / a_metricSize;
+        g.bearingX = (float)p.left / a_metricSize;
+        g.yOfs = (float)(p.h - p.top) / a_metricSize;
+        const int border = (a_useMissingGlyph || a_lastCodepoint > 126) ? 1 : 0;
+        g.u0 = (float)(p.x - border) / atlasW;
+        g.u1 = (float)(p.x + p.w + border) / atlasW;
         // CreateTextureFromRGBA -> LoadFromMemoryRGBA row-flips on upload
         // (matching stbi_set_flip_vertically_on_load(true) for the JSON+PNG
         // path). The rows packed above are PRE-flip, so they must be
         // converted to post-flip rows or sampling reads blank atlas space --
         // which is why glyphs once rendered fully invisible despite a
         // correctly baked atlas.
-        g.v0 = (float)(atlasH - (p.y + p.h)) / atlasH;
-        g.v1 = (float)(atlasH - p.y) / atlasH;
-        m_glyphs[32 + i] = g;
+        g.v0 = (float)(atlasH - (p.y + p.h + border)) / atlasH;
+        g.v1 = (float)(atlasH - (p.y - border)) / atlasH;
+        m_glyphs[i == normalGlyphCount ? -0x110000 : 32 + i] = g;
     }
 
     return true;
 }
 
+const Glyph* BitmapFont::CreateDynamicGlyph(int a_charCode) const {
+    if (!m_dynamicRenderer || a_charCode < 0) return nullptr;
+    FT_Library library = nullptr;
+    FT_Face face = nullptr;
+    if (FT_Init_FreeType(&library)) return nullptr;
+    if (FT_New_Face(library, m_dynamicFontPath.c_str(), 0, &face)) {
+        FT_Done_FreeType(library);
+        return nullptr;
+    }
+    if (FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(m_dynamicPixelHeight + 0.5f)) ||
+        FT_Load_Char(face, static_cast<FT_ULong>(a_charCode),
+                     FT_LOAD_RENDER | FT_LOAD_FORCE_AUTOHINT)) {
+        FT_Done_Face(face);
+        FT_Done_FreeType(library);
+        return nullptr;
+    }
+
+    const FT_GlyphSlot slot = face->glyph;
+    const FT_Bitmap& bitmap = slot->bitmap;
+    Glyph glyph;
+    glyph.advance = static_cast<float>(slot->advance.x) / (64.0f * m_metricSize);
+    glyph.width = static_cast<float>(bitmap.width) / m_metricSize;
+    glyph.height = static_cast<float>(bitmap.rows) / m_metricSize;
+    glyph.bearingX = static_cast<float>(slot->bitmap_left) / m_metricSize;
+    glyph.yOfs = static_cast<float>(static_cast<int>(bitmap.rows) - slot->bitmap_top) / m_metricSize;
+    if (bitmap.width && bitmap.rows && bitmap.buffer && bitmap.pixel_mode == FT_PIXEL_MODE_GRAY) {
+        const unsigned int width = bitmap.width + 2, height = bitmap.rows + 2;
+        std::vector<unsigned char> rgba(static_cast<size_t>(width) * height * 4, 0);
+        for (unsigned int y = 0; y < bitmap.rows; ++y) {
+            const int row = bitmap.pitch >= 0 ? static_cast<int>(y) :
+                static_cast<int>(bitmap.rows - 1 - y);
+            const unsigned char* source = bitmap.buffer + static_cast<ptrdiff_t>(row) * std::abs(bitmap.pitch);
+            for (unsigned int x = 0; x < bitmap.width; ++x) {
+                const unsigned char coverage = source[x];
+                const size_t dest = (static_cast<size_t>(y + 1) * width + x + 1) * 4;
+                rgba[dest] = rgba[dest + 1] = rgba[dest + 2] = rgba[dest + 3] = coverage;
+            }
+        }
+        glyph.textureHandle = m_dynamicRenderer->CreateTextureFromRGBA(rgba.data(), width, height);
+        if (!glyph.textureHandle) {
+            FT_Done_Face(face);
+            FT_Done_FreeType(library);
+            return nullptr;
+        }
+        glyph.u1 = glyph.v1 = 1.0f;
+    }
+    FT_Done_Face(face);
+    FT_Done_FreeType(library);
+    return &m_glyphs.emplace(a_charCode, glyph).first->second;
+}
+
 const Glyph* BitmapFont::FindGlyph(int a_charCode) const {
     auto it = m_glyphs.find(a_charCode);
-    return it == m_glyphs.end() ? nullptr : &it->second;
+    if (it != m_glyphs.end()) return &it->second;
+    if (a_charCode >= 0) {
+        if (const Glyph* glyph = CreateDynamicGlyph(a_charCode)) return glyph;
+        if (m_useMissingGlyph) {
+            it = m_glyphs.find(-0x110000);
+            if (it != m_glyphs.end()) return &it->second;
+        }
+    }
+    return nullptr;
 }
 
 const BitmapFont* BitmapFont::FontForGlyph(int a_charCode) const {
@@ -497,7 +593,15 @@ const BitmapFont* BitmapFont::FontForGlyph(int a_charCode) const {
 float BitmapFont::GetRetailGlyphAdvance(uint32_t a_codepoint) const {
     // Retail creates U+2500..U+25FF glyph records from extFont assets. The
     // recovered square-icon advance is width (.98) plus spacing (.08).
-    if (a_codepoint >= 0x2500 && a_codepoint <= 0x25ff) return 1.06f;
+    if (a_codepoint >= 0x2500 && a_codepoint <= 0x25ff) {
+        const char* name = RetailSpecialCharacterName(a_codepoint);
+        char fallback[8];
+        if (!name) {
+            std::snprintf(fallback, sizeof(fallback), "icon%02x", a_codepoint - 0x2500);
+            name = fallback;
+        }
+        return RetailIconWidth(name) + kIconSpacing;
+    }
     const int code = static_cast<int>(a_codepoint);
     const BitmapFont* font = FontForGlyph(code);
     const Glyph* glyph = font ? font->FindGlyph(code) : nullptr;
@@ -508,15 +612,16 @@ float BitmapFont::MeasureRetailTextWidth(const std::string& a_text, double a_sca
     auto glyphForByte = [this](unsigned char a_byte) -> const Glyph* {
         const int signedCode = static_cast<int>(static_cast<int8_t>(a_byte));
         const BitmapFont* font = FontForGlyph(signedCode);
-        const Glyph* glyph = font ? font->FindGlyph(signedCode) : nullptr;
-        return glyph ? glyph : (m_hasRetailFallbackGlyph ? &m_retailFallbackGlyph : nullptr);
+        return font ? font->FindGlyph(signedCode) : nullptr;
     };
     auto scaled = [a_scale](float a_value) -> float {
         return static_cast<float>(static_cast<double>(a_value) * a_scale);
     };
 
+    const size_t terminator = a_text.find('\0');
+    const size_t length = terminator == std::string::npos ? a_text.size() : terminator;
     float width = 0.0f;
-    for (size_t i = 0; i < a_text.size(); ++i) {
+    for (size_t i = 0; i < length; ++i) {
         const Glyph* glyph = glyphForByte(static_cast<unsigned char>(a_text[i]));
         if (!glyph) continue;
 
@@ -525,7 +630,7 @@ float BitmapFont::MeasureRetailTextWidth(const std::string& a_text, double a_sca
             // First byte: advance minus its bearing.
             width = static_cast<float>(static_cast<double>(glyph->advance) * a_scale -
                                        static_cast<double>(scaled(glyph->bearingX)));
-        } else if (i == a_text.size() - 1) {
+        } else if (i == length - 1) {
             // Last byte: include the right ink edge, not the advance.
             accumulated = static_cast<float>(static_cast<double>(glyph->bearingX) * a_scale +
                                              static_cast<double>(scaled(glyph->width)));
@@ -538,11 +643,72 @@ float BitmapFont::MeasureRetailTextWidth(const std::string& a_text, double a_sca
     return width;
 }
 
+float BitmapFont::MeasureRetailPrintWidth(const std::string& a_text, float a_scale,
+                                         bool a_includeTrailingSpace,
+                                         bool a_trailingSpaceIsLastGlyph) const {
+    if (a_text.empty()) return 0.0f;
+    std::vector<Glyph> iconGlyphs;
+    std::vector<const Glyph*> glyphs;
+    const auto tokens = Tokenize(a_text);
+    iconGlyphs.reserve(tokens.size());
+    glyphs.reserve(tokens.size());
+    for (const FontToken& token : tokens) {
+        if (token.isIcon) {
+            Glyph icon;
+            icon.width = RetailIconWidth(token.iconToken);
+            icon.advance = icon.width + kIconSpacing;
+            icon.bearingX = kIconBearingX;
+            iconGlyphs.push_back(icon);
+            glyphs.push_back(&iconGlyphs.back());
+            continue;
+        }
+        const int code = static_cast<int>(token.codepoint);
+        const BitmapFont* font = FontForGlyph(code);
+        const Glyph* glyph = font ? font->FindGlyph(code) : nullptr;
+        glyphs.push_back(glyph ? glyph : (m_hasRetailFallbackGlyph ? &m_retailFallbackGlyph : nullptr));
+    }
+    if (glyphs.empty() || !glyphs.front() || !glyphs.back()) return 0.0f;
+
+    if (a_includeTrailingSpace && a_trailingSpaceIsLastGlyph) {
+        const BitmapFont* spaceFont = FontForGlyph(0x20);
+        const Glyph* space = spaceFont ? spaceFont->FindGlyph(0x20) : nullptr;
+        if (!space) space = m_hasRetailFallbackGlyph ? &m_retailFallbackGlyph : nullptr;
+        if (!space) return 0.0f;
+        float total = 0.0f;
+        for (const Glyph* glyph : glyphs) {
+            if (glyph) total = static_cast<float>(static_cast<double>(total) +
+                static_cast<double>(glyph->advance) * a_scale);
+        }
+        total = static_cast<float>(static_cast<double>(total) +
+            static_cast<double>(space->advance) * a_scale);
+        total = std::fma(-glyphs.front()->bearingX, a_scale, total);
+        total = std::fma(-space->advance, a_scale, total);
+        total = std::fma(space->bearingX, a_scale, total);
+        return std::fma(space->width, a_scale, total);
+    }
+
+    // The native line helper uses ink edges of the first and last glyphs.
+    // Its parser also appends a space glyph whose advance remains in the width.
+    float width = static_cast<float>(-static_cast<double>(glyphs.front()->bearingX) * a_scale);
+    for (size_t i = 0; i + 1 < glyphs.size(); ++i) {
+        if (glyphs[i]) width = static_cast<float>(
+            static_cast<double>(width) + static_cast<double>(glyphs[i]->advance) * a_scale);
+    }
+    width = static_cast<float>(static_cast<double>(width) +
+        static_cast<double>(glyphs.back()->bearingX) * a_scale +
+        static_cast<double>(glyphs.back()->width) * a_scale);
+    if (a_includeTrailingSpace) {
+        width = static_cast<float>(static_cast<double>(width) +
+            static_cast<double>(GetRetailGlyphAdvance(0x20)) * a_scale);
+    }
+    return width;
+}
+
 float BitmapFont::MeasureWidth(const std::string& a_text, float a_scale) const {
     float width = 0.0f;
     for (const FontToken& t : Tokenize(a_text)) {
         if (t.isIcon) {
-            width += kIconAdvance * a_scale;
+            width += (RetailIconWidth(t.iconToken) + kIconSpacing) * a_scale;
             continue;
         }
         const int code = static_cast<int>(t.codepoint);
@@ -576,14 +742,38 @@ void BitmapFont::DrawText(Renderer& a_renderer, const std::string& a_text, float
     if (a_align == kAlignCenter) cursorX -= totalWidth * 0.5f;
     else if (a_align == kAlignRight) cursorX -= totalWidth;
 
-    for (const FontToken& t : Tokenize(a_text)) {
+    const std::vector<FontToken> tokens = Tokenize(a_text);
+    // The retail line builder expands both sides of each glyph by its
+    // dimensions times the scaled Video text-shadow size, keeping UVs fixed.
+    const float shadowScale = a_scale * GetEngineContext().video.textShadowSize;
+    // Retail line helper 0x3f4b8 offsets the pen by the first glyph's
+    // bearing, so the first glyph's ink box starts at the line origin.
+    if (!tokens.empty()) {
+        if (tokens.front().isIcon) {
+            cursorX = std::fma(-kIconBearingX, a_scale, cursorX);
+        } else {
+            const int code = static_cast<int>(tokens.front().codepoint);
+            const BitmapFont* font = FontForGlyph(code);
+            const Glyph* glyph = font ? font->FindGlyph(code) : nullptr;
+            if (glyph) cursorX = std::fma(-glyph->bearingX, a_scale, cursorX);
+        }
+    }
+
+    for (const FontToken& t : tokens) {
         if (t.isIcon) {
             unsigned int iconHandle = GetIconTexture(t.iconToken, a_renderer);
+            const float iconWidth = RetailIconWidth(t.iconToken);
             if (iconHandle) {
-                float lx0 = cursorX + kIconBearingX * a_scale;
-                float lx1 = lx0 + kIconWidth * a_scale;
-                float ly0 = a_y - kIconYOfs * a_scale;
-                float ly1 = ly0 + kIconHeight * a_scale;
+                float lx0 = std::fma(kIconBearingX, a_scale, cursorX);
+                float lx1 = std::fma(iconWidth, a_scale, lx0);
+                float ly0 = std::fma(-kIconYOfs, a_scale, a_y);
+                float ly1 = std::fma(kIconHeight, a_scale, ly0);
+                if (shadowScale != 0.0f) {
+                    lx0 = std::fma(-iconWidth, shadowScale, lx0);
+                    lx1 = std::fma(iconWidth, shadowScale, lx1);
+                    ly0 = std::fma(-kIconHeight, shadowScale, ly0);
+                    ly1 = std::fma(kIconHeight, shadowScale, ly1);
+                }
                 float x0, y0, x1, y1, x2, y2, x3, y3;
                 TransformCorner(a_matA, a_matB, a_matC, a_matD, a_matE, a_matF, lx0, ly0, x0, y0);
                 TransformCorner(a_matA, a_matB, a_matC, a_matD, a_matE, a_matF, lx1, ly0, x1, y1);
@@ -591,7 +781,7 @@ void BitmapFont::DrawText(Renderer& a_renderer, const std::string& a_text, float
                 TransformCorner(a_matA, a_matB, a_matC, a_matD, a_matE, a_matF, lx0, ly1, x3, y3);
                 a_renderer.DrawTexturedQuad(x0, y0, x1, y1, x2, y2, x3, y3, iconHandle, a_z);
             }
-            cursorX += kIconAdvance * a_scale;
+            cursorX = std::fma(iconWidth + kIconSpacing, a_scale, cursorX);
             continue;
         }
 
@@ -600,10 +790,16 @@ void BitmapFont::DrawText(Renderer& a_renderer, const std::string& a_text, float
         const Glyph* g = font ? font->FindGlyph(code) : nullptr;
         if (!g) continue;
 
-        float lx0 = cursorX + g->bearingX * a_scale;
-        float lx1 = lx0 + g->width * a_scale;
-        float lyBottom = a_y - g->yOfs * a_scale;
-        float lyTop = lyBottom + g->height * a_scale;
+        float lx0 = std::fma(g->bearingX, a_scale, cursorX);
+        float lx1 = std::fma(g->width, a_scale, lx0);
+        float lyBottom = std::fma(-g->yOfs, a_scale, a_y);
+        float lyTop = std::fma(g->height, a_scale, lyBottom);
+        if (shadowScale != 0.0f) {
+            lx0 = std::fma(-g->width, shadowScale, lx0);
+            lx1 = std::fma(g->width, shadowScale, lx1);
+            lyBottom = std::fma(-g->height, shadowScale, lyBottom);
+            lyTop = std::fma(g->height, shadowScale, lyTop);
+        }
 
         float x0, y0, x1, y1, x2, y2, x3, y3;
         TransformCorner(a_matA, a_matB, a_matC, a_matD, a_matE, a_matF, lx0, lyBottom, x0, y0);
@@ -612,9 +808,10 @@ void BitmapFont::DrawText(Renderer& a_renderer, const std::string& a_text, float
         TransformCorner(a_matA, a_matB, a_matC, a_matD, a_matE, a_matF, lx0, lyTop, x3, y3);
 
         a_renderer.DrawGlyphQuad(x0, y0, x1, y1, x2, y2, x3, y3,
-                                  font->m_textureHandle, g->u0, g->v0, g->u1, g->v1,
-                                  a_edge, a_width, a_z);
+                                  g->textureHandle ? g->textureHandle : font->m_textureHandle,
+                                  g->u0, g->v0, g->u1, g->v1,
+                                  a_edge, a_width, a_z, font->UsesGreyGlyphs());
 
-        cursorX += g->advance * a_scale;
+        cursorX = std::fma(g->advance, a_scale, cursorX);
     }
 }

@@ -1,5 +1,6 @@
 #include "gmThread.h"
 #include "shape_bindings.h"
+#include "shader_parameters.h"
 #include "vector2d_bindings.h"
 #include "../render/draw_context.h"
 #include "../render/draw_list.h"
@@ -25,11 +26,15 @@
 #include <cstdlib>
 
 namespace {
-std::map<std::tuple<int, int, int>, float> g_entityShaderFloats;
+ShaderParameters g_entityShaderParameters;
 }
 
 void SetEntityShaderFloat(int a_entityId, int a_slot, int a_index, float a_value) {
-    g_entityShaderFloats[{a_entityId, a_slot, a_index}] = a_value;
+    g_entityShaderParameters.SetVertex(a_entityId, a_slot, a_index, a_value);
+}
+
+void SetEntityFragmentShaderFloat(int a_entityId, int a_slot, int a_index, float a_value) {
+    g_entityShaderParameters.SetFragment(a_entityId, a_slot, a_index, a_value);
 }
 
 namespace {
@@ -197,8 +202,7 @@ void DrawShapeData(ShapeData* s, bool a_defaultTransVertexOrder = false) {
     static std::vector<float> transformed;
     transformed.resize(s->verts.size());
     auto param = [s](int index) {
-        auto it = g_entityShaderFloats.find({s->shaderEntityId, s->shaderSlot, index});
-        return it == g_entityShaderFloats.end() ? 0.0f : it->second;
+        return g_entityShaderParameters.Vertex(s->shaderEntityId, s->shaderSlot, index);
     };
     auto signedPow = [](float value, float exponent) {
         return std::copysign(std::pow(std::fabs(value), exponent), value);
@@ -265,6 +269,18 @@ void DrawShapeData(ShapeData* s, bool a_defaultTransVertexOrder = false) {
         }
     }
     unsigned int tex = GetDrawContext().currentTextureHandle;
+    if (s->shaderEntityId < 0) {
+        // Retail selects the shape's render configuration independently of
+        // the current texture binding (0x55bb4, 0x44d4c). A plain shape
+        // stays untextured even when a texture is bound.
+        if (!s->hasTextureBasedRenderConfig) {
+            tex = 0;
+        } else if (s->textureShaderType == 0 && tex == 0) {
+            // TextureTrans samples the unbound texture as transparent in the
+            // retail clear-texture probe, so its alpha test discards it.
+            return;
+        }
+    }
     if (std::getenv("GE3_SHAPE_TEX_DEBUG")) {
         static int s_t = 0;
         if (s_t < 16) { ++s_t;
@@ -304,8 +320,14 @@ void DrawShapeData(ShapeData* s, bool a_defaultTransVertexOrder = false) {
         }
     }
     if (s->shaderEntityId < 0 && tex == 0 && uniformCapturedColour) {
-        GetEngineContext().renderer->DrawPolygon(
-            s->glMode, transformed.data(), count, ctx.Top().z + s->localZ);
+        if (ctx.selectionFragmentProgram) {
+            GetEngineContext().renderer->DrawPolygonGradient(
+                s->glMode, transformed.data(), s->colors.data(), nullptr, count,
+                0, ctx.Top().z + s->localZ);
+        } else {
+            GetEngineContext().renderer->DrawPolygon(
+                s->glMode, transformed.data(), count, ctx.Top().z + s->localZ);
+        }
         return;
     }
     // Per-vertex colours (set via plotVertex/plotVertices, see ShapeData::
@@ -462,26 +484,6 @@ int GM_CDECL gmf_Video_endShape(gmThread* a_thread) {
 }
 
 namespace {
-
-int GM_CDECL gmf_SHAPE(gmThread* a_thread) {
-    if (a_thread->GetNumParams() != 3) {
-        GM_EXCEPTION_MSG("SHAPE expects 3 arguments: shape type, vertex capacity, GameSystem");
-        return GM_EXCEPTION;
-    }
-    GM_INT_PARAM(shapeType, 0, 0);
-    GM_INT_PARAM(numVerts, 1, 0);
-    if (a_thread->Param(2).m_type != GM_TABLE) {
-        GM_EXCEPTION_MSG("SHAPE expects GameSystem as its third argument");
-        return GM_EXCEPTION;
-    }
-    ShapeData* data = new ShapeData();
-    data->retailShapeType = shapeType;
-    data->glMode = ToGLMode(shapeType);
-    data->capacity = numVerts;
-    ConfigureRetailShapeBuffer(data, numVerts, 0x14);
-    a_thread->PushNewUser(data, g_shapeType);
-    return GM_OK;
-}
 
 int PlotVertexOn(gmThread* a_thread, ShapeData* s) {
     GM_CHECK_NUM_PARAMS(1);
@@ -748,79 +750,6 @@ int GM_CDECL gmf_VMSHAPE_isUsesTexture(gmThread* a_thread) {
     return GM_OK;
 }
 
-gmType g_shapeVertexType = -1;
-struct ShapeVertexData {
-    ShapeData* shape = nullptr;
-    int index = 0;
-};
-
-void EnsureVertexCapacity(ShapeData* s, int a_index) {
-    int needed = a_index + 1;
-    if ((int)(s->verts.size() / 2) < needed) s->verts.resize((size_t)needed * 2, 0.0f);
-    if ((int)(s->uvs.size() / 2) < needed) s->uvs.resize((size_t)needed * 2, 0.0f);
-    if ((int)(s->vertexData.size() / 3) < needed) s->vertexData.resize((size_t)needed * 3, 0.0f);
-}
-
-void GM_CDECL ShapeVertexGCDestruct(gmMachine* a_machine, gmUserObject* a_object) {
-    delete (ShapeVertexData*)a_object->m_user;
-}
-
-// x/y/u/v property access -- same O_GETDOT/O_SETDOT convention as
-// vector2D's own x/y (vector2d_bindings.cpp's OpGetDot/OpSetDot), just
-// four fields instead of two, and writing through to the OWNING shape's
-// verts/uvs arrays (by index) rather than a self-contained struct.
-void GM_CDECL ShapeVertexGetDot(gmThread* a_thread, gmVariable* a_operands) {
-    gmUserObject* obj = (gmUserObject*)a_thread->GetMachine()->GetObject(a_operands[0].m_value.m_ref);
-    ShapeVertexData* v = (ShapeVertexData*)obj->m_user;
-    gmStringObject* member = (gmStringObject*)a_thread->GetMachine()->GetObject(a_operands[1].m_value.m_ref);
-    if (member->GetLength() != 1 || !v->shape) { a_operands[0].Nullify(); return; }
-    EnsureVertexCapacity(v->shape, v->index);
-    char c = member->GetString()[0];
-    if (c == 'x') a_operands[0].SetFloat(v->shape->verts[v->index * 2]);
-    else if (c == 'y') a_operands[0].SetFloat(v->shape->verts[v->index * 2 + 1]);
-    else if (c == 'u') a_operands[0].SetFloat(v->shape->uvs[v->index * 2]);
-    else if (c == 'v') a_operands[0].SetFloat(v->shape->uvs[v->index * 2 + 1]);
-    else a_operands[0].Nullify();
-}
-void GM_CDECL ShapeVertexSetDot(gmThread* a_thread, gmVariable* a_operands) {
-    gmUserObject* obj = (gmUserObject*)a_thread->GetMachine()->GetObject(a_operands[0].m_value.m_ref);
-    ShapeVertexData* v = (ShapeVertexData*)obj->m_user;
-    gmStringObject* member = (gmStringObject*)a_thread->GetMachine()->GetObject(a_operands[2].m_value.m_ref);
-    if (member->GetLength() != 1 || !v->shape) return;
-    float newVal = (a_operands[1].m_type == GM_FLOAT) ? a_operands[1].m_value.m_float
-                 : (a_operands[1].m_type == GM_INT) ? (float)a_operands[1].m_value.m_int : 0.0f;
-    EnsureVertexCapacity(v->shape, v->index);
-    char c = member->GetString()[0];
-    if (const char* dbg = std::getenv("GE3_VERTEX_SET_DEBUG")) {
-        (void)dbg;
-        // one line per frame: vertex 1's u, where cos(0)==1 so u == 0.5+amt
-        static int s_n = 0;
-        if (v->index == 1 && c == 'u' && s_n < 30) { ++s_n;
-            std::fprintf(stderr, "[VSETDBG] frame-sample vtx1.u = %.6f  (implies amt=%.6f)\n",
-                         newVal, newVal - 0.5f);
-        }
-    }
-    if (c == 'x') v->shape->verts[v->index * 2] = newVal;
-    else if (c == 'y') v->shape->verts[v->index * 2 + 1] = newVal;
-    else if (c == 'u') v->shape->uvs[v->index * 2] = newVal;
-    else if (c == 'v') v->shape->uvs[v->index * 2 + 1] = newVal;
-}
-
-// SHAPE.getVertex(index) -- see SHAPEVERTEX's header comment above.
-int GM_CDECL gmf_VMSHAPE_getVertex(gmThread* a_thread) {
-    ShapeData* s = ThisShape(a_thread);
-    if (!s) return GM_EXCEPTION;
-    GM_CHECK_NUM_PARAMS(1);
-    GM_INT_PARAM(index, 0, 0);
-    if (index < 0) return GM_EXCEPTION;
-    EnsureVertexCapacity(s, index);
-    ShapeVertexData* data = new ShapeVertexData();
-    data->shape = s;
-    data->index = index;
-    a_thread->PushNewUser(data, g_shapeVertexType);
-    return GM_OK;
-}
-
 gmFunctionEntry s_shapeLib[] = {
     {"reset", [](gmThread* a_thread) -> int {
         ShapeData* s = ThisShape(a_thread);
@@ -852,7 +781,6 @@ gmFunctionEntry s_shapeLib[] = {
     {"setTexture", gmf_VMSHAPE_setTexture, nullptr},
     {"setIsUsesTexture", gmf_VMSHAPE_setIsUsesTexture, nullptr},
     {"isUsesTexture", gmf_VMSHAPE_isUsesTexture, nullptr},
-    {"getVertex", gmf_VMSHAPE_getVertex, nullptr},
 };
 
 void GM_CDECL ShapeGCDestruct(gmMachine* a_machine, gmUserObject* a_object) {
@@ -897,7 +825,7 @@ void PushShapeFromVerts(gmThread* a_thread, int a_shapeType, const float* a_xy,
     data->uvs.clear();
     data->needsClearOnNextPlot = false;
     if (a_existing && a_pushExisting) {
-        a_thread->Push(gmVariable(GM_USER, (gmptr)a_existing));
+        a_thread->Push(gmVariable(a_existing));
     } else if (!a_existing) {
         a_thread->PushNewUser(data, g_shapeType);
     }
@@ -1150,7 +1078,7 @@ int GM_CDECL DC_gmf_drawShape(gmThread* a_thread) {
     if (!obj || obj->m_userType != g_shapeType) {
         return DC_RecordOrRun(a_thread, [] {
             DrawContext& ctx = GetDrawContext();
-            if (ctx.stencilDppass != 101 /* VIDEOPARAMS_REPLACE */) return;
+            if (ctx.stencilDppass != 3 /* VIDEOPARAMS_REPLACE */) return;
             GetEngineContext().renderer->FillStencilFullscreen(ctx.Top().z);
         });
     }
@@ -1181,9 +1109,10 @@ int GM_CDECL DC_gmf_drawShapeWithTexture(gmThread* a_thread) {
     auto resourceLease = ResolveTextureResourceLease(*a_thread->GetMachine(), a_thread->Param(1));
     auto shapeLease = MakeDeferredShapeLease(a_thread, obj);
 
-    return DC_RecordOrRun(a_thread, [s, handle, shaderType, resourceLease, shapeLease] {
-        s->hasTextureBasedRenderConfig = true;
-        s->textureShaderType = shaderType;
+    // Retail configures the shape before recording its draw command.
+    s->hasTextureBasedRenderConfig = true;
+    s->textureShaderType = shaderType;
+    return DC_RecordOrRun(a_thread, [s, handle, resourceLease, shapeLease] {
         GetDrawContext().currentTextureHandle = handle;
         DrawShapeData(s);
         GetDrawContext().currentTextureHandle = 0;
@@ -1330,13 +1259,6 @@ void RegisterShapeBindings(gmMachine& a_machine) {
     a_machine.RegisterTypeLibrary(g_shapeType, s_shapeLib, sizeof(s_shapeLib) / sizeof(s_shapeLib[0]));
     a_machine.RegisterUserCallbacks(g_shapeType, nullptr, ShapeGCDestruct, nullptr);
 
-    // SHAPEVERTEX -- see its header comment (above gmf_VMSHAPE_getVertex).
-    g_shapeVertexType = a_machine.CreateUserType("SHAPEVERTEX");
-    a_machine.RegisterUserCallbacks(g_shapeVertexType, nullptr, ShapeVertexGCDestruct, nullptr);
-    a_machine.RegisterTypeOperator(g_shapeVertexType, O_GETDOT, nullptr, ShapeVertexGetDot);
-    a_machine.RegisterTypeOperator(g_shapeVertexType, O_SETDOT, nullptr, ShapeVertexSetDot);
-
-    a_machine.RegisterLibraryFunction("SHAPE", gmf_SHAPE, nullptr);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_CreateTextBubble", gmf_VIDEOHELPER_CreateTextBubble, nullptr);
 
     gmTableObject* globals = a_machine.GetGlobals();

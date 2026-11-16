@@ -9,6 +9,7 @@
 #include "../bindings/animation_bindings.h"
 #include "../bindings/colour_bindings.h"
 #include "../core/strict_calls.h"
+#include "../ported_native/ppc_float.h"
 #include "gmTableObject.h"
 #include "gmStringObject.h"
 #include <box2d/box2d.h>
@@ -18,12 +19,15 @@
 #include <vector>
 #include <cmath>
 #include <algorithm>
-#include <unordered_set>
 #include <cstdint>
 
 namespace {
 
 gmType g_drawListType = -1;
+bool g_collectFrameLists = false;
+std::vector<DrawListSubmission> g_frameLists;
+size_t g_entityBegin = 0;
+size_t g_entityEnd = 0;
 
 } // namespace
 
@@ -36,11 +40,27 @@ DrawListData* RecordingTarget(gmThread* a_thread) {
     return nullptr;
 }
 
+void AccountKnownDrawListWork(gmThread* a_thread, size_t a_bytes, size_t a_alignment) {
+    DrawListData* list = RecordingTarget(a_thread);
+    if (!list || list->width <= 0) return;
+    const size_t start = (list->knownWorkBytes + a_alignment - 1) & ~(a_alignment - 1);
+    const size_t capacity = static_cast<size_t>(list->width);
+    if (start >= capacity || a_bytes >= capacity - start) {
+        if (!list->workOverflowReported) {
+            std::fprintf(stderr, "ERROR: WorkBuffer overflowed\n");
+            list->workOverflowReported = true;
+        }
+        return;
+    }
+    list->knownWorkBytes = start + a_bytes;
+}
+
 void ReplayDrawList(DrawListData* a_data) {
     if (!a_data) return;
     DrawContext& context = GetDrawContext();
     const bool previousSelectionProgram = context.selectionFragmentProgram;
-    context.selectionFragmentProgram = a_data->useSelectionFragmentProgram;
+    if (!a_data->commandBuffer) return;
+    context.selectionFragmentProgram = a_data->commandBuffer->useSelectionFragmentProgram;
     ReplayDrawList(a_data->commandBuffer);
     context.selectionFragmentProgram = previousSelectionProgram;
 }
@@ -56,15 +76,18 @@ DrawListSubmission CaptureDrawListSubmission(DrawListData* a_list,
     if (a_list) {
         submission.commandBuffer = a_list->commandBuffer;
         submission.orderKey = a_list->orderKey;
-        submission.useSelectionFragmentProgram =
-            a_list->useSelectionFragmentProgram;
         if (a_debugLabel) submission.debugLabel = a_debugLabel;
     }
     return submission;
 }
 
-void ReplayDrawListsInOrder(std::vector<DrawListSubmission>& a_lists) {
-    std::stable_sort(a_lists.begin(), a_lists.end(), [](const DrawListSubmission& a,
+void ReplayDrawListsInOrder(std::vector<DrawListSubmission>& a_lists, bool a_sort) {
+    if (g_collectFrameLists) {
+        g_frameLists.insert(g_frameLists.end(), a_lists.begin(), a_lists.end());
+        a_lists.clear();
+        return;
+    }
+    if (a_sort) std::stable_sort(a_lists.begin(), a_lists.end(), [](const DrawListSubmission& a,
                                                          const DrawListSubmission& b) {
         if (!a.commandBuffer) return static_cast<bool>(b.commandBuffer);
         if (!b.commandBuffer) return false;
@@ -79,9 +102,13 @@ void ReplayDrawListsInOrder(std::vector<DrawListSubmission>& a_lists) {
         // commands mutate the state at replay time and later lists inherit it.
         const bool previousSelectionProgram = context.selectionFragmentProgram;
         context.selectionFragmentProgram =
-            submission.useSelectionFragmentProgram;
+            submission.commandBuffer->useSelectionFragmentProgram;
         Renderer* renderer = GetEngineContext().renderer;
         if (std::getenv("GE3_TRACE_DRAWLISTS")) {
+            GLint glCull = 0;
+            glGetIntegerv(GL_CULL_FACE_MODE, &glCull);
+            std::fprintf(stderr, "[drawlist-replay] cull context=%d enabled=%d face=%x\n",
+                         context.culling, glIsEnabled(GL_CULL_FACE), glCull);
             float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
             if (renderer) renderer->GetColour(r, g, b, a);
             std::fprintf(stderr,
@@ -93,6 +120,10 @@ void ReplayDrawListsInOrder(std::vector<DrawListSubmission>& a_lists) {
         }
         ReplayDrawList(submission.commandBuffer);
         if (std::getenv("GE3_TRACE_DRAWLISTS")) {
+            GLint glCull = 0;
+            glGetIntegerv(GL_CULL_FACE_MODE, &glCull);
+            std::fprintf(stderr, "[drawlist-replay] cull context=%d enabled=%d face=%x\n",
+                         context.culling, glIsEnabled(GL_CULL_FACE), glCull);
             float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
             if (renderer) renderer->GetColour(r, g, b, a);
             std::fprintf(stderr,
@@ -106,6 +137,78 @@ void ReplayDrawListsInOrder(std::vector<DrawListSubmission>& a_lists) {
     a_lists.clear();
 }
 
+void BeginDrawListFrame() {
+    g_frameLists.clear();
+    g_entityBegin = g_entityEnd = 0;
+    // Native queue rotation resets these draw-context descriptors.
+    DrawContext& context = GetDrawContext();
+    context.culling = 0;
+    context.depthTest = true;
+    context.depthCompareIndex = 2;
+    context.depthWrite = true;
+    // The PS3 no-clear path starts the next frame with culling disabled.
+    // Keep GL in step with the reset descriptor as well.
+    if (Renderer* renderer = GetEngineContext().renderer)
+        renderer->SetCulling(context.culling);
+    g_collectFrameLists = true;
+}
+
+void MarkDrawListEntityBegin() { g_entityBegin = g_frameLists.size(); }
+void MarkDrawListEntityEnd() { g_entityEnd = g_frameLists.size(); }
+
+void ReplayDrawListFrame() {
+    g_collectFrameLists = false;
+    const size_t end = std::min(g_entityEnd, g_frameLists.size());
+    const size_t begin = std::min(g_entityBegin, end);
+    std::stable_sort(g_frameLists.begin() + begin, g_frameLists.begin() + end,
+        [](const DrawListSubmission& a, const DrawListSubmission& b) {
+            if (!a.commandBuffer) return static_cast<bool>(b.commandBuffer);
+            if (!b.commandBuffer) return false;
+            return a.orderKey < b.orderKey;
+        });
+    DrawContext& context = GetDrawContext();
+    Renderer* renderer = GetEngineContext().renderer;
+    std::vector<DrawListSubmission> selected;
+    auto replay = [](const DrawListSubmission& submission) {
+        std::vector<DrawListSubmission> list{submission};
+        ReplayDrawListsInOrder(list, false);
+    };
+    for (size_t i = 0; i < g_frameLists.size(); ++i) {
+        if (i == end) {
+            for (const auto& submission : selected) {
+                const int compare = context.depthCompareIndex;
+                const bool write = context.depthWrite;
+                const bool test = context.depthTest;
+                context.depthCompareIndex = 3;
+                context.depthWrite = false;
+                context.depthTest = true;
+                if (renderer) {
+                    renderer->SetDepthTestCompareIndex(3);
+                    renderer->SetDepthWrite(false);
+                }
+                context.selectionDepthPass = true;
+                replay(submission);
+                context.selectionDepthPass = false;
+                context.depthCompareIndex = compare;
+                context.depthWrite = write;
+                context.depthTest = test;
+                if (renderer) {
+                    renderer->SetDepthTestCompareIndex(compare);
+                    renderer->SetDepthWrite(write);
+                }
+                replay(submission);
+            }
+            selected.clear();
+        }
+        const auto& submission = g_frameLists[i];
+        if (submission.commandBuffer && submission.commandBuffer->useSelectionFragmentProgram)
+            selected.push_back(submission);
+        else
+            replay(submission);
+    }
+    g_frameLists.clear();
+}
+
 namespace {
 
 // Retail reset clears a list's commands and retained references. It leaves
@@ -117,7 +220,7 @@ int GM_CDECL gmf_reset(gmThread* a_thread) {
     // references. Shared render state changes only when commands replay.
     d->commandBuffer->commands.clear();
     d->commandBuffer->retainedObjects.clear();
-    d->commandBuffer->retainedBuffers.clear();
+    d->knownWorkBytes = 0;
     d->orderKey = 0x200000ffu;
     return GM_OK;
 }
@@ -215,25 +318,8 @@ void DrawEntityMarkers(Renderer& a_renderer, const std::vector<int>& a_skipUids)
 
 int GM_CDECL gmf_drawStaticSurface(gmThread* a_thread) {
     return DC_RecordOrRun(a_thread, [] {
-        Renderer* renderer = GetEngineContext().renderer;
-        if (!renderer) return;
-        float cx = renderer->GetCameraX(), cy = renderer->GetCameraY();
-        // Visible world extent now comes from the real perspective
-        // projection (it scales with camera Z) rather than a fixed
-        // half-height extent -- see Renderer::GetWorldHalfHeight().
-        float halfH = renderer->GetWorldHalfHeight() * 1.05f; // slight margin so edges never peek through
-        float halfW = renderer->GetWorldHalfWidth() * 1.05f;
-        float quad[8] = {
-            cx - halfW, cy - halfH,
-            cx + halfW, cy - halfH,
-            cx + halfW, cy + halfH,
-            cx - halfW, cy + halfH,
-        };
-        renderer->SetDepthTest(false);
-        renderer->SetDepthWrite(false);
-        renderer->DrawPolygon(GL_TRIANGLE_FAN, quad, 4);
-        renderer->SetDepthWrite(true);
-        renderer->SetDepthTest(true);
+        if (Renderer* renderer = GetEngineContext().renderer)
+            renderer->DrawStaticSurface();
     });
 }
 
@@ -248,12 +334,22 @@ int GM_CDECL gmf_callDrawList(gmThread* a_thread) {
     DrawListData* target = (DrawListData*)obj->m_user;
     if (DrawListData* rec = RecordingTarget(a_thread)) {
         if (target && target->commandBuffer) {
-            // Keep the target wrapper alive as well as its command buffer:
-            // selector state is read at replay time, as retail reads the
-            // target DrawList+0x10 each time its commands are entered.
+            // Retail retains the referenced native list, even if its script
+            // wrapper later releases its reference.
             rec->commandBuffer->retainedObjects.push_back(obj);
+            auto buffer = target->commandBuffer;
             rec->commandBuffer->commands.push_back(
-                [target] { ReplayDrawList(target); });
+                [buffer] {
+                    // Opcode 2 copies the caller's selection flag into the
+                    // referenced native list before replaying it.
+                    if (std::getenv("GE3_TRACE_DRAWLISTS"))
+                        std::fprintf(stderr, "[drawlist-call] selection=%d->%d\n",
+                                     buffer->useSelectionFragmentProgram,
+                                     GetDrawContext().selectionFragmentProgram);
+                    buffer->useSelectionFragmentProgram =
+                        GetDrawContext().selectionFragmentProgram;
+                    ReplayDrawList(buffer);
+                });
         }
     } else {
         ReplayDrawList(target);
@@ -278,14 +374,76 @@ int GM_CDECL gmf_setVertexShaderParam(gmThread* a_thread) {
     const gmVariable slotArg = argc == 4 ? a_thread->Param(1) : gmVariable((gmint)0);
     const gmVariable indexArg = a_thread->Param(argc - 2);
     const gmVariable valueArg = a_thread->Param(argc - 1);
-    if (slotArg.m_type != GM_INT || indexArg.m_type != GM_INT ||
-        (valueArg.m_type != GM_FLOAT && valueArg.m_type != GM_INT)) return GM_EXCEPTION;
+    if (valueArg.m_type != GM_FLOAT && valueArg.m_type != GM_INT) return GM_EXCEPTION;
     // The retail four-argument wrapper routes negative slots to slot zero.
     const int slot = std::max(0, (int)slotArg.m_value.m_int);
     const int index = indexArg.m_value.m_int;
     const float value = valueArg.m_type == GM_FLOAT ? valueArg.m_value.m_float : (float)valueArg.m_value.m_int;
+    // The native vertex parameter writer accepts unsigned indices 0..100.
+    // Out-of-range indices do not append a draw-list command.
+    if (static_cast<uint32_t>(index) > 100u) return GM_OK;
+    AccountKnownDrawListWork(a_thread, 4);
+    AccountKnownDrawListWork(a_thread, 12);
     return DC_RecordOrRun(a_thread, [entityId, slot, index, value] {
         SetEntityShaderFloat(entityId, slot, index, value);
+    });
+}
+
+// The retail fragment setter uses the same entity shader-slot lookup and
+// deferred scalar write as the vertex setter. Native FUN_00081088 passes the
+// selected shader reference, parameter ID, and a converted float to
+// FUN_00302d7c (DrawList opcode 0x27).
+int GM_CDECL gmf_setFragmentShaderParam(gmThread* a_thread) {
+    const int argc = a_thread->GetNumParams();
+    if (argc != 3 && argc != 4) return GM_EXCEPTION;
+
+    gmMachine& machine = *a_thread->GetMachine();
+    const gmVariable target = a_thread->Param(0);
+    int entityId = 0;
+    if (target.m_type == GM_TABLE) {
+        auto* entity = static_cast<gmTableObject*>(machine.GetObject(target.m_value.m_ref));
+        const gmVariable objectId = entity->Get(&machine, "__objectID");
+        if (objectId.m_type != GM_INT) return GM_EXCEPTION;
+        entityId = objectId.m_value.m_int;
+    } else if (argc != 3 || !GetShaderStorageId(machine, target, entityId)) {
+        return GM_EXCEPTION;
+    }
+
+    // The retail wrapper passes slot and parameter fields as their raw
+    // 32-bit GM payloads. Only the final value is type-checked as numeric.
+    int slot = argc == 4 ? a_thread->Param(1).m_value.m_int : 0;
+    const int index = a_thread->Param(argc - 2).m_value.m_int;
+    const gmVariable valueArg = a_thread->Param(argc - 1);
+    if (valueArg.m_type != GM_FLOAT && valueArg.m_type != GM_INT)
+        return GM_EXCEPTION;
+    if (slot < 0) slot = 0;
+    const float value = valueArg.m_type == GM_FLOAT
+        ? valueArg.m_value.m_float : (float)valueArg.m_value.m_int;
+    AccountKnownDrawListWork(a_thread, 4);
+    AccountKnownDrawListWork(a_thread, 12);
+    return DC_RecordOrRun(a_thread, [entityId, slot, index, value] {
+        SetEntityFragmentShaderFloat(entityId, slot, index, value);
+    });
+}
+
+// The retail compatibility setter accepts exactly three values and stores
+// the parameter ID without checking its GM tag.
+int GM_CDECL gmf_hackSetFragmentShaderParam(gmThread* a_thread) {
+    if (a_thread->GetNumParams() != 3) return GM_EXCEPTION;
+    gmMachine& machine = *a_thread->GetMachine();
+    const gmVariable target = a_thread->Param(0);
+    int entityId = 0;
+    if (!GetShaderStorageId(machine, target, entityId)) return GM_EXCEPTION;
+    const int index = a_thread->Param(1).m_value.m_int;
+    const gmVariable valueArg = a_thread->Param(2);
+    if (valueArg.m_type != GM_FLOAT && valueArg.m_type != GM_INT)
+        return GM_EXCEPTION;
+    const float value = valueArg.m_type == GM_FLOAT
+        ? valueArg.m_value.m_float : (float)valueArg.m_value.m_int;
+    AccountKnownDrawListWork(a_thread, 4);
+    AccountKnownDrawListWork(a_thread, 12);
+    return DC_RecordOrRun(a_thread, [entityId, index, value] {
+        SetEntityFragmentShaderFloat(entityId, 0, index, value);
     });
 }
 
@@ -300,8 +458,6 @@ int GM_CDECL gmf_nop(gmThread* a_thread) {
 
 struct RetailSplitGlyph {
     uint32_t codepoint;
-    size_t byteStart;
-    size_t byteEnd;
     float advance;
 };
 
@@ -340,35 +496,32 @@ std::vector<RetailTextRange> SplitTextLikeRetailImpl(const BitmapFont* a_font,
     size_t offset = 0;
     float fullWidth = 0.0f;
     while (offset < a_text.size()) {
-        const size_t start = offset;
         uint32_t cp = 0;
-        if (a_text.compare(offset, 5, "{(R)}") == 0) {
-            cp = 0x00ae;
-            offset += 5;
-        } else if (a_text[offset] == '{') {
-            const size_t close = a_text.find('}', offset + 1);
-            bool specialToken = close != std::string::npos && close - offset <= 24 && close > offset + 1;
-            for (size_t i = offset + 1; specialToken && i < close; ++i) {
-                const unsigned char c = static_cast<unsigned char>(a_text[i]);
-                specialToken = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-            }
-            if (specialToken) {
-                // Brace names are converted to one extFont glyph by the font
-                // renderer; keep them atomic and use the recovered icon advance.
-                cp = 0x2510;
-                offset = close + 1;
-            } else {
-                cp = DecodeSplitGlyph(a_text, offset);
-            }
+        // Retail's shared glyph parser (0x000402c4), called by the native
+        // split helper (0x00040e90), maps these exact four-byte break tokens
+        // to a newline glyph before measuring and wrapping the text.
+        if (a_text.compare(offset, 4, "<BR>") == 0 ||
+            a_text.compare(offset, 4, "<br>") == 0) {
+            cp = 0x0a;
+            offset += 4;
         } else {
             cp = DecodeSplitGlyph(a_text, offset);
         }
         const float advance = a_font ? a_font->GetRetailGlyphAdvance(cp) : 0.0f;
         const float scaled = static_cast<float>(static_cast<double>(advance) * a_scale);
-        glyphs.push_back({cp, start, offset, scaled});
-        fullWidth = static_cast<float>(static_cast<double>(fullWidth) + scaled);
+        glyphs.push_back({cp, scaled});
+        // The initial whole-string width is accumulated with PPC fmadds,
+        // rather than the separately rounded advance used in the wrap loop.
+        fullWidth = std::fma(advance, a_scale, fullWidth);
     }
     if (glyphs.empty()) return ranges;
+
+    // The retail glyph parser appends a space glyph. The wrapping loop also
+    // advances its source cursor for that glyph, even when it is at the NUL.
+    const float trailingAdvance = a_font ? a_font->GetRetailGlyphAdvance(0x20) : 0.0f;
+    const float scaledTrailing = static_cast<float>(static_cast<double>(trailingAdvance) * a_scale);
+    glyphs.push_back({0x20, scaledTrailing});
+    fullWidth = std::fma(trailingAdvance, a_scale, fullWidth);
 
     // Retail helper's initial width and threshold constants are both 0.0f.
     if (a_width == 0.0f || fullWidth < a_width) {
@@ -382,36 +535,50 @@ std::vector<RetailTextRange> SplitTextLikeRetailImpl(const BitmapFont* a_font,
     size_t lastEmittedGlyphEnd = 0;
     float committedWidth = 0.0f;
     float wordWidth = 0.0f;
+    size_t sourceByte = 0;
 
     for (size_t i = 0; i < glyphs.size(); ++i) {
         const RetailSplitGlyph& glyph = glyphs[i];
+        const size_t glyphStart = sourceByte;
+        const uint8_t lead = sourceByte < a_text.size()
+            ? static_cast<uint8_t>(a_text[sourceByte]) : 0;
+        size_t byteLength = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 :
+                            lead < 0xf8 ? 4 : lead < 0xfc ? 5 : 6;
         if (glyph.codepoint == 0x0a || glyph.codepoint == 0x0d || glyph.codepoint == 0x5e) {
-            ranges.push_back({lineStartByte, glyph.byteStart - lineStartByte});
-            lineStartByte = glyph.byteEnd;
+            ranges.push_back({lineStartByte, glyphStart - lineStartByte});
+            lineStartByte = glyphStart + byteLength;
             lastBreakByte = 0;
             lastBreakGlyph = 0;
             committedWidth = 0.0f;
             wordWidth = 0.0f;
             lastEmittedGlyphEnd = i + 1;
-            if (glyph.codepoint == 0x0d && i + 1 < glyphs.size() &&
-                glyphs[i + 1].codepoint == 0x0a) {
-                lineStartByte = glyphs[i + 1].byteEnd;
+            if (i + 1 < glyphs.size() &&
+                (glyphs[i + 1].codepoint == 0x0a || glyphs[i + 1].codepoint == 0x0d)) {
+                sourceByte += byteLength;
+                const uint8_t nextLead = sourceByte < a_text.size()
+                    ? static_cast<uint8_t>(a_text[sourceByte]) : 0;
+                byteLength = nextLead < 0x80 ? 1 : nextLead < 0xe0 ? 2 : nextLead < 0xf0 ? 3 :
+                             nextLead < 0xf8 ? 4 : nextLead < 0xfc ? 5 : 6;
+                lineStartByte += byteLength;
                 ++i;
                 lastEmittedGlyphEnd = i + 1;
             }
+            sourceByte += byteLength;
             continue;
         }
 
-        const float candidateWidth = static_cast<float>(
-            static_cast<double>(committedWidth) + wordWidth + glyph.advance);
+        // The native helper rounds the accumulated line width before adding
+        // this glyph (two PPC single-precision additions).
+        const float candidateWidth = RetailAdd3Left(committedWidth, wordWidth,
+                                                     glyph.advance);
         if (a_width > 0.0f && a_width < candidateWidth) {
             if (committedWidth != 0.0f && lastBreakByte >= lineStartByte) {
                 ranges.push_back({lineStartByte, lastBreakByte - lineStartByte});
                 lineStartByte = lastBreakByte;
                 lastEmittedGlyphEnd = lastBreakGlyph;
             } else {
-                ranges.push_back({lineStartByte, glyph.byteStart - lineStartByte});
-                lineStartByte = glyph.byteStart;
+                ranges.push_back({lineStartByte, glyphStart - lineStartByte});
+                lineStartByte = glyphStart;
                 lastEmittedGlyphEnd = i;
                 committedWidth = 0.0f;
                 wordWidth = 0.0f;
@@ -422,21 +589,22 @@ std::vector<RetailTextRange> SplitTextLikeRetailImpl(const BitmapFont* a_font,
         }
 
         if (IsRetailSplitOpportunity(glyph.codepoint)) {
-            committedWidth = static_cast<float>(
-                static_cast<double>(committedWidth) + wordWidth + glyph.advance);
+            committedWidth = RetailAdd3Right(committedWidth, wordWidth,
+                                              glyph.advance);
             wordWidth = 0.0f;
-            lastBreakByte = glyph.byteEnd;
+            lastBreakByte = glyphStart + byteLength;
             lastBreakGlyph = i + 1;
         } else {
             wordWidth = static_cast<float>(static_cast<double>(wordWidth) + glyph.advance);
         }
+        sourceByte += byteLength;
     }
 
     // Retail compares the last emitted codepoint position to UTF-8 byte
     // length here; preserve that quirk for multibyte strings and trailing
     // explicit separators.
     if (lastEmittedGlyphEnd < a_text.size()) {
-        ranges.push_back({lineStartByte, a_text.size() - lineStartByte});
+        ranges.push_back({lineStartByte, sourceByte - lineStartByte});
     }
     return ranges;
 }
@@ -458,7 +626,12 @@ int GM_CDECL gmf_splitStringRetail(gmThread* a_thread) {
     if (textArg.m_type == GM_STRING) {
         gmStringObject* object = static_cast<gmStringObject*>(
             a_thread->GetMachine()->GetObject(textArg.m_value.m_ref));
-        if (object) text = object->GetString();
+        if (object) {
+            // Both retail wrappers copy into a 0xa000-byte temporary buffer.
+            // The copy helper reserves the final byte for its terminator.
+            text = object->GetString();
+            if (text.size() > 0x9fff) text.resize(0x9fff);
+        }
     }
 
     const auto ranges = SplitTextLikeRetailImpl(GetEngineContext().currentFont,
@@ -474,12 +647,6 @@ int GM_CDECL gmf_splitStringRetail(gmThread* a_thread) {
     a_thread->PushTable(result);
     return GM_OK;
 }
-
-// Retail exposes these shader methods, but the portable renderer has no
-// equivalent program/parameter backend yet. Keep them bound so strict survey
-// reports real call sites instead of failing later as an unresolved native.
-GE3_REMOVED(gmf_setFragmentShaderParam, "VMDRAWLIST.setFragmentShaderParam")
-GE3_REMOVED(gmf_hackSetFragmentShaderParam, "VMDRAWLIST.hack_setFragmentShaderParam")
 
 gmFunctionEntry s_drawListLib[] = {
     {"reset", gmf_reset, nullptr},
@@ -555,20 +722,10 @@ bool GM_CDECL DrawListGCTrace(gmMachine* a_machine, gmUserObject* a_object,
                               int& a_workDone) {
     auto* data = static_cast<DrawListData*>(a_object->m_user);
     if (data && data->commandBuffer) {
-        using Buffer = DrawListData::CommandBuffer;
-        std::vector<std::shared_ptr<Buffer>> pending{data->commandBuffer};
-        std::unordered_set<Buffer*> visited;
-        while (!pending.empty()) {
-            auto buffer = std::move(pending.back());
-            pending.pop_back();
-            if (!buffer || !visited.insert(buffer.get()).second) continue;
-            for (gmObject* object : buffer->retainedObjects) {
-                if (!object) continue;
-                a_gc->GetNextObject(object);
-                ++a_workDone;
-            }
-            pending.insert(pending.end(), buffer->retainedBuffers.begin(),
-                           buffer->retainedBuffers.end());
+        for (gmObject* object : data->commandBuffer->retainedObjects) {
+            if (!object) continue;
+            a_gc->GetNextObject(object);
+            ++a_workDone;
         }
     }
     ++a_workDone;
@@ -578,18 +735,8 @@ bool GM_CDECL DrawListGCTrace(gmMachine* a_machine, gmUserObject* a_object,
 void GM_CDECL DrawListGCMark(gmMachine* a_machine, gmUserObject* a_object, gmuint32 a_mark) {
     auto* data = static_cast<DrawListData*>(a_object->m_user);
     if (!data || !data->commandBuffer) return;
-    using Buffer = DrawListData::CommandBuffer;
-    std::vector<std::shared_ptr<Buffer>> pending{data->commandBuffer};
-    std::unordered_set<Buffer*> visited;
-    while (!pending.empty()) {
-        auto buffer = std::move(pending.back());
-        pending.pop_back();
-        if (!buffer || !visited.insert(buffer.get()).second) continue;
-        for (gmObject* object : buffer->retainedObjects) {
-            if (object && object->NeedsMark(a_mark)) object->Mark(a_machine, a_mark);
-        }
-        pending.insert(pending.end(), buffer->retainedBuffers.begin(),
-                       buffer->retainedBuffers.end());
+    for (gmObject* object : data->commandBuffer->retainedObjects) {
+        if (object && object->NeedsMark(a_mark)) object->Mark(a_machine, a_mark);
     }
 }
 #endif
@@ -630,6 +777,8 @@ bool SetDrawListFontRenderAttributes(gmUserObject* a_drawListObj, float a_edge, 
     // multiplies by its single-precision 0.5 constant.
     GetDrawContext().fontWidth = static_cast<float>(
         static_cast<double>(a_width) + std::fabs(static_cast<double>(a_edge))) * 0.5f;
+    GetDrawContext().distanceTextureDiscardLevel = GetDrawContext().fontEdge;
+    GetDrawContext().distanceTextureSmoothLevel = GetDrawContext().fontWidth;
     return true;
 }
 

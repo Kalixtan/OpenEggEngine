@@ -1,10 +1,140 @@
 # Physics test report
 
-Generated: 2026-11-14 17:20 UTC
+Generated: 2026-12-12 17:47 UTC
 
-Matched: **8655/8781 comparable readings (98.57%)**. 30 inconclusive, 11 local-only, and 54 awaiting-retail reading(s) are listed separately. This measures captured cases, not total physics parity.
+Matched: **8999/8999 comparable readings (100.00%)**. 33 inconclusive, 11 local-only, and 7 awaiting-retail reading(s) are listed separately. This measures captured cases, not total physics parity.
 
-Functions with readings: **487/624**. The inventory comes from the local API reference and includes OpenEgg-only methods.
+Functions with readings: **488/633**. The inventory comes from the local API reference and includes OpenEgg-only methods.
+
+## Direction and trig range
+
+PS3 `0x1dd214` and `0x1dd220` load double-precision range limits of -40.7 and +40.7. OpenEgg had interpreted the first halves of those constants as floats, causing premature angle reduction. The corrected helper matches ten sampled sine/cosine results around ±40.7 and 2π, and `physicsBody.getDir` now matches **771/771** saved readings, up from 666/771. The complete physics suite matches **8996/8999** with no capture problems. At that point the remaining failures were two `vector2D.isvector2D` readings and one signed-zero restitution reading; this does not establish complete physics parity.
+
+## Vector type predicate
+
+Retail exposes `isvector2D` as a global predicate; calls on a vector return null. The paired global/member probe confirms the same results in OpenEgg without strict-mode warnings. Both saved member-call readings now match retail. The later sleep correction also resolved the remaining baseline velocity reading.
+
+## Circle intersection arguments
+
+PS3 wrapper `0xa5a04` reads scalar argument payloads as float bits, including when scripts pass integers. OpenEgg now follows that behavior for both argument forms. The saved retail comparison passes **19/19** circle-intersection readings, up from 17/19; the headless suite then matched **8891/8999** with no capture problems. This does not verify every floating-point edge case.
+
+## Sleep timing
+
+The last baseline mismatch was a small nonzero velocity, not just signed zero: the bodies slept on retail at tick 7 but remained awake locally. Native wake paths reset the sleep timer when waking an asleep body. OpenEgg velocity setters now preserve the timer for bodies already awake. Retail normal-island sleep code also does not gate sleep on position-solver convergence; OpenEgg now follows that condition. The paired contact probe matches sleep state and amplified velocity through tick 7. The full saved baseline matches **8999/8999** readings, with no capture problems; other physics probes below still have mismatches.
+
+## Deep box overlaps
+
+Six paired two-point box overlaps test 10-unit boxes at offsets 4 through 9.
+The PS3 position solver clamps correction to -20 units; OpenEgg previously
+used -0.2. After matching the traced clamp, all **48/48** sampled rows match
+within 1e-5, up from 6/48. The shallow box probe remains 48/48, and all 8,999
+existing baseline readings remain unchanged. This covers the tested box
+geometries, not all contacts.
+
+## Unequal-mass contacts
+
+A paired PS3/OpenEgg probe tests equal and unequal density circles over eight fixed updates. Stationary overlaps with 1:4 and 4:1 density now match all 16 rows, including their initial states; retail moves both centers equally. The three moving-impact cases match only their initial states. Overall **19/40 rows match within 1e-5**, up from 5/40 before the mass-weighted position correction. This covers five setups, not all contact or continuous-collision behavior; the moving-impact differences remain open.
+
+## Two-point box contacts
+
+Six paired stationary box-contact cases cover equal and unequal densities, reversed creation order, rotated boxes and a slanted contact. Both engines reported two manifold points. All **48/48 sampled rows match within 1e-5**, up from 6/48 before the position-correction ordering fix. This does not establish parity for all shapes or moving impacts.
+
+## Restitution cutoff
+
+A paired fixed-step sweep tested eight approach speeds around the PS3's
+`0.0005` world-units/ms cutoff with restitution 1. Retail stops the body at
+and below the cutoff and rebounds above it. OpenEgg now matches all **64/64**
+sampled rows within logged-precision tolerances. At the time, the existing 8,999-reading
+physics comparison remained at 8,889 matches with no changed rows. This sweep
+covers the tested circle-to-stationary-body setup, not every collision shape.
+
+## Two-point conditioning sweep
+
+The PS3 contact constructor at `0x15b4c8` uses a condition limit of 100 and stores a single point count shared by both solver passes. OpenEgg now applies the same count to position correction. Both the moving and stationary thin-contact sweeps match **48/48** rows each, up from 13/48, at a tolerance of 1e-5. These are separate fixtures from the stationary-box test above; they do not establish complete contact parity.
+
+## Contact conditioning and moving impacts
+
+A separate rotating-impact probe samples post-step contact counts, normals and first points. The current engine matches **9/19** rows in the union of observed contact samples. An experimental TOI build matches **14/16**: both sides have the same 16 contact keys, and two values differ. These readings are taken after the physics step; they do not measure impact-time normals or impulses. The experimental TOI build is not part of OpenEgg.
+
+## Moving fixture broadphase
+
+Six offset and asymmetric sensor cases cover rotation, translation, reversal and rest. All **240/240 numeric rows** match retail at 1e-5. A separate raw proxy-query probe matches **2160/2160 membership results**, up from 1909/2160 before the broadphase fix. Across sampled ticks, all 116 callback events match by count, but their order differs. These cases do not establish parity for every broadphase configuration.
+
+## Contact callback ordering
+
+The PS3 broadphase sorts buffered proxy pairs by their two IDs and removes
+duplicates before creating contacts. Two simultaneous-contact controls, with
+opposite creation orders, each match **24/24 state rows and all 12 ordered
+callbacks** in the integrated production build. Before the pair-order and TOI
+changes, each matched 17/24 state rows and callback order differed. The
+existing production baseline remains **8,999/8,999** after integration. These
+controls do not cover every contact ordering or TOI geometry.
+
+During the first scratch capture, the previous local files under
+`networking/agent-work/graphics-parity/captures/toi-lifecycle/` were
+overwritten, including `openegg.log` and `openegg.ppm`; their original raw
+local evidence is no longer available. The retail log was not overwritten.
+The replacement scratch capture is in `toi-lifecycle-sorted/` and has its own
+executable and fixture provenance.
+
+## TOI retained impulses
+
+The PS3 contact constructor at 0x15b4c8 copies stored manifold impulses into
+TOI constraints even when warm starting is disabled. OpenEgg now preserves
+those impulses for TOI only; ordinary warm-start behavior is unchanged. A
+constructor check covers retained, zeroed and scaled impulses. The existing
+8,999-reading baseline remains 8,999/8,999 with no changed rows.
+
+A paired preloaded-contact probe samples two resting bodies struck by bullets
+over 30 fixed steps. Production now matches **60/60** rows, up from 24/60
+after the TOI world, island and root changes. Three independently captured
+pre-solve callback snapshots matched the earlier candidate within 1e-5. Both
+projectile contacts, starting positions, fixed intervals and script/executable
+hashes were checked. These cases do not establish full TOI parity.
+
+## Mixed-shape TOI
+
+A fixed-step probe covers circle/circle, circle/box, box/circle and thin-box
+impacts. Production now matches **40/40** rows at 1e-5, up from 5/40. Both captures validate initial masses, contact, timing and
+fixture/executable digests. Thin boxes do not test zero-length edges.
+
+## Long-running rotation
+
+A separate probe spins two bodies for 150 fixed updates before impact and
+includes a zero-spin control. Two isolated TOI candidates, with and without
+sweep-angle normalization, each match **3/20** rows at 1e-5; their outputs
+differ in nine rows. The zero-spin control also fails 9/10 rows, so this probe
+does not isolate the source of the difference. The native TOI trace uses raw
+sweep angles; these experimental candidates are not production scores.
+
+## TOI shared constraints
+
+A paired fixed-step case joins a dynamic body to a static anchor while it has
+contacts on both sides. Production now matches **8/8** rows at 1e-5, up from
+1/8. The probe checks both contacts, the joint,
+timing and fixture/executable digests. Other joint types remain unverified.
+
+## TOI solver results
+
+The integrated TOI changes follow the traced PS3 island traversal, constraint
+ordering and root search. Current production matches **72/72** island
+membership rows, **16/16** joint rows, **40/40** unequal-mass rows and
+**16/16** sampled post-step manifold rows. Rotating impacts match **52/60**;
+a larger sweep matches **141/150**, with nine misses after fast rotation.
+These are sampled results, not complete physics parity.
+
+## Repeated wall impacts
+
+Four paired bullet-speed cases between two static walls match **32/32**
+sampled rows within 1e-5 on an isolated TOI candidate without Box2D's
+per-contact event cap. Both engines completed the probe. Local instrumentation
+recorded 67 TOI events, but none repeated the same contact in a step, so this
+does not verify behavior at the cap. The candidate is not integrated.
+
+## TOI and joints
+
+The distance and revolute joint probe now matches **16/16** fixed-step rows,
+up from 2/16 before the TOI changes. Other joint configurations remain unverified.
 
 ## Sample groups
 
@@ -31,11 +161,11 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | ray.bodyB | 11 | 11 |
 | ray.bodyMiss | 11 | 11 |
 | reentry.sensor | 45 | 45 |
-| joint.distance | 156 | 156 |
-| joint.revolute | 134 | 156 |
-| joint.pin | 132 | 132 |
-| joint.prismatic | 156 | 156 |
-| joint.relative | 156 | 156 |
+| joint.distance | 192 | 192 |
+| joint.revolute | 204 | 204 |
+| joint.pin | 144 | 144 |
+| joint.prismatic | 192 | 192 |
+| joint.relative | 192 | 192 |
 | joint.registry | 5 | 5 |
 | joint.control | 9 | 9 |
 | joint.config | 6 | 6 |
@@ -250,9 +380,9 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | bodyCmd.thrust | 288 | 288 |
 | bodyCmd.brake | 288 | 288 |
 | bodyCmd.turn | 288 | 288 |
-| bodyCmd.left | 365 | 384 |
-| bodyCmd.right | 365 | 384 |
-| bodyCmd.rotate | 365 | 384 |
+| bodyCmd.left | 384 | 384 |
+| bodyCmd.right | 384 | 384 |
+| bodyCmd.rotate | 384 | 384 |
 | bodyCmd.clamp | 288 | 288 |
 | bodyCmd.sleep | 288 | 288 |
 | bodyCmd.idle | 288 | 288 |
@@ -303,6 +433,7 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `Entity.getDescriptionBits` | 1 | 1 | PASS |
 | `Entity.getDistanceTo` | 1 | 1 | PASS |
 | `Entity.getEntityCreationPos` | 0 | 3 | INCONCLUSIVE |
+| `Entity.getGlobalVolume` | 0 | 0 | untested |
 | `Entity.getLimitVolPerc` | 1 | 1 | PASS |
 | `Entity.getMainBody` | 0 | 1 | INCONCLUSIVE |
 | `Entity.getMaxCX` | 1 | 1 | PASS |
@@ -325,6 +456,7 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `Entity.getVectorTo` | 2 | 2 | PASS |
 | `Entity.getVectorToNormalized` | 2 | 2 | PASS |
 | `Entity.getVertexShaderParamIndex` | 0 | 0 | untested |
+| `Entity.getVoiceVolume` | 0 | 0 | untested |
 | `Entity.getWhichSide` | 0 | 4 | INCONCLUSIVE |
 | `Entity.giveBackToBulletCache` | 0 | 0 | untested |
 | `Entity.initializeScreenExtents` | 4 | 4 | PASS |
@@ -357,7 +489,7 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `Entity.loadAnimation` | 0 | 0 | untested |
 | `Entity.onDisable` | 3 | 3 | PASS |
 | `Entity.onEnable` | 5 | 5 | PASS |
-| `Entity.onMusicTrigger` | 0 | 5 | AWAITING RETAIL |
+| `Entity.onMusicTrigger` | 6 | 6 | PASS |
 | `Entity.playInstrumentWithMixer` | 0 | 0 | untested |
 | `Entity.playSound` | 0 | 0 | untested |
 | `Entity.playSoundWithMixer` | 0 | 0 | untested |
@@ -366,7 +498,9 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `Entity.refreshFunctionCache` | 0 | 0 | untested |
 | `Entity.setDescriptionBits` | 1 | 1 | PASS |
 | `Entity.setEditSensorBox` | 0 | 0 | untested |
+| `Entity.setEditSensorCircle` | 0 | 0 | untested |
 | `Entity.setEntityCreationPos` | 0 | 0 | untested |
+| `Entity.setGlobalVolume` | 0 | 0 | untested |
 | `Entity.setGot` | 2 | 2 | PASS |
 | `Entity.setIsAlwaysMusicTriggered` | 0 | 0 | untested |
 | `Entity.setIsAlwaysProcessed` | 1 | 1 | PASS |
@@ -385,6 +519,7 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `Entity.setMixerID` | 1 | 1 | PASS |
 | `Entity.setNumOffScreensAudible` | 1 | 1 | PASS |
 | `Entity.setUIDData` | 0 | 0 | untested |
+| `Entity.setVoiceVolume` | 0 | 0 | untested |
 | `Entity.set_getAudibilityPerc_neverOnScreen` | 2 | 2 | PASS |
 | `Entity.setupDrawList` | 0 | 0 | untested |
 | `Entity.setupStaticDrawList` | 0 | 0 | untested |
@@ -401,7 +536,7 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `EntityManager.getAllManualEntities` | 1 | 1 | PASS |
 | `EntityManager.getAllNonManualEntities` | 1 | 1 | PASS |
 | `EntityManager.getAllPlayerEntities` | 1 | 1 | PASS |
-| `EntityManager.getAllPlayerEntitiesRandomly` | 1 | 1 | PASS |
+| `EntityManager.getAllPlayerEntitiesRandomly` | 4 | 4 | PASS |
 | `EntityManager.getDummyEntity` | 1 | 1 | PASS |
 | `EntityManager.getEntitiesNear` | 7 | 7 | PASS |
 | `EntityManager.getEntitiesRoughlyWithin` | 2 | 2 | PASS |
@@ -440,7 +575,7 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `GameSystem.getRandomAngle` | 0 | 0 | untested |
 | `GameSystem.getRandomBoolean` | 0 | 0 | untested |
 | `GameSystem.getRandomDir` | 0 | 0 | untested |
-| `GameSystem.getRandomInteger` | 0 | 0 | untested |
+| `GameSystem.getRandomInteger` | 3 | 3 | PASS |
 | `GameSystem.getRandomReal` | 0 | 0 | untested |
 | `GameSystem.getRandomRealExp` | 0 | 0 | untested |
 | `GameSystem.getRandomSign` | 0 | 0 | untested |
@@ -466,31 +601,33 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `GameSystem.setIsShouldUpdateEntities` | 2 | 2 | PASS |
 | `GameSystem.setSimulationSpeed` | 4 | 4 | PASS |
 | `GameSystem.startNewProcessList` | 2 | 2 | PASS |
+| `GameSystem.tracTick` | 0 | 0 | untested |
 | `GameSystem.trace` | 0 | 0 | untested |
+| `GameSystem.traceTick` | 0 | 0 | untested |
 | `Global.MATHUTIL_CalculateExponentialDecay` | 1 | 1 | PASS |
 | `Global.MATHUTIL_CalculateExponentialDecayReversed` | 1 | 1 | PASS |
 | `Global.MATHUTIL_CalculateExponentialGrowth` | 1 | 1 | PASS |
 | `Global.MATHUTIL_DEGTORAD` | 1 | 1 | PASS |
-| `Global.MATHUTIL_FindCircleCircleIntersection` | 16 | 19 | AWAITING RETAIL |
-| `Global.MATHUTIL_FindClosestPointOnLine` | 4 | 6 | AWAITING RETAIL |
+| `Global.MATHUTIL_FindCircleCircleIntersection` | 19 | 19 | PASS |
+| `Global.MATHUTIL_FindClosestPointOnLine` | 6 | 6 | PASS |
 | `Global.MATHUTIL_GETINRANGE` | 2 | 2 | PASS |
 | `Global.MATHUTIL_GETINRANGEI` | 1 | 1 | PASS |
 | `Global.MATHUTIL_GetAngleDistance` | 1 | 1 | PASS |
-| `Global.MATHUTIL_GetAngleDistanceNegative` | 1 | 2 | AWAITING RETAIL |
-| `Global.MATHUTIL_GetAngleDistancePositive` | 2 | 3 | AWAITING RETAIL |
+| `Global.MATHUTIL_GetAngleDistanceNegative` | 2 | 2 | PASS |
+| `Global.MATHUTIL_GetAngleDistancePositive` | 3 | 3 | PASS |
 | `Global.MATHUTIL_GetAngleRad` | 1 | 1 | PASS |
 | `Global.MATHUTIL_GetAngleRad360` | 1 | 1 | PASS |
-| `Global.MATHUTIL_GetCentroid` | 4 | 6 | AWAITING RETAIL |
-| `Global.MATHUTIL_GetClosestDistanceFromLineSegmentToPoint` | 1 | 2 | AWAITING RETAIL |
-| `Global.MATHUTIL_GetClosestDistanceFromLineToPoint` | 1 | 2 | AWAITING RETAIL |
-| `Global.MATHUTIL_GetClosestPointOnLineSegment` | 4 | 8 | AWAITING RETAIL |
+| `Global.MATHUTIL_GetCentroid` | 6 | 6 | PASS |
+| `Global.MATHUTIL_GetClosestDistanceFromLineSegmentToPoint` | 2 | 2 | PASS |
+| `Global.MATHUTIL_GetClosestDistanceFromLineToPoint` | 2 | 2 | PASS |
+| `Global.MATHUTIL_GetClosestPointOnLineSegment` | 8 | 8 | PASS |
 | `Global.MATHUTIL_GetMinutes` | 1 | 1 | PASS |
 | `Global.MATHUTIL_GetPercentageInRange` | 2 | 2 | PASS |
-| `Global.MATHUTIL_GetRadiansBetween` | 2 | 5 | AWAITING RETAIL |
+| `Global.MATHUTIL_GetRadiansBetween` | 5 | 5 | PASS |
 | `Global.MATHUTIL_GetSeconds` | 1 | 1 | PASS |
-| `Global.MATHUTIL_GetSignedAngleDistance` | 2 | 4 | AWAITING RETAIL |
-| `Global.MATHUTIL_GetTrianglePercentage` | 5 | 10 | AWAITING RETAIL |
-| `Global.MATHUTIL_Rotate` | 2 | 4 | AWAITING RETAIL |
+| `Global.MATHUTIL_GetSignedAngleDistance` | 4 | 4 | PASS |
+| `Global.MATHUTIL_GetTrianglePercentage` | 10 | 10 | PASS |
+| `Global.MATHUTIL_Rotate` | 4 | 4 | PASS |
 | `Global.MATHUTIL_distance` | 0 | 1 | LOCAL-ONLY |
 | `Global.MATH_ABS` | 1 | 1 | PASS |
 | `Global.MATH_ACOS` | 1 | 1 | PASS |
@@ -622,7 +759,7 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `jointIter.size` | 1 | 1 | PASS |
 | `jointType.getAnchorPos` | 120 | 120 | PASS |
 | `jointType.getBody1` | 60 | 60 | PASS |
-| `jointType.getBody2` | 37 | 48 | FAIL |
+| `jointType.getBody2` | 96 | 96 | PASS |
 | `jointType.getEntity1` | 60 | 60 | PASS |
 | `jointType.getEntity2` | 48 | 48 | PASS |
 | `jointType.getObjectID` | 1 | 1 | PASS |
@@ -653,18 +790,18 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `physicsBody.applyForce` | 8 | 8 | PASS |
 | `physicsBody.brake` | 288 | 288 | PASS |
 | `physicsBody.computeAngularVel` | 3 | 3 | PASS |
-| `physicsBody.disableRestitutionThisFrame` | 63 | 64 | FAIL |
+| `physicsBody.disableRestitutionThisFrame` | 64 | 64 | PASS |
 | `physicsBody.doesRotationResponse` | 5 | 5 | PASS |
 | `physicsBody.dummy` | 1 | 1 | PASS |
 | `physicsBody.getAABB` | 8 | 8 | PASS |
-| `physicsBody.getAngularVel` | 1 | 1 | PASS |
+| `physicsBody.getAngularVel` | 61 | 61 | PASS |
 | `physicsBody.getBBox` | 1 | 1 | PASS |
 | `physicsBody.getBrakeAcc` | 1 | 1 | PASS |
 | `physicsBody.getCategoriesToCollideWith` | 78 | 78 | PASS |
 | `physicsBody.getCenterOfMass` | 1 | 1 | PASS |
 | `physicsBody.getCollisionCategory` | 63 | 63 | PASS |
 | `physicsBody.getCollisionGroup` | 58 | 58 | PASS |
-| `physicsBody.getDir` | 714 | 771 | FAIL |
+| `physicsBody.getDir` | 771 | 771 | PASS |
 | `physicsBody.getDirRef` | 2 | 2 | PASS |
 | `physicsBody.getDirty` | 3 | 3 | PASS |
 | `physicsBody.getEntity` | 2 | 2 | PASS |
@@ -673,12 +810,12 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `physicsBody.getMass` | 3 | 3 | PASS |
 | `physicsBody.getMaxPos` | 1 | 1 | PASS |
 | `physicsBody.getMaxRotateSpeed` | 1 | 1 | PASS |
-| `physicsBody.getMaxSpeed` | 2 | 3 | FAIL |
+| `physicsBody.getMaxSpeed` | 3 | 3 | PASS |
 | `physicsBody.getMinPos` | 1 | 1 | PASS |
 | `physicsBody.getNumShapeVerts` | 3 | 3 | PASS |
 | `physicsBody.getNumShapes` | 10 | 10 | PASS |
 | `physicsBody.getObjectID` | 2 | 2 | PASS |
-| `physicsBody.getPos` | 1191 | 1202 | FAIL |
+| `physicsBody.getPos` | 1262 | 1262 | PASS |
 | `physicsBody.getPosRef` | 1 | 1 | PASS |
 | `physicsBody.getPosVec` | 1 | 1 | PASS |
 | `physicsBody.getRadius` | 2 | 2 | PASS |
@@ -721,9 +858,9 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `physicsBody.rebuildBodyMass` | 2 | 2 | PASS |
 | `physicsBody.removeShape` | 2 | 2 | PASS |
 | `physicsBody.reverseThrust` | 288 | 288 | PASS |
-| `physicsBody.rotate` | 365 | 384 | FAIL |
-| `physicsBody.rotateLeft` | 365 | 384 | FAIL |
-| `physicsBody.rotateRight` | 365 | 384 | FAIL |
+| `physicsBody.rotate` | 384 | 384 | PASS |
+| `physicsBody.rotateLeft` | 384 | 384 | PASS |
+| `physicsBody.rotateRight` | 384 | 384 | PASS |
 | `physicsBody.rotateTo` | 288 | 288 | PASS |
 | `physicsBody.setAllowSleeping` | 288 | 288 | PASS |
 | `physicsBody.setAngularVel` | 290 | 290 | PASS |
@@ -743,14 +880,14 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `physicsBody.setIsShapeSensor` | 8 | 8 | PASS |
 | `physicsBody.setIsUsingContinuousPhysics` | 2 | 2 | PASS |
 | `physicsBody.setMass` | 1 | 1 | PASS |
-| `physicsBody.setMaxRotateSpeed` | 1672 | 1729 | FAIL |
+| `physicsBody.setMaxRotateSpeed` | 1729 | 1729 | PASS |
 | `physicsBody.setMaxRotationDecayRate` | 288 | 288 | PASS |
 | `physicsBody.setMaxSpeed` | 289 | 289 | PASS |
 | `physicsBody.setMaxVelocityDecayRate` | 32 | 32 | PASS |
 | `physicsBody.setPolygonShapeVertices` | 2 | 2 | PASS |
 | `physicsBody.setPos` | 1 | 1 | PASS |
 | `physicsBody.setRestitution` | 1 | 1 | PASS |
-| `physicsBody.setRotateAcc` | 1383 | 1440 | FAIL |
+| `physicsBody.setRotateAcc` | 1440 | 1440 | PASS |
 | `physicsBody.setRotateVel` | 1 | 1 | PASS |
 | `physicsBody.setRotationDecayRate` | 288 | 288 | PASS |
 | `physicsBody.setShapeCategoriesToCollideWith` | 2 | 4 | AWAITING RETAIL |
@@ -767,6 +904,7 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `physicsData.doesRotationResponse` | 1 | 1 | PASS |
 | `physicsData.getAABB` | 8 | 8 | PASS |
 | `physicsData.getBody` | 1 | 1 | PASS |
+| `physicsData.getBodyPos` | 0 | 0 | untested |
 | `physicsData.getBrakeAcc` | 1 | 1 | PASS |
 | `physicsData.getCategoriesToCollideWith` | 1 | 1 | PASS |
 | `physicsData.getCollidingEntities` | 72 | 72 | PASS |
@@ -805,14 +943,15 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `physicsData.raycastShapesOne` | 6 | 6 | PASS |
 | `physicsData.removeBody` | 4 | 4 | PASS |
 | `physicsData.replaceBody` | 6 | 6 | PASS |
-| `physicsData.reverseThrust` | 4 | 20 | FAIL |
+| `physicsData.reverseThrust` | 20 | 20 | PASS |
 | `physicsData.rotateLeft` | 15 | 15 | PASS |
-| `physicsData.rotateRight` | 8 | 15 | FAIL |
-| `physicsData.rotateTo` | 2 | 5 | FAIL |
+| `physicsData.rotateRight` | 15 | 15 | PASS |
+| `physicsData.rotateTo` | 5 | 5 | PASS |
 | `physicsData.setAllowSleeping` | 1 | 1 | PASS |
 | `physicsData.setAsCircle` | 1 | 1 | PASS |
 | `physicsData.setAsRect` | 2 | 2 | PASS |
-| `physicsData.setBrakeAcc` | 0 | 1 | FAIL |
+| `physicsData.setBodyPos` | 0 | 0 | untested |
+| `physicsData.setBrakeAcc` | 0 | 1 | INCONCLUSIVE |
 | `physicsData.setCategoriesToCollideWith` | 1 | 1 | PASS |
 | `physicsData.setCollisionCategory` | 1 | 1 | PASS |
 | `physicsData.setCollisionGroup` | 1 | 1 | PASS |
@@ -823,19 +962,19 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `physicsData.setMass` | 1 | 1 | PASS |
 | `physicsData.setMaxRotateSpeed` | 1 | 1 | PASS |
 | `physicsData.setMaxRotationDecayRate` | 25 | 25 | PASS |
-| `physicsData.setMaxSpeed` | 0 | 1 | FAIL |
+| `physicsData.setMaxSpeed` | 0 | 1 | INCONCLUSIVE |
 | `physicsData.setMaxVelocityDecayRate` | 25 | 25 | PASS |
 | `physicsData.setPos` | 2 | 2 | PASS |
 | `physicsData.setRestitution` | 1 | 1 | PASS |
 | `physicsData.setRotateAcc` | 1 | 1 | PASS |
 | `physicsData.setRotationDecayRate` | 25 | 25 | PASS |
 | `physicsData.setSpeed` | 1 | 1 | PASS |
-| `physicsData.setThrustAcc` | 0 | 1 | FAIL |
+| `physicsData.setThrustAcc` | 0 | 1 | INCONCLUSIVE |
 | `physicsData.setVel` | 3 | 3 | PASS |
 | `physicsData.setVelocityDecayRate` | 25 | 25 | PASS |
 | `physicsData.setVisibilityAABBScale` | 1 | 1 | PASS |
-| `physicsData.stopRotatingTo` | 1 | 5 | FAIL |
-| `physicsData.thrust` | 10 | 20 | FAIL |
+| `physicsData.stopRotatingTo` | 5 | 5 | PASS |
+| `physicsData.thrust` | 20 | 20 | PASS |
 | `physicsData.wakeUp` | 288 | 288 | PASS |
 | `physicsShape.dummy` | 1 | 1 | PASS |
 | `physicsShape.getIsSensor` | 0 | 1 | LOCAL-ONLY |
@@ -871,20 +1010,20 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `shapeDef.setIsSensor` | 1 | 1 | PASS |
 | `shapeDef.setMass` | 1 | 1 | PASS |
 | `shapeDef.setRestitution` | 1 | 1 | PASS |
-| `vector2D.distance` | 2 | 3 | AWAITING RETAIL |
+| `vector2D.distance` | 3 | 3 | PASS |
 | `vector2D.getLeftNormal` | 2 | 2 | PASS |
-| `vector2D.getNormalized` | 3 | 7 | AWAITING RETAIL |
+| `vector2D.getNormalized` | 7 | 7 | PASS |
 | `vector2D.getRightNormal` | 2 | 2 | PASS |
 | `vector2D.getVectorToPoint` | 2 | 2 | PASS |
-| `vector2D.getVectorToPointNormalized` | 3 | 4 | AWAITING RETAIL |
-| `vector2D.isPrettyMuchEqual` | 4 | 7 | AWAITING RETAIL |
-| `vector2D.isZeroVector` | 1 | 2 | AWAITING RETAIL |
-| `vector2D.isvector2D` | 0 | 2 | FAIL |
-| `vector2D.length` | 1 | 3 | AWAITING RETAIL |
+| `vector2D.getVectorToPointNormalized` | 4 | 4 | PASS |
+| `vector2D.isPrettyMuchEqual` | 7 | 7 | PASS |
+| `vector2D.isZeroVector` | 2 | 2 | PASS |
+| `vector2D.isvector2D` | 2 | 2 | PASS |
+| `vector2D.length` | 3 | 3 | PASS |
 | `vector2D.lengthSquared` | 1 | 1 | PASS |
 | `vector2D.normalize` | 0 | 1 | INCONCLUSIVE |
-| `vector2D.scalarProjectOnto` | 2 | 3 | AWAITING RETAIL |
-| `vector2D.vectorProjectOnto` | 4 | 6 | AWAITING RETAIL |
+| `vector2D.scalarProjectOnto` | 3 | 3 | PASS |
+| `vector2D.vectorProjectOnto` | 6 | 6 | PASS |
 
 ## Contact callbacks
 
@@ -915,17 +1054,17 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `ALARM.getMSElapsed` | entityState.attachedAlarmElapsed | `fixture-limited` | `25.000000` | The synthetic entity fixture has no retail-backed native owner for this API. |
 | `Entity.getAlarm` | entityState.attachedAlarmFound | `0` | `1` | The synthetic entity fixture has no retail-backed native owner for this API. |
 | `ALARM.getInterval` | entityState.attachedAlarmInterval | `fixture-limited` | `100.000000` | The synthetic entity fixture has no retail-backed native owner for this API. |
-| `Entity.callMethod` | entityState.callMethod | `null` | `12` | Retail returns null for a declared fixture method, even after refreshFunctionCache; real EntityBase dispatch remains unverified. |
-| `Entity.callMethod` | entityState.callMethodBehavior | `null` | `12` | Retail returns null for a declared fixture method; behavior-table dispatch needs a retail EntityBase-backed probe. |
-| `Entity.callMethod` | entityState.callMethodMultiple | `null` | `34` | Retail returns null for a declared fixture method; argument forwarding needs a retail EntityBase-backed probe. |
+| `Entity.callMethod` | entityState.callMethod | `null` | `null` | Retail returns null for a declared fixture method, even after refreshFunctionCache; real EntityBase dispatch remains unverified. |
+| `Entity.callMethod` | entityState.callMethodBehavior | `null` | `null` | Retail returns null for a declared fixture method; behavior-table dispatch needs a retail EntityBase-backed probe. |
+| `Entity.callMethod` | entityState.callMethodMultiple | `null` | `null` | Retail returns null for a declared fixture method; argument forwarding needs a retail EntityBase-backed probe. |
 | `Entity.getEntityCreationPos` | entityState.creationPosX | `null` | `12.500000` | Synthetic entity fixture has no retail backing entity state for the setter/getter round trip. |
 | `Entity.getEntityCreationPos` | entityState.creationPosY | `null` | `-4.250000` | Synthetic entity fixture has no retail backing entity state for the setter/getter round trip. |
 | `Entity.addAlarm` | entityState.hasAddAlarm | `0` | `1` | GameMonkey's table-member existence operator does not report engine type-library methods on the retail entity object. |
 | `Entity.addLFO` | entityState.hasAddLFO | `0` | `1` | GameMonkey's table-member existence operator does not report engine type-library methods on the retail entity object. |
 | `Entity.isAlwaysProcessed` | entityState.hasAlwaysProcessedGetter | `0` | `1` | GameMonkey's table-member existence operator does not report engine type-library methods on the retail entity object. |
-| `Entity.callMethod` | entityState.hasCallMethod | `0` | `1` | GameMonkey's table-member existence operator cannot report engine type-library methods. |
+| `Entity.callMethod` | entityState.hasCallMethod | `0` | `0` | GameMonkey's table-member existence operator cannot report engine type-library methods. |
 | `Entity.getEntityCreationPos` | entityState.hasCreationPosGetter | `0` | `1` | GameMonkey's table-member existence operator does not report engine type-library methods on the retail entity object. |
-| `Entity.getWhichSide` | entityState.hasWhichSide | `0` | `1` | GameMonkey's table-member existence operator cannot report engine type-library methods. |
+| `Entity.getWhichSide` | entityState.hasWhichSide | `0` | `0` | GameMonkey's table-member existence operator cannot report engine type-library methods. |
 | `Entity.getMainBody` | entityState.mainBody | `fixture-limited` | `fixture-limited` | Retail probe entity does not expose initialized PhysicsData to the script helper; direct calls fault before reporting a comparable result. |
 | `LFO.update` | entityState.ownedLfoAfterHalf | `fixture-limited` | `0.000000` | The synthetic entity fixture has no retail-backed native owner for this API. |
 | `LFO.update` | entityState.ownedLfoAfterQuarter | `fixture-limited` | `-1.000000` | The synthetic entity fixture has no retail-backed native owner for this API. |
@@ -933,9 +1072,12 @@ Scenes sample motion; other groups cover callbacks, removal, queries, rays, join
 | `Entity.getUniqueLFOID` | entityState.ownedLfoIDsDistinct | `0` | `1` | The synthetic entity fixture does not provide the retail-native LFO ID allocator. |
 | `LFO.getValue` | entityState.ownedLfoInitial | `fixture-limited` | `-2.000000` | The synthetic entity fixture has no retail-backed native owner for this API. |
 | `Entity.addLFO` | entityState.ownedLfoReplacementInitial | `fixture-limited` | `0.000000` | The synthetic entity fixture has no retail-backed native owner for this API. |
-| `Entity.getWhichSide` | entityState.whichSide | `null` | `1` | Retail returns null for this synthetic entity pair; native call setup remains unresolved. |
-| `Entity.getWhichSide` | entityState.whichSideBehind | `null` | `1` | Retail returns null for this synthetic entity pair; native call setup remains unresolved. |
-| `Entity.getWhichSide` | entityState.whichSideNegative | `null` | `0` | Retail returns null for this synthetic entity pair; native call setup remains unresolved. |
+| `Entity.getWhichSide` | entityState.whichSide | `null` | `null` | Retail returns null for this synthetic entity pair; native call setup remains unresolved. |
+| `Entity.getWhichSide` | entityState.whichSideBehind | `null` | `null` | Retail returns null for this synthetic entity pair; native call setup remains unresolved. |
+| `Entity.getWhichSide` | entityState.whichSideNegative | `null` | `null` | Retail returns null for this synthetic entity pair; native call setup remains unresolved. |
+| `physicsData.setMaxSpeed` | physicsData.setMaxSpeed.value | `9999999.000000` | `9999999.000000` | setMaxSpeed is registered on PHYSICSBODY, not the ordinary MULTIBODYPHYSICSDATA method table; optional method-table registration is unverified. |
+| `physicsData.setBrakeAcc` | physicsData.setBrakeAcc.value | `999.000000` | `999.000000` | setBrakeAcc is registered on PHYSICSBODY, not the ordinary MULTIBODYPHYSICSDATA method table; optional method-table registration is unverified. |
+| `physicsData.setThrustAcc` | physicsData.setThrustAcc.value | `999.000000` | `999.000000` | setThrustAcc is registered on PHYSICSBODY, not the ordinary MULTIBODYPHYSICSDATA method table; optional method-table registration is unverified. |
 | `vector2D.normalize` | vector2D.normalize.invoked | `1` | `1` | The marker confirms the call starts; the local method raises an unavailable error before it can return a value. |
 
 ## OpenEgg-only functions
@@ -946,7 +1088,7 @@ These extensions have no corresponding retail method and are excluded from the p
 | --- | --- | --- | --- | --- |
 | `physicsBody.isCircle` | bodyApi.physicsBody.isCircle | `null` | `1` | OpenEgg convenience method; no retail method exists |
 | `physicsBody.isRect` | bodyApi.physicsBody.isRect | `null` | `0` | OpenEgg convenience method; no retail method exists |
-| `physicsShape.getIsSensor` | bodyApi.physicsShape.getIsSensor | `null` | `1` | OpenEgg alias; retail exposes isSensor |
+| `physicsShape.getIsSensor` | bodyApi.physicsShape.getIsSensor | `null` | `null` | OpenEgg alias; retail exposes isSensor |
 | `physicsBody.isCircle` | physicsBody.isCircle.circle | `null` | `0` | OpenEgg convenience method; no retail method exists |
 | `physicsBody.isRect` | physicsBody.isRect.rect | `null` | `1` | OpenEgg convenience method; no retail method exists |
 | `Global.MATHUTIL_distance` | Global.MATHUTIL_distance.diagonal | `null` | `5.000000` | OpenEgg helper; no retail MathUtil symbol exists |
@@ -962,58 +1104,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 
 | Function | Case | OpenEgg | Note |
 | --- | --- | --- | --- |
-| `Entity.onMusicTrigger` | Entity.onMusicTrigger.fallbackCallable | `1` | Ghidra confirms the fallback exists, but no matching retail probe capture is recorded yet. |
-| `Entity.onMusicTrigger` | Entity.onMusicTrigger.handleCallable | `1` | Ghidra confirms the fallback exists, but no matching retail probe capture is recorded yet. |
-| `Entity.onMusicTrigger` | Entity.onMusicTrigger.overrideStep | `24` | Script override dispatch is locally exercised; retail probe capture remains pending. |
-| `Entity.onMusicTrigger` | Entity.onMusicTrigger.fallbackReturnNull | `1` | Native wrapper return shape needs a retail probe capture. |
-| `Entity.onMusicTrigger` | Entity.onMusicTrigger.overrideReturn | `29` | Script override return forwarding is locally exercised; retail probe capture remains pending. |
 | `physicsBody.isSleeping` | entityGC.detachedBodySleeping | `1.000000` | RPCS3 faults after owner deletion when retained PhysicsBody.isSleeping() is called; later readings are not reached. |
 | `GameMonkeyScript.isCollectingGarbage` | entityGC.collectingAfterReleaseGC | `0` | No retail reading captured. |
 | `EntityManager.isEntityIDValid` | entityGC.entityStillDeleted | `1` | No retail reading captured. |
 | `physicsBody.setShapeCategoriesToCollideWith` | bodyCtl.shapeMaskInvalid | `5` | A separate retail capture faults at 0x00091c40 while reading 0x28; this combined probe stops earlier at the getter fault. |
 | `physicsBody.getShapeCategoriesToCollideWith` | bodyCtl.shapeMaskGetterInvalid | `-1` | Invalid shape index faults at 0x00091320 while reading 0x3e. |
-| `vector2D.getNormalized` | vector2D.getNormalized.ext.negativeX | `-0.600000` | No retail reading captured. |
-| `vector2D.getNormalized` | vector2D.getNormalized.ext.negativeY | `-0.800000` | No retail reading captured. |
-| `vector2D.getNormalized` | vector2D.getNormalized.ext.tinyX | `0.447214` | No retail reading captured. |
-| `vector2D.getNormalized` | vector2D.getNormalized.ext.tinyY | `0.894427` | No retail reading captured. |
-| `vector2D.length` | vector2D.length.ext.tiny | `0.000002` | No retail reading captured. |
-| `vector2D.isPrettyMuchEqual` | vector2D.isPrettyMuchEqual.ext.xBoundary | `1` | No retail reading captured. |
-| `vector2D.isPrettyMuchEqual` | vector2D.isPrettyMuchEqual.ext.yBoundary | `1` | No retail reading captured. |
-| `vector2D.isPrettyMuchEqual` | vector2D.isPrettyMuchEqual.ext.bothOutside | `0` | No retail reading captured. |
-| `vector2D.isZeroVector` | vector2D.isZeroVector.ext.negativeZero | `1` | No retail reading captured. |
-| `Global.MATHUTIL_GetRadiansBetween` | Global.MATHUTIL_GetRadiansBetween.ext.same | `0.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetRadiansBetween` | Global.MATHUTIL_GetRadiansBetween.ext.opposite | `3.141593` | No retail reading captured. |
-| `Global.MATHUTIL_GetRadiansBetween` | Global.MATHUTIL_GetRadiansBetween.ext.zeroPair | `0.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetAngleDistancePositive` | Global.MATHUTIL_GetAngleDistancePositive.ext.fullTurn | `0.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetAngleDistanceNegative` | Global.MATHUTIL_GetAngleDistanceNegative.ext.fullTurn | `0.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetSignedAngleDistance` | Global.MATHUTIL_GetSignedAngleDistance.ext.negativeHalfTurn | `3.141593` | No retail reading captured. |
-| `Global.MATHUTIL_GetSignedAngleDistance` | Global.MATHUTIL_GetSignedAngleDistance.ext.multiTurn | `1.433629` | No retail reading captured. |
-| `Global.MATHUTIL_Rotate` | Global.MATHUTIL_Rotate.ext.negativeX | `0.000000` | No retail reading captured. |
-| `Global.MATHUTIL_Rotate` | Global.MATHUTIL_Rotate.ext.negativeY | `-2.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetTrianglePercentage` | Global.MATHUTIL_GetTrianglePercentage.ext.peakAtZero | `0.750000` | No retail reading captured. |
-| `Global.MATHUTIL_GetTrianglePercentage` | Global.MATHUTIL_GetTrianglePercentage.ext.peakAtOne | `0.750000` | No retail reading captured. |
-| `Global.MATHUTIL_GetTrianglePercentage` | Global.MATHUTIL_GetTrianglePercentage.ext.leftBoundary | `0.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetTrianglePercentage` | Global.MATHUTIL_GetTrianglePercentage.ext.rightBoundary | `0.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetTrianglePercentage` | Global.MATHUTIL_GetTrianglePercentage.ext.peakOutside | `0.333333` | No retail reading captured. |
-| `Global.MATHUTIL_FindClosestPointOnLine` | Global.MATHUTIL_FindClosestPointOnLine.ext.verticalX | `1.000000` | No retail reading captured. |
-| `Global.MATHUTIL_FindClosestPointOnLine` | Global.MATHUTIL_FindClosestPointOnLine.ext.verticalY | `7.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetClosestPointOnLineSegment` | Global.MATHUTIL_GetClosestPointOnLineSegment.ext.beforeX | `0.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetClosestPointOnLineSegment` | Global.MATHUTIL_GetClosestPointOnLineSegment.ext.beforeY | `0.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetClosestPointOnLineSegment` | Global.MATHUTIL_GetClosestPointOnLineSegment.ext.afterX | `2.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetClosestPointOnLineSegment` | Global.MATHUTIL_GetClosestPointOnLineSegment.ext.afterY | `0.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetClosestDistanceFromLineSegmentToPoint` | Global.MATHUTIL_GetClosestDistanceFromLineSegmentToPoint.ext.before | `3.605551` | No retail reading captured. |
-| `Global.MATHUTIL_GetClosestDistanceFromLineToPoint` | Global.MATHUTIL_GetClosestDistanceFromLineToPoint.ext.beyond | `2.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetCentroid` | Global.MATHUTIL_GetCentroid.ext.threeX | `2.000000` | No retail reading captured. |
-| `Global.MATHUTIL_GetCentroid` | Global.MATHUTIL_GetCentroid.ext.threeY | `3.000000` | No retail reading captured. |
-| `Global.MATHUTIL_FindCircleCircleIntersection` | Global.MATHUTIL_FindCircleCircleIntersection.ext.internalTangent | `1` | No retail reading captured. |
-| `Global.MATHUTIL_FindCircleCircleIntersection` | Global.MATHUTIL_FindCircleCircleIntersection.ext.nearMiss | `0` | No retail reading captured. |
-| `Global.MATHUTIL_FindCircleCircleIntersection` | Global.MATHUTIL_FindCircleCircleIntersection.ext.nearHit | `1` | No retail reading captured. |
-| `vector2D.length` | vector2D.length.ext.zero | `0.000000` | No retail reading captured. |
-| `vector2D.distance` | vector2D.distance.ext.same | `0.000000` | No retail reading captured. |
-| `vector2D.scalarProjectOnto` | vector2D.scalarProjectOnto.ext.zeroAxis | `0.000000` | No retail reading captured. |
-| `vector2D.vectorProjectOnto` | vector2D.vectorProjectOnto.ext.zeroAxisX | `0.000000` | No retail reading captured. |
-| `vector2D.vectorProjectOnto` | vector2D.vectorProjectOnto.ext.zeroAxisY | `0.000000` | No retail reading captured. |
-| `vector2D.getVectorToPointNormalized` | vector2D.getVectorToPointNormalized.ext.sameY | `0.000000` | No retail reading captured. |
 | `collisionInfo.getNumCollidingShapes` | collisionInfo.getNumCollidingShapes.count | `1` | Retail faults at 0x00097420 on an active collision pair. |
 | `collisionInfo.getNumCollidingShapes` | collisionInfo.getNumCollidingShapes.after | `1` | Retail faults at 0x00097420 before this reading. |
 
@@ -4495,9 +4590,14 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.distance.t0.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.distance.t0.aX | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.distance.t0.bX | `5.000000` | `5.000000` | PASS |
+| `physicsBody.getPos` | joint.distance.t0.bY | `100.000000` | `100.000000` | PASS |
+| `jointType.getBody2` | joint.distance.t0.body2Y | `100.000000` | `100.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.distance.t0.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.revolute.t0.type | `1` | `1` | PASS |
 | `jointType.getBody1` | joint.revolute.t0.body1X | `30.000000` | `30.000000` | PASS |
 | `jointType.getBody2` | joint.revolute.t0.body2X | `35.000000` | `35.000000` | PASS |
+| `jointType.getBody2` | joint.revolute.t0.body2Y | `200.000000` | `200.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t0.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getEntity1` | joint.revolute.t0.entity1Same | `1` | `1` | PASS |
 | `jointType.getEntity2` | joint.revolute.t0.entity2Same | `1` | `1` | PASS |
 | `jointType.isBodiesCollidable` | joint.revolute.t0.collidable | `0` | `0` | PASS |
@@ -4508,6 +4608,8 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.revolute.t0.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.revolute.t0.aX | `30.000000` | `30.000000` | PASS |
 | `physicsBody.getPos` | joint.revolute.t0.bX | `35.000000` | `35.000000` | PASS |
+| `physicsBody.getPos` | joint.revolute.t0.bY | `200.000000` | `200.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t0.directAngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.pin.t0.type | `9` | `9` | PASS |
 | `jointType.getBody1` | joint.pin.t0.body1X | `60.000000` | `60.000000` | PASS |
 | `jointType.getEntity1` | joint.pin.t0.entity1Same | `1` | `1` | PASS |
@@ -4519,6 +4621,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.pin.t0.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t0.aX | `60.000000` | `60.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t0.bX | `60.000000` | `60.000000` | PASS |
+| `physicsBody.getPos` | joint.pin.t0.bY | `300.000000` | `300.000000` | PASS |
 | `jointType.getType` | joint.prismatic.t0.type | `2` | `2` | PASS |
 | `jointType.getBody1` | joint.prismatic.t0.body1X | `90.000000` | `90.000000` | PASS |
 | `jointType.getBody2` | joint.prismatic.t0.body2X | `95.000000` | `95.000000` | PASS |
@@ -4532,6 +4635,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.prismatic.t0.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t0.aX | `90.000000` | `90.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t0.bX | `95.000000` | `95.000000` | PASS |
+| `physicsBody.getPos` | joint.prismatic.t0.bY | `400.000000` | `400.000000` | PASS |
+| `jointType.getBody2` | joint.prismatic.t0.body2Y | `400.000000` | `400.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.prismatic.t0.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.relative.t0.type | `10` | `10` | PASS |
 | `jointType.getBody1` | joint.relative.t0.body1X | `120.000000` | `120.000000` | PASS |
 | `jointType.getBody2` | joint.relative.t0.body2X | `125.000000` | `125.000000` | PASS |
@@ -4545,6 +4651,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.relative.t0.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t0.aX | `120.000000` | `120.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t0.bX | `125.000000` | `125.000000` | PASS |
+| `physicsBody.getPos` | joint.relative.t0.bY | `500.000000` | `500.000000` | PASS |
+| `jointType.getBody2` | joint.relative.t0.body2Y | `500.000000` | `500.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.relative.t0.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.distance.t1.type | `3` | `3` | PASS |
 | `jointType.getBody1` | joint.distance.t1.body1X | `4.166666` | `4.166666` | PASS |
 | `jointType.getBody2` | joint.distance.t1.body2X | `9.166666` | `9.166666` | PASS |
@@ -4558,9 +4667,14 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.distance.t1.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.distance.t1.aX | `4.166666` | `4.166666` | PASS |
 | `physicsBody.getPos` | joint.distance.t1.bX | `9.166666` | `9.166666` | PASS |
+| `physicsBody.getPos` | joint.distance.t1.bY | `100.000000` | `100.000000` | PASS |
+| `jointType.getBody2` | joint.distance.t1.body2Y | `100.000000` | `100.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.distance.t1.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.revolute.t1.type | `1` | `1` | PASS |
 | `jointType.getBody1` | joint.revolute.t1.body1X | `30.000000` | `30.000000` | PASS |
-| `jointType.getBody2` | joint.revolute.t1.body2X | `33.331329` | `33.785435` | FAIL |
+| `jointType.getBody2` | joint.revolute.t1.body2X | `33.331329` | `33.331329` | PASS |
+| `jointType.getBody2` | joint.revolute.t1.body2Y | `203.728577` | `203.728577` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t1.body2AngularVel | `0.058824` | `0.058824` | PASS |
 | `jointType.getEntity1` | joint.revolute.t1.entity1Same | `1` | `1` | PASS |
 | `jointType.getEntity2` | joint.revolute.t1.entity2Same | `1` | `1` | PASS |
 | `jointType.isBodiesCollidable` | joint.revolute.t1.collidable | `0` | `0` | PASS |
@@ -4570,7 +4684,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionForce` | joint.revolute.t1.forceY | `null` | `null` | PASS |
 | `jointType.getReactionTorque` | joint.revolute.t1.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.revolute.t1.aX | `30.000000` | `30.000000` | PASS |
-| `physicsBody.getPos` | joint.revolute.t1.bX | `33.331329` | `33.785435` | FAIL |
+| `physicsBody.getPos` | joint.revolute.t1.bX | `33.331329` | `33.331329` | PASS |
+| `physicsBody.getPos` | joint.revolute.t1.bY | `203.728577` | `203.728577` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t1.directAngularVel | `0.058824` | `0.058824` | PASS |
 | `jointType.getType` | joint.pin.t1.type | `9` | `9` | PASS |
 | `jointType.getBody1` | joint.pin.t1.body1X | `60.000000` | `60.000000` | PASS |
 | `jointType.getEntity1` | joint.pin.t1.entity1Same | `1` | `1` | PASS |
@@ -4582,6 +4698,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.pin.t1.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t1.aX | `60.000000` | `60.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t1.bX | `60.000000` | `60.000000` | PASS |
+| `physicsBody.getPos` | joint.pin.t1.bY | `300.000000` | `300.000000` | PASS |
 | `jointType.getType` | joint.prismatic.t1.type | `2` | `2` | PASS |
 | `jointType.getBody1` | joint.prismatic.t1.body1X | `90.000000` | `90.000000` | PASS |
 | `jointType.getBody2` | joint.prismatic.t1.body2X | `96.666664` | `96.666664` | PASS |
@@ -4595,6 +4712,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.prismatic.t1.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t1.aX | `90.000000` | `90.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t1.bX | `96.666664` | `96.666664` | PASS |
+| `physicsBody.getPos` | joint.prismatic.t1.bY | `400.000000` | `400.000000` | PASS |
+| `jointType.getBody2` | joint.prismatic.t1.body2Y | `400.000000` | `400.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.prismatic.t1.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.relative.t1.type | `10` | `10` | PASS |
 | `jointType.getBody1` | joint.relative.t1.body1X | `120.000000` | `120.000000` | PASS |
 | `jointType.getBody2` | joint.relative.t1.body2X | `125.000000` | `125.000000` | PASS |
@@ -4608,6 +4728,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.relative.t1.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t1.aX | `120.000000` | `120.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t1.bX | `125.000000` | `125.000000` | PASS |
+| `physicsBody.getPos` | joint.relative.t1.bY | `500.000000` | `500.000000` | PASS |
+| `jointType.getBody2` | joint.relative.t1.body2Y | `500.000000` | `500.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.relative.t1.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.distance.t2.type | `3` | `3` | PASS |
 | `jointType.getBody1` | joint.distance.t2.body1X | `8.333332` | `8.333332` | PASS |
 | `jointType.getBody2` | joint.distance.t2.body2X | `13.333332` | `13.333332` | PASS |
@@ -4621,9 +4744,14 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.distance.t2.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.distance.t2.aX | `8.333332` | `8.333332` | PASS |
 | `physicsBody.getPos` | joint.distance.t2.bX | `13.333332` | `13.333332` | PASS |
+| `physicsBody.getPos` | joint.distance.t2.bY | `100.000000` | `100.000000` | PASS |
+| `jointType.getBody2` | joint.distance.t2.body2Y | `100.000000` | `100.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.distance.t2.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.revolute.t2.type | `1` | `1` | PASS |
 | `jointType.getBody1` | joint.revolute.t2.body1X | `30.000000` | `30.000000` | PASS |
-| `jointType.getBody2` | joint.revolute.t2.body2X | `30.570898` | `31.756416` | FAIL |
+| `jointType.getBody2` | joint.revolute.t2.body2X | `30.570898` | `30.570898` | PASS |
+| `jointType.getBody2` | joint.revolute.t2.body2Y | `204.967300` | `204.967300` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t2.body2AngularVel | `0.039577` | `0.039577` | PASS |
 | `jointType.getEntity1` | joint.revolute.t2.entity1Same | `1` | `1` | PASS |
 | `jointType.getEntity2` | joint.revolute.t2.entity2Same | `1` | `1` | PASS |
 | `jointType.isBodiesCollidable` | joint.revolute.t2.collidable | `0` | `0` | PASS |
@@ -4633,7 +4761,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionForce` | joint.revolute.t2.forceY | `null` | `null` | PASS |
 | `jointType.getReactionTorque` | joint.revolute.t2.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.revolute.t2.aX | `30.000000` | `30.000000` | PASS |
-| `physicsBody.getPos` | joint.revolute.t2.bX | `30.570898` | `31.756416` | FAIL |
+| `physicsBody.getPos` | joint.revolute.t2.bX | `30.570898` | `30.570898` | PASS |
+| `physicsBody.getPos` | joint.revolute.t2.bY | `204.967300` | `204.967300` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t2.directAngularVel | `0.039577` | `0.039577` | PASS |
 | `jointType.getType` | joint.pin.t2.type | `9` | `9` | PASS |
 | `jointType.getBody1` | joint.pin.t2.body1X | `60.000000` | `60.000000` | PASS |
 | `jointType.getEntity1` | joint.pin.t2.entity1Same | `1` | `1` | PASS |
@@ -4645,6 +4775,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.pin.t2.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t2.aX | `60.000000` | `60.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t2.bX | `60.000000` | `60.000000` | PASS |
+| `physicsBody.getPos` | joint.pin.t2.bY | `300.000000` | `300.000000` | PASS |
 | `jointType.getType` | joint.prismatic.t2.type | `2` | `2` | PASS |
 | `jointType.getBody1` | joint.prismatic.t2.body1X | `90.000000` | `90.000000` | PASS |
 | `jointType.getBody2` | joint.prismatic.t2.body2X | `98.333328` | `98.333328` | PASS |
@@ -4658,6 +4789,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.prismatic.t2.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t2.aX | `90.000000` | `90.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t2.bX | `98.333328` | `98.333328` | PASS |
+| `physicsBody.getPos` | joint.prismatic.t2.bY | `400.000000` | `400.000000` | PASS |
+| `jointType.getBody2` | joint.prismatic.t2.body2Y | `400.000000` | `400.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.prismatic.t2.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.relative.t2.type | `10` | `10` | PASS |
 | `jointType.getBody1` | joint.relative.t2.body1X | `120.000000` | `120.000000` | PASS |
 | `jointType.getBody2` | joint.relative.t2.body2X | `125.000000` | `125.000000` | PASS |
@@ -4671,6 +4805,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.relative.t2.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t2.aX | `120.000000` | `120.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t2.bX | `125.000000` | `125.000000` | PASS |
+| `physicsBody.getPos` | joint.relative.t2.bY | `500.000000` | `500.000000` | PASS |
+| `jointType.getBody2` | joint.relative.t2.body2Y | `500.000000` | `500.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.relative.t2.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.distance.t3.type | `3` | `3` | PASS |
 | `jointType.getBody1` | joint.distance.t3.body1X | `12.499998` | `12.499998` | PASS |
 | `jointType.getBody2` | joint.distance.t3.body2X | `17.499998` | `17.499998` | PASS |
@@ -4684,9 +4821,14 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.distance.t3.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.distance.t3.aX | `12.499998` | `12.499998` | PASS |
 | `physicsBody.getPos` | joint.distance.t3.bX | `17.499998` | `17.499998` | PASS |
+| `physicsBody.getPos` | joint.distance.t3.bY | `100.000000` | `100.000000` | PASS |
+| `jointType.getBody2` | joint.distance.t3.body2Y | `100.000000` | `100.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.distance.t3.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.revolute.t3.type | `1` | `1` | PASS |
 | `jointType.getBody1` | joint.revolute.t3.body1X | `30.000000` | `30.000000` | PASS |
-| `jointType.getBody2` | joint.revolute.t3.body2X | `28.045357` | `28.756531` | FAIL |
+| `jointType.getBody2` | joint.revolute.t3.body2X | `28.045357` | `28.045357` | PASS |
+| `jointType.getBody2` | joint.revolute.t3.body2Y | `204.602097` | `204.602097` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t3.body2AngularVel | `0.032473` | `0.032473` | PASS |
 | `jointType.getEntity1` | joint.revolute.t3.entity1Same | `1` | `1` | PASS |
 | `jointType.getEntity2` | joint.revolute.t3.entity2Same | `1` | `1` | PASS |
 | `jointType.isBodiesCollidable` | joint.revolute.t3.collidable | `0` | `0` | PASS |
@@ -4696,7 +4838,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionForce` | joint.revolute.t3.forceY | `null` | `null` | PASS |
 | `jointType.getReactionTorque` | joint.revolute.t3.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.revolute.t3.aX | `30.000000` | `30.000000` | PASS |
-| `physicsBody.getPos` | joint.revolute.t3.bX | `28.045357` | `28.756531` | FAIL |
+| `physicsBody.getPos` | joint.revolute.t3.bX | `28.045357` | `28.045357` | PASS |
+| `physicsBody.getPos` | joint.revolute.t3.bY | `204.602097` | `204.602097` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t3.directAngularVel | `0.032473` | `0.032473` | PASS |
 | `jointType.getType` | joint.pin.t3.type | `9` | `9` | PASS |
 | `jointType.getBody1` | joint.pin.t3.body1X | `60.000000` | `60.000000` | PASS |
 | `jointType.getEntity1` | joint.pin.t3.entity1Same | `1` | `1` | PASS |
@@ -4708,6 +4852,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.pin.t3.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t3.aX | `60.000000` | `60.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t3.bX | `60.000000` | `60.000000` | PASS |
+| `physicsBody.getPos` | joint.pin.t3.bY | `300.000000` | `300.000000` | PASS |
 | `jointType.getType` | joint.prismatic.t3.type | `2` | `2` | PASS |
 | `jointType.getBody1` | joint.prismatic.t3.body1X | `90.000000` | `90.000000` | PASS |
 | `jointType.getBody2` | joint.prismatic.t3.body2X | `99.999992` | `99.999992` | PASS |
@@ -4721,6 +4866,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.prismatic.t3.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t3.aX | `90.000000` | `90.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t3.bX | `99.999992` | `99.999992` | PASS |
+| `physicsBody.getPos` | joint.prismatic.t3.bY | `400.000000` | `400.000000` | PASS |
+| `jointType.getBody2` | joint.prismatic.t3.body2Y | `400.000000` | `400.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.prismatic.t3.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.relative.t3.type | `10` | `10` | PASS |
 | `jointType.getBody1` | joint.relative.t3.body1X | `120.000000` | `120.000000` | PASS |
 | `jointType.getBody2` | joint.relative.t3.body2X | `125.000000` | `125.000000` | PASS |
@@ -4734,6 +4882,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.relative.t3.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t3.aX | `120.000000` | `120.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t3.bX | `125.000000` | `125.000000` | PASS |
+| `physicsBody.getPos` | joint.relative.t3.bY | `500.000000` | `500.000000` | PASS |
+| `jointType.getBody2` | joint.relative.t3.body2Y | `500.000000` | `500.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.relative.t3.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.distance.t4.type | `3` | `3` | PASS |
 | `jointType.getBody1` | joint.distance.t4.body1X | `16.666664` | `16.666664` | PASS |
 | `jointType.getBody2` | joint.distance.t4.body2X | `21.666664` | `21.666664` | PASS |
@@ -4747,9 +4898,14 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.distance.t4.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.distance.t4.aX | `16.666664` | `16.666664` | PASS |
 | `physicsBody.getPos` | joint.distance.t4.bX | `21.666664` | `21.666664` | PASS |
+| `physicsBody.getPos` | joint.distance.t4.bY | `100.000000` | `100.000000` | PASS |
+| `jointType.getBody2` | joint.distance.t4.body2Y | `100.000000` | `100.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.distance.t4.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.revolute.t4.type | `1` | `1` | PASS |
 | `jointType.getBody1` | joint.revolute.t4.body1X | `30.000000` | `30.000000` | PASS |
-| `jointType.getBody2` | joint.revolute.t4.body2X | `26.220781` | `25.969826` | FAIL |
+| `jointType.getBody2` | joint.revolute.t4.body2X | `26.220781` | `26.220781` | PASS |
+| `jointType.getBody2` | joint.revolute.t4.body2Y | `203.273758` | `203.273758` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t4.body2AngularVel | `0.028327` | `0.028327` | PASS |
 | `jointType.getEntity1` | joint.revolute.t4.entity1Same | `1` | `1` | PASS |
 | `jointType.getEntity2` | joint.revolute.t4.entity2Same | `1` | `1` | PASS |
 | `jointType.isBodiesCollidable` | joint.revolute.t4.collidable | `0` | `0` | PASS |
@@ -4759,7 +4915,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionForce` | joint.revolute.t4.forceY | `null` | `null` | PASS |
 | `jointType.getReactionTorque` | joint.revolute.t4.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.revolute.t4.aX | `30.000000` | `30.000000` | PASS |
-| `physicsBody.getPos` | joint.revolute.t4.bX | `26.220781` | `25.969826` | FAIL |
+| `physicsBody.getPos` | joint.revolute.t4.bX | `26.220781` | `26.220781` | PASS |
+| `physicsBody.getPos` | joint.revolute.t4.bY | `203.273758` | `203.273758` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t4.directAngularVel | `0.028327` | `0.028327` | PASS |
 | `jointType.getType` | joint.pin.t4.type | `9` | `9` | PASS |
 | `jointType.getBody1` | joint.pin.t4.body1X | `60.000000` | `60.000000` | PASS |
 | `jointType.getEntity1` | joint.pin.t4.entity1Same | `1` | `1` | PASS |
@@ -4771,6 +4929,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.pin.t4.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t4.aX | `60.000000` | `60.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t4.bX | `60.000000` | `60.000000` | PASS |
+| `physicsBody.getPos` | joint.pin.t4.bY | `300.000000` | `300.000000` | PASS |
 | `jointType.getType` | joint.prismatic.t4.type | `2` | `2` | PASS |
 | `jointType.getBody1` | joint.prismatic.t4.body1X | `90.000000` | `90.000000` | PASS |
 | `jointType.getBody2` | joint.prismatic.t4.body2X | `101.666656` | `101.666656` | PASS |
@@ -4784,6 +4943,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.prismatic.t4.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t4.aX | `90.000000` | `90.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t4.bX | `101.666656` | `101.666656` | PASS |
+| `physicsBody.getPos` | joint.prismatic.t4.bY | `400.000000` | `400.000000` | PASS |
+| `jointType.getBody2` | joint.prismatic.t4.body2Y | `400.000000` | `400.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.prismatic.t4.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.relative.t4.type | `10` | `10` | PASS |
 | `jointType.getBody1` | joint.relative.t4.body1X | `120.000000` | `120.000000` | PASS |
 | `jointType.getBody2` | joint.relative.t4.body2X | `125.000000` | `125.000000` | PASS |
@@ -4797,6 +4959,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.relative.t4.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t4.aX | `120.000000` | `120.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t4.bX | `125.000000` | `125.000000` | PASS |
+| `physicsBody.getPos` | joint.relative.t4.bY | `500.000000` | `500.000000` | PASS |
+| `jointType.getBody2` | joint.relative.t4.body2Y | `500.000000` | `500.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.relative.t4.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.distance.t5.type | `3` | `3` | PASS |
 | `jointType.getBody1` | joint.distance.t5.body1X | `20.833330` | `20.833330` | PASS |
 | `jointType.getBody2` | joint.distance.t5.body2X | `25.833330` | `25.833330` | PASS |
@@ -4810,9 +4975,14 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.distance.t5.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.distance.t5.aX | `20.833330` | `20.833330` | PASS |
 | `physicsBody.getPos` | joint.distance.t5.bX | `25.833330` | `25.833330` | PASS |
+| `physicsBody.getPos` | joint.distance.t5.bY | `100.000000` | `100.000000` | PASS |
+| `jointType.getBody2` | joint.distance.t5.body2Y | `100.000000` | `100.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.distance.t5.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.revolute.t5.type | `1` | `1` | PASS |
 | `jointType.getBody1` | joint.revolute.t5.body1X | `30.000000` | `30.000000` | PASS |
-| `jointType.getBody2` | joint.revolute.t5.body2X | `25.225103` | `25.030926` | FAIL |
+| `jointType.getBody2` | joint.revolute.t5.body2X | `25.225103` | `25.225103` | PASS |
+| `jointType.getBody2` | joint.revolute.t5.body2Y | `201.483368` | `201.483368` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t5.body2AngularVel | `0.025498` | `0.025498` | PASS |
 | `jointType.getEntity1` | joint.revolute.t5.entity1Same | `1` | `1` | PASS |
 | `jointType.getEntity2` | joint.revolute.t5.entity2Same | `1` | `1` | PASS |
 | `jointType.isBodiesCollidable` | joint.revolute.t5.collidable | `0` | `0` | PASS |
@@ -4822,7 +4992,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionForce` | joint.revolute.t5.forceY | `null` | `null` | PASS |
 | `jointType.getReactionTorque` | joint.revolute.t5.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.revolute.t5.aX | `30.000000` | `30.000000` | PASS |
-| `physicsBody.getPos` | joint.revolute.t5.bX | `25.225103` | `25.030926` | FAIL |
+| `physicsBody.getPos` | joint.revolute.t5.bX | `25.225103` | `25.225103` | PASS |
+| `physicsBody.getPos` | joint.revolute.t5.bY | `201.483368` | `201.483368` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t5.directAngularVel | `0.025498` | `0.025498` | PASS |
 | `jointType.getType` | joint.pin.t5.type | `9` | `9` | PASS |
 | `jointType.getBody1` | joint.pin.t5.body1X | `60.000000` | `60.000000` | PASS |
 | `jointType.getEntity1` | joint.pin.t5.entity1Same | `1` | `1` | PASS |
@@ -4834,6 +5006,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.pin.t5.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t5.aX | `60.000000` | `60.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t5.bX | `60.000000` | `60.000000` | PASS |
+| `physicsBody.getPos` | joint.pin.t5.bY | `300.000000` | `300.000000` | PASS |
 | `jointType.getType` | joint.prismatic.t5.type | `2` | `2` | PASS |
 | `jointType.getBody1` | joint.prismatic.t5.body1X | `90.000000` | `90.000000` | PASS |
 | `jointType.getBody2` | joint.prismatic.t5.body2X | `103.333321` | `103.333321` | PASS |
@@ -4847,6 +5020,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.prismatic.t5.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t5.aX | `90.000000` | `90.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t5.bX | `103.333321` | `103.333321` | PASS |
+| `physicsBody.getPos` | joint.prismatic.t5.bY | `400.000000` | `400.000000` | PASS |
+| `jointType.getBody2` | joint.prismatic.t5.body2Y | `400.000000` | `400.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.prismatic.t5.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.relative.t5.type | `10` | `10` | PASS |
 | `jointType.getBody1` | joint.relative.t5.body1X | `120.000000` | `120.000000` | PASS |
 | `jointType.getBody2` | joint.relative.t5.body2X | `125.000000` | `125.000000` | PASS |
@@ -4860,6 +5036,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.relative.t5.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t5.aX | `120.000000` | `120.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t5.bX | `125.000000` | `125.000000` | PASS |
+| `physicsBody.getPos` | joint.relative.t5.bY | `500.000000` | `500.000000` | PASS |
+| `jointType.getBody2` | joint.relative.t5.body2Y | `500.000000` | `500.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.relative.t5.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.distance.t6.type | `3` | `3` | PASS |
 | `jointType.getBody1` | joint.distance.t6.body1X | `24.999996` | `24.999996` | PASS |
 | `jointType.getBody2` | joint.distance.t6.body2X | `29.999996` | `29.999996` | PASS |
@@ -4873,9 +5052,14 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.distance.t6.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.distance.t6.aX | `24.999996` | `24.999996` | PASS |
 | `physicsBody.getPos` | joint.distance.t6.bX | `29.999996` | `29.999996` | PASS |
+| `physicsBody.getPos` | joint.distance.t6.bY | `100.000000` | `100.000000` | PASS |
+| `jointType.getBody2` | joint.distance.t6.body2Y | `100.000000` | `100.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.distance.t6.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.revolute.t6.type | `1` | `1` | PASS |
 | `jointType.getBody1` | joint.revolute.t6.body1X | `30.000000` | `30.000000` | PASS |
-| `jointType.getBody2` | joint.revolute.t6.body2X | `25.015690` | `27.231216` | FAIL |
+| `jointType.getBody2` | joint.revolute.t6.body2X | `25.015690` | `25.015690` | PASS |
+| `jointType.getBody2` | joint.revolute.t6.body2Y | `199.604218` | `199.604218` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t6.body2AngularVel | `0.023399` | `0.023399` | PASS |
 | `jointType.getEntity1` | joint.revolute.t6.entity1Same | `1` | `1` | PASS |
 | `jointType.getEntity2` | joint.revolute.t6.entity2Same | `1` | `1` | PASS |
 | `jointType.isBodiesCollidable` | joint.revolute.t6.collidable | `0` | `0` | PASS |
@@ -4885,7 +5069,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionForce` | joint.revolute.t6.forceY | `null` | `null` | PASS |
 | `jointType.getReactionTorque` | joint.revolute.t6.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.revolute.t6.aX | `30.000000` | `30.000000` | PASS |
-| `physicsBody.getPos` | joint.revolute.t6.bX | `25.015690` | `27.231216` | FAIL |
+| `physicsBody.getPos` | joint.revolute.t6.bX | `25.015690` | `25.015690` | PASS |
+| `physicsBody.getPos` | joint.revolute.t6.bY | `199.604218` | `199.604218` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t6.directAngularVel | `0.023399` | `0.023399` | PASS |
 | `jointType.getType` | joint.pin.t6.type | `9` | `9` | PASS |
 | `jointType.getBody1` | joint.pin.t6.body1X | `60.000000` | `60.000000` | PASS |
 | `jointType.getEntity1` | joint.pin.t6.entity1Same | `1` | `1` | PASS |
@@ -4897,6 +5083,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.pin.t6.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t6.aX | `60.000000` | `60.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t6.bX | `60.000000` | `60.000000` | PASS |
+| `physicsBody.getPos` | joint.pin.t6.bY | `300.000000` | `300.000000` | PASS |
 | `jointType.getType` | joint.prismatic.t6.type | `2` | `2` | PASS |
 | `jointType.getBody1` | joint.prismatic.t6.body1X | `90.000000` | `90.000000` | PASS |
 | `jointType.getBody2` | joint.prismatic.t6.body2X | `104.999985` | `104.999985` | PASS |
@@ -4910,6 +5097,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.prismatic.t6.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t6.aX | `90.000000` | `90.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t6.bX | `104.999985` | `104.999985` | PASS |
+| `physicsBody.getPos` | joint.prismatic.t6.bY | `400.000000` | `400.000000` | PASS |
+| `jointType.getBody2` | joint.prismatic.t6.body2Y | `400.000000` | `400.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.prismatic.t6.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.relative.t6.type | `10` | `10` | PASS |
 | `jointType.getBody1` | joint.relative.t6.body1X | `120.000000` | `120.000000` | PASS |
 | `jointType.getBody2` | joint.relative.t6.body2X | `125.000000` | `125.000000` | PASS |
@@ -4923,6 +5113,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.relative.t6.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t6.aX | `120.000000` | `120.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t6.bX | `125.000000` | `125.000000` | PASS |
+| `physicsBody.getPos` | joint.relative.t6.bY | `500.000000` | `500.000000` | PASS |
+| `jointType.getBody2` | joint.relative.t6.body2Y | `500.000000` | `500.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.relative.t6.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.distance.t7.type | `3` | `3` | PASS |
 | `jointType.getBody1` | joint.distance.t7.body1X | `29.166664` | `29.166664` | PASS |
 | `jointType.getBody2` | joint.distance.t7.body2X | `34.166664` | `34.166664` | PASS |
@@ -4936,9 +5129,14 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.distance.t7.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.distance.t7.aX | `29.166664` | `29.166664` | PASS |
 | `physicsBody.getPos` | joint.distance.t7.bX | `34.166664` | `34.166664` | PASS |
+| `physicsBody.getPos` | joint.distance.t7.bY | `100.000000` | `100.000000` | PASS |
+| `jointType.getBody2` | joint.distance.t7.body2Y | `100.000000` | `100.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.distance.t7.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.revolute.t7.type | `1` | `1` | PASS |
 | `jointType.getBody1` | joint.revolute.t7.body1X | `30.000000` | `30.000000` | PASS |
-| `jointType.getBody2` | joint.revolute.t7.body2X | `25.463972` | `31.744888` | FAIL |
+| `jointType.getBody2` | joint.revolute.t7.body2X | `25.463972` | `25.463972` | PASS |
+| `jointType.getBody2` | joint.revolute.t7.body2Y | `197.896561` | `197.896561` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t7.body2AngularVel | `0.021759` | `0.021759` | PASS |
 | `jointType.getEntity1` | joint.revolute.t7.entity1Same | `1` | `1` | PASS |
 | `jointType.getEntity2` | joint.revolute.t7.entity2Same | `1` | `1` | PASS |
 | `jointType.isBodiesCollidable` | joint.revolute.t7.collidable | `0` | `0` | PASS |
@@ -4948,7 +5146,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionForce` | joint.revolute.t7.forceY | `null` | `null` | PASS |
 | `jointType.getReactionTorque` | joint.revolute.t7.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.revolute.t7.aX | `30.000000` | `30.000000` | PASS |
-| `physicsBody.getPos` | joint.revolute.t7.bX | `25.463972` | `31.744888` | FAIL |
+| `physicsBody.getPos` | joint.revolute.t7.bX | `25.463972` | `25.463972` | PASS |
+| `physicsBody.getPos` | joint.revolute.t7.bY | `197.896561` | `197.896561` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t7.directAngularVel | `0.021759` | `0.021759` | PASS |
 | `jointType.getType` | joint.pin.t7.type | `9` | `9` | PASS |
 | `jointType.getBody1` | joint.pin.t7.body1X | `60.000000` | `60.000000` | PASS |
 | `jointType.getEntity1` | joint.pin.t7.entity1Same | `1` | `1` | PASS |
@@ -4960,6 +5160,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.pin.t7.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t7.aX | `60.000000` | `60.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t7.bX | `60.000000` | `60.000000` | PASS |
+| `physicsBody.getPos` | joint.pin.t7.bY | `300.000000` | `300.000000` | PASS |
 | `jointType.getType` | joint.prismatic.t7.type | `2` | `2` | PASS |
 | `jointType.getBody1` | joint.prismatic.t7.body1X | `90.000000` | `90.000000` | PASS |
 | `jointType.getBody2` | joint.prismatic.t7.body2X | `106.666649` | `106.666649` | PASS |
@@ -4973,6 +5174,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.prismatic.t7.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t7.aX | `90.000000` | `90.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t7.bX | `106.666649` | `106.666649` | PASS |
+| `physicsBody.getPos` | joint.prismatic.t7.bY | `400.000000` | `400.000000` | PASS |
+| `jointType.getBody2` | joint.prismatic.t7.body2Y | `400.000000` | `400.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.prismatic.t7.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.relative.t7.type | `10` | `10` | PASS |
 | `jointType.getBody1` | joint.relative.t7.body1X | `120.000000` | `120.000000` | PASS |
 | `jointType.getBody2` | joint.relative.t7.body2X | `125.000000` | `125.000000` | PASS |
@@ -4986,6 +5190,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.relative.t7.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t7.aX | `120.000000` | `120.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t7.bX | `125.000000` | `125.000000` | PASS |
+| `physicsBody.getPos` | joint.relative.t7.bY | `500.000000` | `500.000000` | PASS |
+| `jointType.getBody2` | joint.relative.t7.body2Y | `500.000000` | `500.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.relative.t7.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.distance.t8.type | `3` | `3` | PASS |
 | `jointType.getBody1` | joint.distance.t8.body1X | `33.333332` | `33.333332` | PASS |
 | `jointType.getBody2` | joint.distance.t8.body2X | `38.333332` | `38.333332` | PASS |
@@ -4999,9 +5206,14 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.distance.t8.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.distance.t8.aX | `33.333332` | `33.333332` | PASS |
 | `physicsBody.getPos` | joint.distance.t8.bX | `38.333332` | `38.333332` | PASS |
+| `physicsBody.getPos` | joint.distance.t8.bY | `100.000000` | `100.000000` | PASS |
+| `jointType.getBody2` | joint.distance.t8.body2Y | `100.000000` | `100.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.distance.t8.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.revolute.t8.type | `1` | `1` | PASS |
 | `jointType.getBody1` | joint.revolute.t8.body1X | `30.000000` | `30.000000` | PASS |
-| `jointType.getBody2` | joint.revolute.t8.body2X | `26.404593` | `34.899418` | FAIL |
+| `jointType.getBody2` | joint.revolute.t8.body2X | `26.404593` | `26.404593` | PASS |
+| `jointType.getBody2` | joint.revolute.t8.body2Y | `196.525375` | `196.525375` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t8.body2AngularVel | `0.020429` | `0.020429` | PASS |
 | `jointType.getEntity1` | joint.revolute.t8.entity1Same | `1` | `1` | PASS |
 | `jointType.getEntity2` | joint.revolute.t8.entity2Same | `1` | `1` | PASS |
 | `jointType.isBodiesCollidable` | joint.revolute.t8.collidable | `0` | `0` | PASS |
@@ -5011,7 +5223,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionForce` | joint.revolute.t8.forceY | `null` | `null` | PASS |
 | `jointType.getReactionTorque` | joint.revolute.t8.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.revolute.t8.aX | `30.000000` | `30.000000` | PASS |
-| `physicsBody.getPos` | joint.revolute.t8.bX | `26.404593` | `34.899418` | FAIL |
+| `physicsBody.getPos` | joint.revolute.t8.bX | `26.404593` | `26.404593` | PASS |
+| `physicsBody.getPos` | joint.revolute.t8.bY | `196.525375` | `196.525375` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t8.directAngularVel | `0.020429` | `0.020429` | PASS |
 | `jointType.getType` | joint.pin.t8.type | `9` | `9` | PASS |
 | `jointType.getBody1` | joint.pin.t8.body1X | `60.000000` | `60.000000` | PASS |
 | `jointType.getEntity1` | joint.pin.t8.entity1Same | `1` | `1` | PASS |
@@ -5023,6 +5237,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.pin.t8.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t8.aX | `60.000000` | `60.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t8.bX | `60.000000` | `60.000000` | PASS |
+| `physicsBody.getPos` | joint.pin.t8.bY | `300.000000` | `300.000000` | PASS |
 | `jointType.getType` | joint.prismatic.t8.type | `2` | `2` | PASS |
 | `jointType.getBody1` | joint.prismatic.t8.body1X | `90.000000` | `90.000000` | PASS |
 | `jointType.getBody2` | joint.prismatic.t8.body2X | `108.333313` | `108.333313` | PASS |
@@ -5036,6 +5251,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.prismatic.t8.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t8.aX | `90.000000` | `90.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t8.bX | `108.333313` | `108.333313` | PASS |
+| `physicsBody.getPos` | joint.prismatic.t8.bY | `400.000000` | `400.000000` | PASS |
+| `jointType.getBody2` | joint.prismatic.t8.body2Y | `400.000000` | `400.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.prismatic.t8.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.relative.t8.type | `10` | `10` | PASS |
 | `jointType.getBody1` | joint.relative.t8.body1X | `120.000000` | `120.000000` | PASS |
 | `jointType.getBody2` | joint.relative.t8.body2X | `125.000000` | `125.000000` | PASS |
@@ -5049,6 +5267,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.relative.t8.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t8.aX | `120.000000` | `120.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t8.bX | `125.000000` | `125.000000` | PASS |
+| `physicsBody.getPos` | joint.relative.t8.bY | `500.000000` | `500.000000` | PASS |
+| `jointType.getBody2` | joint.relative.t8.body2Y | `500.000000` | `500.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.relative.t8.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.distance.t9.type | `3` | `3` | PASS |
 | `jointType.getBody1` | joint.distance.t9.body1X | `37.500000` | `37.500000` | PASS |
 | `jointType.getBody2` | joint.distance.t9.body2X | `42.500000` | `42.500000` | PASS |
@@ -5062,9 +5283,14 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.distance.t9.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.distance.t9.aX | `37.500000` | `37.500000` | PASS |
 | `physicsBody.getPos` | joint.distance.t9.bX | `42.500000` | `42.500000` | PASS |
+| `physicsBody.getPos` | joint.distance.t9.bY | `100.000000` | `100.000000` | PASS |
+| `jointType.getBody2` | joint.distance.t9.body2Y | `100.000000` | `100.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.distance.t9.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.revolute.t9.type | `1` | `1` | PASS |
 | `jointType.getBody1` | joint.revolute.t9.body1X | `30.000000` | `30.000000` | PASS |
-| `jointType.getBody2` | joint.revolute.t9.body2X | `27.665192` | `33.487904` | FAIL |
+| `jointType.getBody2` | joint.revolute.t9.body2X | `27.665192` | `27.665192` | PASS |
+| `jointType.getBody2` | joint.revolute.t9.body2Y | `195.578613` | `195.578613` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t9.body2AngularVel | `0.019322` | `0.019322` | PASS |
 | `jointType.getEntity1` | joint.revolute.t9.entity1Same | `1` | `1` | PASS |
 | `jointType.getEntity2` | joint.revolute.t9.entity2Same | `1` | `1` | PASS |
 | `jointType.isBodiesCollidable` | joint.revolute.t9.collidable | `0` | `0` | PASS |
@@ -5074,7 +5300,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionForce` | joint.revolute.t9.forceY | `null` | `null` | PASS |
 | `jointType.getReactionTorque` | joint.revolute.t9.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.revolute.t9.aX | `30.000000` | `30.000000` | PASS |
-| `physicsBody.getPos` | joint.revolute.t9.bX | `27.665192` | `33.487904` | FAIL |
+| `physicsBody.getPos` | joint.revolute.t9.bX | `27.665192` | `27.665192` | PASS |
+| `physicsBody.getPos` | joint.revolute.t9.bY | `195.578613` | `195.578613` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t9.directAngularVel | `0.019322` | `0.019322` | PASS |
 | `jointType.getType` | joint.pin.t9.type | `9` | `9` | PASS |
 | `jointType.getBody1` | joint.pin.t9.body1X | `60.000000` | `60.000000` | PASS |
 | `jointType.getEntity1` | joint.pin.t9.entity1Same | `1` | `1` | PASS |
@@ -5086,6 +5314,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.pin.t9.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t9.aX | `60.000000` | `60.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t9.bX | `60.000000` | `60.000000` | PASS |
+| `physicsBody.getPos` | joint.pin.t9.bY | `300.000000` | `300.000000` | PASS |
 | `jointType.getType` | joint.prismatic.t9.type | `2` | `2` | PASS |
 | `jointType.getBody1` | joint.prismatic.t9.body1X | `90.000000` | `90.000000` | PASS |
 | `jointType.getBody2` | joint.prismatic.t9.body2X | `109.999977` | `109.999977` | PASS |
@@ -5099,6 +5328,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.prismatic.t9.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t9.aX | `90.000000` | `90.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t9.bX | `109.999977` | `109.999977` | PASS |
+| `physicsBody.getPos` | joint.prismatic.t9.bY | `400.000000` | `400.000000` | PASS |
+| `jointType.getBody2` | joint.prismatic.t9.body2Y | `400.000000` | `400.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.prismatic.t9.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.relative.t9.type | `10` | `10` | PASS |
 | `jointType.getBody1` | joint.relative.t9.body1X | `120.000000` | `120.000000` | PASS |
 | `jointType.getBody2` | joint.relative.t9.body2X | `125.000000` | `125.000000` | PASS |
@@ -5112,6 +5344,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.relative.t9.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t9.aX | `120.000000` | `120.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t9.bX | `125.000000` | `125.000000` | PASS |
+| `physicsBody.getPos` | joint.relative.t9.bY | `500.000000` | `500.000000` | PASS |
+| `jointType.getBody2` | joint.relative.t9.body2Y | `500.000000` | `500.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.relative.t9.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.distance.t10.type | `3` | `3` | PASS |
 | `jointType.getBody1` | joint.distance.t10.body1X | `41.666668` | `41.666668` | PASS |
 | `jointType.getBody2` | joint.distance.t10.body2X | `46.666668` | `46.666668` | PASS |
@@ -5125,9 +5360,14 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.distance.t10.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.distance.t10.aX | `41.666668` | `41.666668` | PASS |
 | `physicsBody.getPos` | joint.distance.t10.bX | `46.666668` | `46.666668` | PASS |
+| `physicsBody.getPos` | joint.distance.t10.bY | `100.000000` | `100.000000` | PASS |
+| `jointType.getBody2` | joint.distance.t10.body2Y | `100.000000` | `100.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.distance.t10.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.revolute.t10.type | `1` | `1` | PASS |
 | `jointType.getBody1` | joint.revolute.t10.body1X | `30.000000` | `30.000000` | PASS |
-| `jointType.getBody2` | joint.revolute.t10.body2X | `29.084349` | `28.633680` | FAIL |
+| `jointType.getBody2` | joint.revolute.t10.body2X | `29.084349` | `29.084349` | PASS |
+| `jointType.getBody2` | joint.revolute.t10.body2Y | `195.084564` | `195.084564` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t10.body2AngularVel | `0.018380` | `0.018380` | PASS |
 | `jointType.getEntity1` | joint.revolute.t10.entity1Same | `1` | `1` | PASS |
 | `jointType.getEntity2` | joint.revolute.t10.entity2Same | `1` | `1` | PASS |
 | `jointType.isBodiesCollidable` | joint.revolute.t10.collidable | `0` | `0` | PASS |
@@ -5137,7 +5377,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionForce` | joint.revolute.t10.forceY | `null` | `null` | PASS |
 | `jointType.getReactionTorque` | joint.revolute.t10.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.revolute.t10.aX | `30.000000` | `30.000000` | PASS |
-| `physicsBody.getPos` | joint.revolute.t10.bX | `29.084349` | `28.633680` | FAIL |
+| `physicsBody.getPos` | joint.revolute.t10.bX | `29.084349` | `29.084349` | PASS |
+| `physicsBody.getPos` | joint.revolute.t10.bY | `195.084564` | `195.084564` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t10.directAngularVel | `0.018380` | `0.018380` | PASS |
 | `jointType.getType` | joint.pin.t10.type | `9` | `9` | PASS |
 | `jointType.getBody1` | joint.pin.t10.body1X | `60.000000` | `60.000000` | PASS |
 | `jointType.getEntity1` | joint.pin.t10.entity1Same | `1` | `1` | PASS |
@@ -5149,6 +5391,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.pin.t10.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t10.aX | `60.000000` | `60.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t10.bX | `60.000000` | `60.000000` | PASS |
+| `physicsBody.getPos` | joint.pin.t10.bY | `300.000000` | `300.000000` | PASS |
 | `jointType.getType` | joint.prismatic.t10.type | `2` | `2` | PASS |
 | `jointType.getBody1` | joint.prismatic.t10.body1X | `90.000000` | `90.000000` | PASS |
 | `jointType.getBody2` | joint.prismatic.t10.body2X | `111.666641` | `111.666641` | PASS |
@@ -5162,6 +5405,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.prismatic.t10.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t10.aX | `90.000000` | `90.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t10.bX | `111.666641` | `111.666641` | PASS |
+| `physicsBody.getPos` | joint.prismatic.t10.bY | `400.000000` | `400.000000` | PASS |
+| `jointType.getBody2` | joint.prismatic.t10.body2Y | `400.000000` | `400.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.prismatic.t10.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.relative.t10.type | `10` | `10` | PASS |
 | `jointType.getBody1` | joint.relative.t10.body1X | `120.000000` | `120.000000` | PASS |
 | `jointType.getBody2` | joint.relative.t10.body2X | `125.000000` | `125.000000` | PASS |
@@ -5175,6 +5421,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.relative.t10.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t10.aX | `120.000000` | `120.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t10.bX | `125.000000` | `125.000000` | PASS |
+| `physicsBody.getPos` | joint.relative.t10.bY | `500.000000` | `500.000000` | PASS |
+| `jointType.getBody2` | joint.relative.t10.body2Y | `500.000000` | `500.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.relative.t10.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.distance.t11.type | `3` | `3` | PASS |
 | `jointType.getBody1` | joint.distance.t11.body1X | `45.833336` | `45.833336` | PASS |
 | `jointType.getBody2` | joint.distance.t11.body2X | `50.833336` | `50.833336` | PASS |
@@ -5188,9 +5437,14 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.distance.t11.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.distance.t11.aX | `45.833336` | `45.833336` | PASS |
 | `physicsBody.getPos` | joint.distance.t11.bX | `50.833336` | `50.833336` | PASS |
+| `physicsBody.getPos` | joint.distance.t11.bY | `100.000000` | `100.000000` | PASS |
+| `jointType.getBody2` | joint.distance.t11.body2Y | `100.000000` | `100.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.distance.t11.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.revolute.t11.type | `1` | `1` | PASS |
 | `jointType.getBody1` | joint.revolute.t11.body1X | `30.000000` | `30.000000` | PASS |
-| `jointType.getBody2` | joint.revolute.t11.body2X | `30.521730` | `25.105452` | FAIL |
+| `jointType.getBody2` | joint.revolute.t11.body2X | `30.521730` | `30.521730` | PASS |
+| `jointType.getBody2` | joint.revolute.t11.body2Y | `195.027298` | `195.027298` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t11.body2AngularVel | `0.017566` | `0.017566` | PASS |
 | `jointType.getEntity1` | joint.revolute.t11.entity1Same | `1` | `1` | PASS |
 | `jointType.getEntity2` | joint.revolute.t11.entity2Same | `1` | `1` | PASS |
 | `jointType.isBodiesCollidable` | joint.revolute.t11.collidable | `0` | `0` | PASS |
@@ -5200,7 +5454,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionForce` | joint.revolute.t11.forceY | `null` | `null` | PASS |
 | `jointType.getReactionTorque` | joint.revolute.t11.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.revolute.t11.aX | `30.000000` | `30.000000` | PASS |
-| `physicsBody.getPos` | joint.revolute.t11.bX | `30.521730` | `25.105452` | FAIL |
+| `physicsBody.getPos` | joint.revolute.t11.bX | `30.521730` | `30.521730` | PASS |
+| `physicsBody.getPos` | joint.revolute.t11.bY | `195.027298` | `195.027298` | PASS |
+| `physicsBody.getAngularVel` | joint.revolute.t11.directAngularVel | `0.017566` | `0.017566` | PASS |
 | `jointType.getType` | joint.pin.t11.type | `9` | `9` | PASS |
 | `jointType.getBody1` | joint.pin.t11.body1X | `60.000000` | `60.000000` | PASS |
 | `jointType.getEntity1` | joint.pin.t11.entity1Same | `1` | `1` | PASS |
@@ -5212,6 +5468,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.pin.t11.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t11.aX | `60.000000` | `60.000000` | PASS |
 | `physicsBody.getPos` | joint.pin.t11.bX | `60.000000` | `60.000000` | PASS |
+| `physicsBody.getPos` | joint.pin.t11.bY | `300.000000` | `300.000000` | PASS |
 | `jointType.getType` | joint.prismatic.t11.type | `2` | `2` | PASS |
 | `jointType.getBody1` | joint.prismatic.t11.body1X | `90.000000` | `90.000000` | PASS |
 | `jointType.getBody2` | joint.prismatic.t11.body2X | `113.333305` | `113.333305` | PASS |
@@ -5225,6 +5482,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.prismatic.t11.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t11.aX | `90.000000` | `90.000000` | PASS |
 | `physicsBody.getPos` | joint.prismatic.t11.bX | `113.333305` | `113.333305` | PASS |
+| `physicsBody.getPos` | joint.prismatic.t11.bY | `400.000000` | `400.000000` | PASS |
+| `jointType.getBody2` | joint.prismatic.t11.body2Y | `400.000000` | `400.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.prismatic.t11.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getType` | joint.relative.t11.type | `10` | `10` | PASS |
 | `jointType.getBody1` | joint.relative.t11.body1X | `120.000000` | `120.000000` | PASS |
 | `jointType.getBody2` | joint.relative.t11.body2X | `125.000000` | `125.000000` | PASS |
@@ -5238,6 +5498,9 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `jointType.getReactionTorque` | joint.relative.t11.torque | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t11.aX | `120.000000` | `120.000000` | PASS |
 | `physicsBody.getPos` | joint.relative.t11.bX | `125.000000` | `125.000000` | PASS |
+| `physicsBody.getPos` | joint.relative.t11.bY | `500.000000` | `500.000000` | PASS |
+| `jointType.getBody2` | joint.relative.t11.body2Y | `500.000000` | `500.000000` | PASS |
+| `physicsBody.getAngularVel` | joint.relative.t11.body2AngularVel | `0.000000` | `0.000000` | PASS |
 | `jointType.getObjectID` | joint.registry.idDistinct | `1` | `1` | PASS |
 | `Physics.getJoint` | joint.registry.lookup | `1` | `1` | PASS |
 | `Physics.getJoint` | joint.registry.unknown | `1` | `1` | PASS |
@@ -5886,6 +6149,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `EntityManager.getAllEntities` | entityQ.iterator.resetFirst | `1` | `1` | PASS |
 | `EntityManager.getAllEntities` | entityQ.iterator.deletedSnapshotSizeStable | `1` | `1` | PASS |
 | `EntityManager.getAllEntities` | entityQ.iterator.deletedEntryNull | `1` | `1` | PASS |
+| `EntityManager.getAllPlayerEntitiesRandomly` | entityPlayerRandom.emptySize | `0` | `0` | PASS |
+| `EntityManager.getAllPlayerEntitiesRandomly` | entityPlayerRandom.completePermutation | `1` | `1` | PASS |
+| `EntityManager.getAllPlayerEntitiesRandomly` | entityPlayerRandom.orderVaries | `1` | `1` | PASS |
+| `GameSystem.getRandomInteger` | gameSystemRandom.inclusiveBounds | `1` | `1` | PASS |
+| `GameSystem.getRandomInteger` | gameSystemRandom.equalBounds | `1` | `1` | PASS |
 | `ALARM.getMSElapsed` | entityState.alarmElapsedDisabled | `50.000000` | `50.000000` | PASS |
 | `ALARM.getMSElapsed` | entityState.alarmElapsedEarly | `40.000000` | `40.000000` | PASS |
 | `ALARM.getMSElapsed` | entityState.alarmElapsedInitial | `0.000000` | `0.000000` | PASS |
@@ -5988,6 +6256,12 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `Entity.getVectorTo` | entityState.vectorToX | `3.000000` | `3.000000` | PASS |
 | `Entity.getVectorTo` | entityState.vectorToY | `4.000000` | `4.000000` | PASS |
 | `Entity.isType` | entityState.wrongType | `1` | `1` | PASS |
+| `Entity.onMusicTrigger` | Entity.onMusicTrigger.fallbackCallable | `0` | `0` | PASS |
+| `Entity.onMusicTrigger` | Entity.onMusicTrigger.handleCallable | `0` | `0` | PASS |
+| `Entity.onMusicTrigger` | Entity.onMusicTrigger.overrideStep | `24` | `24` | PASS |
+| `Entity.onMusicTrigger` | Entity.onMusicTrigger.overrideStep100 | `100` | `100` | PASS |
+| `Entity.onMusicTrigger` | Entity.onMusicTrigger.receivedStepForever | `120` | `120` | PASS |
+| `Entity.onMusicTrigger` | Entity.onMusicTrigger.callbackReturn | `29` | `29` | PASS |
 | `Entity.isEnabled` | entityCallbacks.initialEnabled | `0` | `0` | PASS |
 | `Entity.isEnabled` | entityCallbacks.enabledAfterSet | `1` | `1` | PASS |
 | `Entity.setIsEnabled` | entityCallbacks.orderAfterSetEnable | `` | `` | PASS |
@@ -6570,7 +6844,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getDir` | bodyCmd.left.t3.dirY | `-1.000000` | `-1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t3.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t3.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t3.dirXRaw | `1.192487` | `1.192488` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t3.dirXRaw | `1.192487` | `1.192487` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t3.dirYRaw | `-100000000.000000` | `-100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.left.t3.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t3.x | `400.000000` | `400.000000` | PASS |
@@ -6582,7 +6856,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getDir` | bodyCmd.right.t3.dirY | `1.000000` | `1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t3.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t3.rotateVelRaw | `-9424779.000000` | `-9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t3.dirXRaw | `1.192487` | `1.192488` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t3.dirXRaw | `1.192487` | `1.192487` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t3.dirYRaw | `100000000.000000` | `100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.right.t3.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t3.x | `500.000000` | `500.000000` | PASS |
@@ -6594,7 +6868,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getDir` | bodyCmd.rotate.t3.dirY | `-1.000000` | `-1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t3.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t3.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t3.dirXRaw | `1.192487` | `1.192488` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t3.dirXRaw | `1.192487` | `1.192487` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t3.dirYRaw | `-100000000.000000` | `-100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.rotate.t3.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t3.x | `600.000000` | `600.000000` | PASS |
@@ -6841,7 +7115,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getRotateVel` | bodyCmd.left.t6.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t6.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t6.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t6.dirYRaw | `-2.384975` | `-2.384976` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t6.dirYRaw | `-2.384975` | `-2.384975` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.left.t6.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t6.x | `400.000000` | `400.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t6.y | `6000.000000` | `6000.000000` | PASS |
@@ -6853,7 +7127,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getRotateVel` | bodyCmd.right.t6.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t6.rotateVelRaw | `-9424779.000000` | `-9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t6.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t6.dirYRaw | `2.384975` | `2.384976` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t6.dirYRaw | `2.384975` | `2.384975` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.right.t6.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t6.x | `500.000000` | `500.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t6.y | `7000.000000` | `7000.000000` | PASS |
@@ -6865,7 +7139,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t6.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t6.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t6.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t6.dirYRaw | `-2.384975` | `-2.384976` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t6.dirYRaw | `-2.384975` | `-2.384975` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.rotate.t6.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t6.x | `600.000000` | `600.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t6.y | `8000.000000` | `8000.000000` | PASS |
@@ -6930,7 +7204,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getDir` | bodyCmd.left.t7.dirY | `-1.000000` | `-1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t7.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t7.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t7.dirXRaw | `-29.006674` | `-29.006670` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t7.dirXRaw | `-29.006674` | `-29.006674` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t7.dirYRaw | `-100000000.000000` | `-100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.left.t7.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t7.x | `400.000000` | `400.000000` | PASS |
@@ -6942,7 +7216,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getDir` | bodyCmd.right.t7.dirY | `1.000000` | `1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t7.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t7.rotateVelRaw | `-9424779.000000` | `-9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t7.dirXRaw | `-29.006674` | `-29.006670` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t7.dirXRaw | `-29.006674` | `-29.006674` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t7.dirYRaw | `100000000.000000` | `100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.right.t7.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t7.x | `500.000000` | `500.000000` | PASS |
@@ -6954,7 +7228,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getDir` | bodyCmd.rotate.t7.dirY | `-1.000000` | `-1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t7.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t7.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t7.dirXRaw | `-29.006674` | `-29.006670` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t7.dirXRaw | `-29.006674` | `-29.006674` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t7.dirYRaw | `-100000000.000000` | `-100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.rotate.t7.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t7.x | `600.000000` | `600.000000` | PASS |
@@ -7201,7 +7475,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getRotateVel` | bodyCmd.left.t10.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t10.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t10.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t10.dirYRaw | `123.181618` | `123.181610` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t10.dirYRaw | `123.181618` | `123.181618` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.left.t10.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t10.x | `400.000000` | `400.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t10.y | `6000.000000` | `6000.000000` | PASS |
@@ -7213,7 +7487,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getRotateVel` | bodyCmd.right.t10.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t10.rotateVelRaw | `-9424779.000000` | `-9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t10.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t10.dirYRaw | `-123.181618` | `-123.181610` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t10.dirYRaw | `-123.181618` | `-123.181618` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.right.t10.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t10.x | `500.000000` | `500.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t10.y | `7000.000000` | `7000.000000` | PASS |
@@ -7225,7 +7499,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t10.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t10.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t10.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t10.dirYRaw | `123.181618` | `123.181610` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t10.dirYRaw | `123.181618` | `123.181618` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.rotate.t10.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t10.x | `600.000000` | `600.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t10.y | `8000.000000` | `8000.000000` | PASS |
@@ -7381,7 +7655,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getRotateVel` | bodyCmd.left.t12.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t12.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t12.dirXRaw | `100000000.000000` | `100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t12.dirYRaw | `4.769950` | `4.769952` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t12.dirYRaw | `4.769950` | `4.769950` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.left.t12.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t12.x | `400.000000` | `400.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t12.y | `6000.000000` | `6000.000000` | PASS |
@@ -7393,7 +7667,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getRotateVel` | bodyCmd.right.t12.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t12.rotateVelRaw | `-9424779.000000` | `-9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t12.dirXRaw | `100000000.000000` | `100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t12.dirYRaw | `-4.769950` | `-4.769952` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t12.dirYRaw | `-4.769950` | `-4.769950` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.right.t12.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t12.x | `500.000000` | `500.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t12.y | `7000.000000` | `7000.000000` | PASS |
@@ -7405,7 +7679,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t12.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t12.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t12.dirXRaw | `100000000.000000` | `100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t12.dirYRaw | `4.769950` | `4.769952` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t12.dirYRaw | `4.769950` | `4.769950` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.rotate.t12.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t12.x | `600.000000` | `600.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t12.y | `8000.000000` | `8000.000000` | PASS |
@@ -7921,7 +8195,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getRotateVel` | bodyCmd.left.t18.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t18.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t18.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t18.dirYRaw | `-388.624634` | `-388.624664` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t18.dirYRaw | `-388.624634` | `-388.624634` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.left.t18.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t18.x | `400.000000` | `400.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t18.y | `6000.000000` | `6000.000000` | PASS |
@@ -7933,7 +8207,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getRotateVel` | bodyCmd.right.t18.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t18.rotateVelRaw | `-9424779.000000` | `-9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t18.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t18.dirYRaw | `388.624634` | `388.624664` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t18.dirYRaw | `388.624634` | `388.624634` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.right.t18.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t18.x | `500.000000` | `500.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t18.y | `7000.000000` | `7000.000000` | PASS |
@@ -7945,7 +8219,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t18.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t18.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t18.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t18.dirYRaw | `-388.624634` | `-388.624664` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t18.dirYRaw | `-388.624634` | `-388.624634` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.rotate.t18.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t18.x | `600.000000` | `600.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t18.y | `8000.000000` | `8000.000000` | PASS |
@@ -8550,7 +8824,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getDir` | bodyCmd.left.t25.dirY | `1.000000` | `1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t25.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t25.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t25.dirXRaw | `-836.455078` | `-836.455200` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t25.dirXRaw | `-836.455078` | `-836.455078` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t25.dirYRaw | `100000000.000000` | `100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.left.t25.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t25.x | `400.000000` | `400.000000` | PASS |
@@ -8562,7 +8836,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getDir` | bodyCmd.right.t25.dirY | `-1.000000` | `-1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t25.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t25.rotateVelRaw | `-9424779.000000` | `-9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t25.dirXRaw | `-836.455078` | `-836.455200` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t25.dirXRaw | `-836.455078` | `-836.455078` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t25.dirYRaw | `-100000000.000000` | `-100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.right.t25.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t25.x | `500.000000` | `500.000000` | PASS |
@@ -8574,7 +8848,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getDir` | bodyCmd.rotate.t25.dirY | `1.000000` | `1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t25.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t25.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t25.dirXRaw | `-836.455078` | `-836.455200` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t25.dirXRaw | `-836.455078` | `-836.455078` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t25.dirYRaw | `100000000.000000` | `100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.rotate.t25.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t25.x | `600.000000` | `600.000000` | PASS |
@@ -8637,11 +8911,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.left.t26.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.left.t26.speed | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t26.dirX | `-1.000000` | `-1.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t26.dirY | `-0.000008` | `-0.000009` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t26.dirY | `-0.000008` | `-0.000008` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t26.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t26.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t26.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t26.dirYRaw | `-795.523560` | `-900.430969` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t26.dirYRaw | `-795.523560` | `-795.523560` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.left.t26.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t26.x | `400.000000` | `400.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t26.y | `6000.000000` | `6000.000000` | PASS |
@@ -8649,11 +8923,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.right.t26.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.right.t26.speed | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t26.dirX | `-1.000000` | `-1.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t26.dirY | `0.000008` | `0.000009` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t26.dirY | `0.000008` | `0.000008` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t26.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t26.rotateVelRaw | `-9424779.000000` | `-9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t26.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t26.dirYRaw | `795.523560` | `900.430969` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t26.dirYRaw | `795.523560` | `795.523560` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.right.t26.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t26.x | `500.000000` | `500.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t26.y | `7000.000000` | `7000.000000` | PASS |
@@ -8661,11 +8935,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.rotate.t26.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.rotate.t26.speed | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t26.dirX | `-1.000000` | `-1.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t26.dirY | `-0.000008` | `-0.000009` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t26.dirY | `-0.000008` | `-0.000008` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t26.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t26.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t26.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t26.dirYRaw | `-795.523560` | `-900.430969` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t26.dirYRaw | `-795.523560` | `-795.523560` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.rotate.t26.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t26.x | `600.000000` | `600.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t26.y | `8000.000000` | `8000.000000` | PASS |
@@ -8726,11 +9000,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.left.t27.vx | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getVel` | bodyCmd.left.t27.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.left.t27.speed | `0.000000` | `0.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t27.dirX | `0.000009` | `0.000010` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t27.dirX | `0.000009` | `0.000009` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t27.dirY | `-1.000000` | `-1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t27.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t27.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t27.dirXRaw | `859.499390` | `964.406738` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t27.dirXRaw | `859.499390` | `859.499390` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t27.dirYRaw | `-100000000.000000` | `-100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.left.t27.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t27.x | `400.000000` | `400.000000` | PASS |
@@ -8738,11 +9012,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.right.t27.vx | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getVel` | bodyCmd.right.t27.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.right.t27.speed | `0.000000` | `0.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t27.dirX | `0.000009` | `0.000010` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t27.dirX | `0.000009` | `0.000009` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t27.dirY | `1.000000` | `1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t27.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t27.rotateVelRaw | `-9424779.000000` | `-9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t27.dirXRaw | `859.499390` | `964.406738` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t27.dirXRaw | `859.499390` | `859.499390` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t27.dirYRaw | `100000000.000000` | `100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.right.t27.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t27.x | `500.000000` | `500.000000` | PASS |
@@ -8750,11 +9024,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.rotate.t27.vx | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getVel` | bodyCmd.rotate.t27.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.rotate.t27.speed | `0.000000` | `0.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t27.dirX | `0.000009` | `0.000010` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t27.dirX | `0.000009` | `0.000009` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t27.dirY | `-1.000000` | `-1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t27.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t27.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t27.dirXRaw | `859.499390` | `964.406738` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t27.dirXRaw | `859.499390` | `859.499390` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t27.dirYRaw | `-100000000.000000` | `-100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.rotate.t27.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t27.x | `600.000000` | `600.000000` | PASS |
@@ -8817,11 +9091,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.left.t28.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.left.t28.speed | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t28.dirX | `1.000000` | `1.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t28.dirY | `0.000009` | `0.000010` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t28.dirY | `0.000009` | `0.000009` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t28.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t28.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t28.dirXRaw | `100000000.000000` | `100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t28.dirYRaw | `905.990601` | `1028.382446` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t28.dirYRaw | `905.990601` | `905.990601` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.left.t28.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t28.x | `400.000000` | `400.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t28.y | `6000.000000` | `6000.000000` | PASS |
@@ -8829,11 +9103,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.right.t28.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.right.t28.speed | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t28.dirX | `1.000000` | `1.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t28.dirY | `-0.000009` | `-0.000010` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t28.dirY | `-0.000009` | `-0.000009` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t28.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t28.rotateVelRaw | `-9424779.000000` | `-9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t28.dirXRaw | `100000000.000000` | `100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t28.dirYRaw | `-905.990601` | `-1028.382446` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t28.dirYRaw | `-905.990601` | `-905.990601` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.right.t28.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t28.x | `500.000000` | `500.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t28.y | `7000.000000` | `7000.000000` | PASS |
@@ -8841,11 +9115,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.rotate.t28.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.rotate.t28.speed | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t28.dirX | `1.000000` | `1.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t28.dirY | `0.000009` | `0.000010` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t28.dirY | `0.000009` | `0.000009` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t28.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t28.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t28.dirXRaw | `100000000.000000` | `100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t28.dirYRaw | `905.990601` | `1028.382446` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t28.dirYRaw | `905.990601` | `905.990601` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.rotate.t28.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t28.x | `600.000000` | `600.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t28.y | `8000.000000` | `8000.000000` | PASS |
@@ -8906,11 +9180,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.left.t29.vx | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getVel` | bodyCmd.left.t29.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.left.t29.speed | `0.000000` | `0.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t29.dirX | `-0.000010` | `-0.000011` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t29.dirX | `-0.000010` | `-0.000010` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t29.dirY | `1.000000` | `1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t29.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t29.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t29.dirXRaw | `-969.966370` | `-1092.358276` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t29.dirXRaw | `-969.966370` | `-969.966370` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t29.dirYRaw | `100000000.000000` | `100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.left.t29.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t29.x | `400.000000` | `400.000000` | PASS |
@@ -8918,11 +9192,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.right.t29.vx | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getVel` | bodyCmd.right.t29.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.right.t29.speed | `0.000000` | `0.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t29.dirX | `-0.000010` | `-0.000011` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t29.dirX | `-0.000010` | `-0.000010` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t29.dirY | `-1.000000` | `-1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t29.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t29.rotateVelRaw | `-9424779.000000` | `-9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t29.dirXRaw | `-969.966370` | `-1092.358276` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t29.dirXRaw | `-969.966370` | `-969.966370` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t29.dirYRaw | `-100000000.000000` | `-100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.right.t29.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t29.x | `500.000000` | `500.000000` | PASS |
@@ -8930,11 +9204,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.rotate.t29.vx | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getVel` | bodyCmd.rotate.t29.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.rotate.t29.speed | `0.000000` | `0.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t29.dirX | `-0.000010` | `-0.000011` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t29.dirX | `-0.000010` | `-0.000010` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t29.dirY | `1.000000` | `1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t29.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t29.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t29.dirXRaw | `-969.966370` | `-1092.358276` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t29.dirXRaw | `-969.966370` | `-969.966370` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t29.dirYRaw | `100000000.000000` | `100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.rotate.t29.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t29.x | `600.000000` | `600.000000` | PASS |
@@ -8997,11 +9271,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.left.t30.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.left.t30.speed | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t30.dirX | `-1.000000` | `-1.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t30.dirY | `-0.000010` | `-0.000012` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t30.dirY | `-0.000010` | `-0.000010` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t30.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t30.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t30.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t30.dirYRaw | `-1033.942139` | `-1156.333984` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t30.dirYRaw | `-1033.942139` | `-1033.942139` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.left.t30.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t30.x | `400.000000` | `400.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t30.y | `6000.000000` | `6000.000000` | PASS |
@@ -9009,11 +9283,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.right.t30.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.right.t30.speed | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t30.dirX | `-1.000000` | `-1.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t30.dirY | `0.000010` | `0.000012` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t30.dirY | `0.000010` | `0.000010` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t30.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t30.rotateVelRaw | `-9424779.000000` | `-9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t30.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t30.dirYRaw | `1033.942139` | `1156.333984` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t30.dirYRaw | `1033.942139` | `1033.942139` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.right.t30.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t30.x | `500.000000` | `500.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t30.y | `7000.000000` | `7000.000000` | PASS |
@@ -9021,11 +9295,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.rotate.t30.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.rotate.t30.speed | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t30.dirX | `-1.000000` | `-1.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t30.dirY | `-0.000010` | `-0.000012` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t30.dirY | `-0.000010` | `-0.000010` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t30.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t30.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t30.dirXRaw | `-100000000.000000` | `-100000000.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t30.dirYRaw | `-1033.942139` | `-1156.333984` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t30.dirYRaw | `-1033.942139` | `-1033.942139` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.rotate.t30.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t30.x | `600.000000` | `600.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t30.y | `8000.000000` | `8000.000000` | PASS |
@@ -9086,11 +9360,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.left.t31.vx | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getVel` | bodyCmd.left.t31.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.left.t31.speed | `0.000000` | `0.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t31.dirX | `0.000011` | `0.000012` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t31.dirX | `0.000011` | `0.000011` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t31.dirY | `-1.000000` | `-1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t31.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.left.t31.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.left.t31.dirXRaw | `1097.917969` | `1220.309937` | FAIL |
+| `physicsBody.getDir` | bodyCmd.left.t31.dirXRaw | `1097.917969` | `1097.917969` | PASS |
 | `physicsBody.getDir` | bodyCmd.left.t31.dirYRaw | `-100000000.000000` | `-100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.left.t31.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.right.t31.x | `400.000000` | `400.000000` | PASS |
@@ -9098,11 +9372,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.right.t31.vx | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getVel` | bodyCmd.right.t31.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.right.t31.speed | `0.000000` | `0.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t31.dirX | `0.000011` | `0.000012` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t31.dirX | `0.000011` | `0.000011` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t31.dirY | `1.000000` | `1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t31.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.right.t31.rotateVelRaw | `-9424779.000000` | `-9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.right.t31.dirXRaw | `1097.917969` | `1220.309937` | FAIL |
+| `physicsBody.getDir` | bodyCmd.right.t31.dirXRaw | `1097.917969` | `1097.917969` | PASS |
 | `physicsBody.getDir` | bodyCmd.right.t31.dirYRaw | `100000000.000000` | `100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.right.t31.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.rotate.t31.x | `500.000000` | `500.000000` | PASS |
@@ -9110,11 +9384,11 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getVel` | bodyCmd.rotate.t31.vx | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getVel` | bodyCmd.rotate.t31.vy | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getSpeed` | bodyCmd.rotate.t31.speed | `0.000000` | `0.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t31.dirX | `0.000011` | `0.000012` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t31.dirX | `0.000011` | `0.000011` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t31.dirY | `-1.000000` | `-1.000000` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t31.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsBody.getRotateVel` | bodyCmd.rotate.t31.rotateVelRaw | `9424779.000000` | `9424779.000000` | PASS |
-| `physicsBody.getDir` | bodyCmd.rotate.t31.dirXRaw | `1097.917969` | `1220.309937` | FAIL |
+| `physicsBody.getDir` | bodyCmd.rotate.t31.dirXRaw | `1097.917969` | `1097.917969` | PASS |
 | `physicsBody.getDir` | bodyCmd.rotate.t31.dirYRaw | `-100000000.000000` | `-100000000.000000` | PASS |
 | `physicsBody.isSleeping` | bodyCmd.rotate.t31.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getPos` | bodyCmd.clamp.t31.x | `600.000000` | `600.000000` | PASS |
@@ -9200,7 +9474,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsBody.getCollisionCategory` | physicsBody.getCollisionCategory.second | `16` | `16` | PASS |
 | `physicsBody.getCategoriesToCollideWith` | physicsBody.getCategoriesToCollideWith.first | `5` | `5` | PASS |
 | `physicsBody.getCategoriesToCollideWith` | physicsBody.getCategoriesToCollideWith.second | `5` | `5` | PASS |
-| `physicsBody.getMaxSpeed` | physicsBody.getMaxSpeed.first | `9999999.000000` | `7.000000` | FAIL |
+| `physicsBody.getMaxSpeed` | physicsBody.getMaxSpeed.first | `7.000000` | `7.000000` | PASS |
 | `physicsBody.getMaxSpeed` | physicsBody.getMaxSpeed.second | `9999999.000000` | `9999999.000000` | PASS |
 | `physicsBody.doesRotationResponse` | physicsBody.doesRotationResponse.disabledFirst | `1` | `1` | PASS |
 | `physicsBody.doesRotationResponse` | physicsBody.doesRotationResponse.disabledSecond | `1` | `1` | PASS |
@@ -9211,40 +9485,40 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsData.thrust` | physicsData.thrust.t1.speed | `0.000000` | `0.000000` | PASS |
 | `physicsData.thrust` | physicsData.thrust.t1.rotateVel | `0.000000` | `0.000000` | PASS |
 | `physicsData.thrust` | physicsData.thrust.t1.sleeping | `0.000000` | `0.000000` | PASS |
-| `physicsData.thrust` | physicsData.thrust.t2.vx | `12.000000` | `2.000000` | FAIL |
+| `physicsData.thrust` | physicsData.thrust.t2.vx | `2.000000` | `2.000000` | PASS |
 | `physicsData.thrust` | physicsData.thrust.t2.vy | `0.000000` | `0.000000` | PASS |
-| `physicsData.thrust` | physicsData.thrust.t2.speed | `12.000000` | `2.000000` | FAIL |
+| `physicsData.thrust` | physicsData.thrust.t2.speed | `2.000000` | `2.000000` | PASS |
 | `physicsData.thrust` | physicsData.thrust.t2.rotateVel | `0.000000` | `0.000000` | PASS |
 | `physicsData.thrust` | physicsData.thrust.t2.sleeping | `0.000000` | `0.000000` | PASS |
-| `physicsData.thrust` | physicsData.thrust.t3.vx | `11.999999` | `2.000000` | FAIL |
-| `physicsData.thrust` | physicsData.thrust.t3.vy | `-0.000000` | `0.000000` | FAIL |
-| `physicsData.thrust` | physicsData.thrust.t3.speed | `11.999999` | `2.000000` | FAIL |
-| `physicsData.thrust` | physicsData.thrust.t3.rotateVel | `-0.000000` | `0.000000` | FAIL |
+| `physicsData.thrust` | physicsData.thrust.t3.vx | `2.000000` | `2.000000` | PASS |
+| `physicsData.thrust` | physicsData.thrust.t3.vy | `0.000000` | `0.000000` | PASS |
+| `physicsData.thrust` | physicsData.thrust.t3.speed | `2.000000` | `2.000000` | PASS |
+| `physicsData.thrust` | physicsData.thrust.t3.rotateVel | `0.000000` | `0.000000` | PASS |
 | `physicsData.thrust` | physicsData.thrust.t3.sleeping | `0.000000` | `0.000000` | PASS |
-| `physicsData.thrust` | physicsData.thrust.t4.vx | `12.000000` | `2.000000` | FAIL |
-| `physicsData.thrust` | physicsData.thrust.t4.vy | `-0.000000` | `0.000000` | FAIL |
-| `physicsData.thrust` | physicsData.thrust.t4.speed | `12.000000` | `2.000000` | FAIL |
-| `physicsData.thrust` | physicsData.thrust.t4.rotateVel | `-0.000000` | `0.000000` | FAIL |
+| `physicsData.thrust` | physicsData.thrust.t4.vx | `2.000000` | `2.000000` | PASS |
+| `physicsData.thrust` | physicsData.thrust.t4.vy | `0.000000` | `0.000000` | PASS |
+| `physicsData.thrust` | physicsData.thrust.t4.speed | `2.000000` | `2.000000` | PASS |
+| `physicsData.thrust` | physicsData.thrust.t4.rotateVel | `0.000000` | `0.000000` | PASS |
 | `physicsData.thrust` | physicsData.thrust.t4.sleeping | `0.000000` | `0.000000` | PASS |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t5.vx | `12.000000` | `0.000000` | FAIL |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t5.vy | `0.000052` | `0.000000` | FAIL |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t5.speed | `12.000000` | `0.000000` | FAIL |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t5.rotateVel | `-0.029383` | `0.000000` | FAIL |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t5.vx | `0.000000` | `0.000000` | PASS |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t5.vy | `0.000000` | `0.000000` | PASS |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t5.speed | `0.000000` | `0.000000` | PASS |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t5.rotateVel | `0.000000` | `0.000000` | PASS |
 | `physicsData.reverseThrust` | physicsData.reverseThrust.t5.sleeping | `0.000000` | `0.000000` | PASS |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t6.vx | `-7.831076` | `-0.000000` | FAIL |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t6.vy | `9.092538` | `0.000000` | FAIL |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t6.speed | `12.000000` | `0.000000` | FAIL |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t6.rotateVel | `0.094248` | `0.000000` | FAIL |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t6.vx | `-2.000000` | `-2.000000` | PASS |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t6.vy | `0.000000` | `0.000000` | PASS |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t6.speed | `2.000000` | `2.000000` | PASS |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t6.rotateVel | `0.000000` | `0.000000` | PASS |
 | `physicsData.reverseThrust` | physicsData.reverseThrust.t6.sleeping | `0.000000` | `0.000000` | PASS |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t7.vx | `-5.651539` | `-1.000000` | FAIL |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t7.vy | `-10.585845` | `0.000000` | FAIL |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t7.speed | `12.000001` | `1.000000` | FAIL |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t7.rotateVel | `0.094248` | `0.000000` | FAIL |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t7.vx | `-2.000000` | `-2.000000` | PASS |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t7.vy | `0.000000` | `0.000000` | PASS |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t7.speed | `2.000000` | `2.000000` | PASS |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t7.rotateVel | `0.000000` | `0.000000` | PASS |
 | `physicsData.reverseThrust` | physicsData.reverseThrust.t7.sleeping | `0.000000` | `0.000000` | PASS |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t8.vx | `10.585570` | `-1.500000` | FAIL |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t8.vy | `-5.652053` | `0.000000` | FAIL |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t8.speed | `12.000000` | `1.500000` | FAIL |
-| `physicsData.reverseThrust` | physicsData.reverseThrust.t8.rotateVel | `0.094248` | `0.000000` | FAIL |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t8.vx | `-2.000000` | `-2.000000` | PASS |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t8.vy | `0.000000` | `0.000000` | PASS |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t8.speed | `2.000000` | `2.000000` | PASS |
+| `physicsData.reverseThrust` | physicsData.reverseThrust.t8.rotateVel | `0.000000` | `0.000000` | PASS |
 | `physicsData.reverseThrust` | physicsData.reverseThrust.t8.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsData.brake` | physicsData.brake.t1.vx | `2.000000` | `2.000000` | PASS |
 | `physicsData.brake` | physicsData.brake.t1.vy | `0.000000` | `0.000000` | PASS |
@@ -9306,25 +9580,25 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsData.rotateRight` | physicsData.rotateRight.t4.speed | `0.000000` | `0.000000` | PASS |
 | `physicsData.rotateRight` | physicsData.rotateRight.t4.rotateVel | `0.094248` | `0.094248` | PASS |
 | `physicsData.rotateRight` | physicsData.rotateRight.t4.sleeping | `0.000000` | `0.000000` | PASS |
-| `physicsData.rotateRight` | physicsData.rotateRight.t5.vx | `12.000000` | `0.000000` | FAIL |
-| `physicsData.rotateRight` | physicsData.rotateRight.t5.vy | `-0.000144` | `0.000000` | FAIL |
-| `physicsData.rotateRight` | physicsData.rotateRight.t5.speed | `12.000000` | `0.000000` | FAIL |
+| `physicsData.rotateRight` | physicsData.rotateRight.t5.vx | `0.000000` | `0.000000` | PASS |
+| `physicsData.rotateRight` | physicsData.rotateRight.t5.vy | `0.000000` | `0.000000` | PASS |
+| `physicsData.rotateRight` | physicsData.rotateRight.t5.speed | `0.000000` | `0.000000` | PASS |
 | `physicsData.rotateRight` | physicsData.rotateRight.t5.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsData.rotateRight` | physicsData.rotateRight.t5.sleeping | `0.000000` | `0.000000` | PASS |
-| `physicsData.rotateRight` | physicsData.rotateRight.t6.vx | `-11.456215` | `0.000000` | FAIL |
-| `physicsData.rotateRight` | physicsData.rotateRight.t6.vy | `3.571436` | `0.000000` | FAIL |
-| `physicsData.rotateRight` | physicsData.rotateRight.t6.speed | `12.000001` | `0.000000` | FAIL |
-| `physicsData.rotateRight` | physicsData.rotateRight.t6.rotateVel | `0.094248` | `-0.094248` | FAIL |
+| `physicsData.rotateRight` | physicsData.rotateRight.t6.vx | `0.000000` | `0.000000` | PASS |
+| `physicsData.rotateRight` | physicsData.rotateRight.t6.vy | `0.000000` | `0.000000` | PASS |
+| `physicsData.rotateRight` | physicsData.rotateRight.t6.speed | `0.000000` | `0.000000` | PASS |
+| `physicsData.rotateRight` | physicsData.rotateRight.t6.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsData.rotateRight` | physicsData.rotateRight.t6.sleeping | `0.000000` | `0.000000` | PASS |
-| `physicsData.rotateTo` | physicsData.rotateTo.t7.vx | `-11.456215` | `0.000000` | FAIL |
-| `physicsData.rotateTo` | physicsData.rotateTo.t7.vy | `3.571436` | `0.000000` | FAIL |
-| `physicsData.rotateTo` | physicsData.rotateTo.t7.speed | `12.000001` | `0.000000` | FAIL |
+| `physicsData.rotateTo` | physicsData.rotateTo.t7.vx | `0.000000` | `0.000000` | PASS |
+| `physicsData.rotateTo` | physicsData.rotateTo.t7.vy | `0.000000` | `0.000000` | PASS |
+| `physicsData.rotateTo` | physicsData.rotateTo.t7.speed | `0.000000` | `0.000000` | PASS |
 | `physicsData.rotateTo` | physicsData.rotateTo.t7.rotateVel | `-0.094248` | `-0.094248` | PASS |
 | `physicsData.rotateTo` | physicsData.rotateTo.t7.sleeping | `0.000000` | `0.000000` | PASS |
-| `physicsData.stopRotatingTo` | physicsData.stopRotatingTo.t8.vx | `-11.456215` | `0.000000` | FAIL |
-| `physicsData.stopRotatingTo` | physicsData.stopRotatingTo.t8.vy | `3.571436` | `0.000000` | FAIL |
-| `physicsData.stopRotatingTo` | physicsData.stopRotatingTo.t8.speed | `12.000001` | `0.000000` | FAIL |
-| `physicsData.stopRotatingTo` | physicsData.stopRotatingTo.t8.rotateVel | `0.094248` | `0.000000` | FAIL |
+| `physicsData.stopRotatingTo` | physicsData.stopRotatingTo.t8.vx | `0.000000` | `0.000000` | PASS |
+| `physicsData.stopRotatingTo` | physicsData.stopRotatingTo.t8.vy | `0.000000` | `0.000000` | PASS |
+| `physicsData.stopRotatingTo` | physicsData.stopRotatingTo.t8.speed | `0.000000` | `0.000000` | PASS |
+| `physicsData.stopRotatingTo` | physicsData.stopRotatingTo.t8.rotateVel | `0.000000` | `0.000000` | PASS |
 | `physicsData.stopRotatingTo` | physicsData.stopRotatingTo.t8.sleeping | `0.000000` | `0.000000` | PASS |
 | `physicsData.setPos` | physicsData.setPos.x | `12.000000` | `12.000000` | PASS |
 | `physicsData.setPos` | physicsData.setPos.y | `-8.000000` | `-8.000000` | PASS |
@@ -9342,11 +9616,8 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `physicsData.setCollisionCategory` | physicsData.setCollisionCategory.value | `16` | `16` | PASS |
 | `physicsData.setCategoriesToCollideWith` | physicsData.setCategoriesToCollideWith.value | `5` | `5` | PASS |
 | `physicsData.setCollisionGroup` | physicsData.setCollisionGroup.value | `-3` | `-3` | PASS |
-| `physicsData.setMaxSpeed` | physicsData.setMaxSpeed.value | `9999999.000000` | `7.000000` | FAIL |
 | `physicsData.setMaxRotateSpeed` | physicsData.setMaxRotateSpeed.value | `0.350000` | `0.350000` | PASS |
 | `physicsData.setRotateAcc` | physicsData.setRotateAcc.value | `0.120000` | `0.120000` | PASS |
-| `physicsData.setBrakeAcc` | physicsData.setBrakeAcc.value | `999.000000` | `0.250000` | FAIL |
-| `physicsData.setThrustAcc` | physicsData.setThrustAcc.value | `999.000000` | `0.180000` | FAIL |
 | `physicsData.setDoesRotationResponse` | physicsData.setDoesRotationResponse.disabled | `1` | `1` | PASS |
 | `physicsData.setDoesRotationResponse` | physicsData.setDoesRotationResponse.enabled | `1` | `1` | PASS |
 | `physicsData.setIsCollidable` | physicsData.setIsCollidable.disabled | `0` | `0` | PASS |
@@ -9542,8 +9813,8 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `vector2D.isPrettyMuchEqual` | vector2D.isPrettyMuchEqual.inside | `1` | `1` | PASS |
 | `vector2D.isPrettyMuchEqual` | vector2D.isPrettyMuchEqual.outside | `0` | `0` | PASS |
 | `vector2D.isZeroVector` | vector2D.isZeroVector.nonzero | `0` | `0` | PASS |
-| `vector2D.isvector2D` | vector2D.isvector2D.true | `null` | `1` | FAIL |
-| `vector2D.isvector2D` | vector2D.isvector2D.false | `null` | `0` | FAIL |
+| `vector2D.isvector2D` | vector2D.isvector2D.true | `null` | `null` | PASS |
+| `vector2D.isvector2D` | vector2D.isvector2D.false | `null` | `null` | PASS |
 | `vector2D.scalarProjectOnto` | vector2D.scalarProjectOnto.xAxis | `3.000000` | `3.000000` | PASS |
 | `vector2D.vectorProjectOnto` | vector2D.vectorProjectOnto.x | `3.000000` | `3.000000` | PASS |
 | `vector2D.vectorProjectOnto` | vector2D.vectorProjectOnto.y | `0.000000` | `0.000000` | PASS |
@@ -9589,6 +9860,48 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `vector2D.vectorProjectOnto` | vector2D.vectorProjectOnto.zeroX | `0.000000` | `0.000000` | PASS |
 | `vector2D.vectorProjectOnto` | vector2D.vectorProjectOnto.zeroY | `0.000000` | `0.000000` | PASS |
 | `vector2D.distance` | vector2D.distance.zero | `0.000000` | `0.000000` | PASS |
+| `vector2D.getNormalized` | vector2D.getNormalized.ext.negativeX | `-0.600000` | `-0.600000` | PASS |
+| `vector2D.getNormalized` | vector2D.getNormalized.ext.negativeY | `-0.800000` | `-0.800000` | PASS |
+| `vector2D.getNormalized` | vector2D.getNormalized.ext.tinyX | `0.447214` | `0.447214` | PASS |
+| `vector2D.getNormalized` | vector2D.getNormalized.ext.tinyY | `0.894427` | `0.894427` | PASS |
+| `vector2D.length` | vector2D.length.ext.tiny | `0.000002` | `0.000002` | PASS |
+| `vector2D.isPrettyMuchEqual` | vector2D.isPrettyMuchEqual.ext.xBoundary | `1` | `1` | PASS |
+| `vector2D.isPrettyMuchEqual` | vector2D.isPrettyMuchEqual.ext.yBoundary | `1` | `1` | PASS |
+| `vector2D.isPrettyMuchEqual` | vector2D.isPrettyMuchEqual.ext.bothOutside | `0` | `0` | PASS |
+| `vector2D.isZeroVector` | vector2D.isZeroVector.ext.negativeZero | `1` | `1` | PASS |
+| `Global.MATHUTIL_GetRadiansBetween` | Global.MATHUTIL_GetRadiansBetween.ext.same | `0.000000` | `0.000000` | PASS |
+| `Global.MATHUTIL_GetRadiansBetween` | Global.MATHUTIL_GetRadiansBetween.ext.opposite | `3.141593` | `3.141593` | PASS |
+| `Global.MATHUTIL_GetRadiansBetween` | Global.MATHUTIL_GetRadiansBetween.ext.zeroPair | `0.000000` | `0.000000` | PASS |
+| `Global.MATHUTIL_GetAngleDistancePositive` | Global.MATHUTIL_GetAngleDistancePositive.ext.fullTurn | `0.000000` | `0.000000` | PASS |
+| `Global.MATHUTIL_GetAngleDistanceNegative` | Global.MATHUTIL_GetAngleDistanceNegative.ext.fullTurn | `0.000000` | `0.000000` | PASS |
+| `Global.MATHUTIL_GetSignedAngleDistance` | Global.MATHUTIL_GetSignedAngleDistance.ext.negativeHalfTurn | `3.141593` | `3.141593` | PASS |
+| `Global.MATHUTIL_GetSignedAngleDistance` | Global.MATHUTIL_GetSignedAngleDistance.ext.multiTurn | `1.433629` | `1.433629` | PASS |
+| `Global.MATHUTIL_Rotate` | Global.MATHUTIL_Rotate.ext.negativeX | `0.000000` | `0.000000` | PASS |
+| `Global.MATHUTIL_Rotate` | Global.MATHUTIL_Rotate.ext.negativeY | `-2.000000` | `-2.000000` | PASS |
+| `Global.MATHUTIL_GetTrianglePercentage` | Global.MATHUTIL_GetTrianglePercentage.ext.peakAtZero | `0.750000` | `0.750000` | PASS |
+| `Global.MATHUTIL_GetTrianglePercentage` | Global.MATHUTIL_GetTrianglePercentage.ext.peakAtOne | `0.750000` | `0.750000` | PASS |
+| `Global.MATHUTIL_GetTrianglePercentage` | Global.MATHUTIL_GetTrianglePercentage.ext.leftBoundary | `0.000000` | `0.000000` | PASS |
+| `Global.MATHUTIL_GetTrianglePercentage` | Global.MATHUTIL_GetTrianglePercentage.ext.rightBoundary | `0.000000` | `0.000000` | PASS |
+| `Global.MATHUTIL_GetTrianglePercentage` | Global.MATHUTIL_GetTrianglePercentage.ext.peakOutside | `0.333333` | `0.333333` | PASS |
+| `Global.MATHUTIL_FindClosestPointOnLine` | Global.MATHUTIL_FindClosestPointOnLine.ext.verticalX | `1.000000` | `1.000000` | PASS |
+| `Global.MATHUTIL_FindClosestPointOnLine` | Global.MATHUTIL_FindClosestPointOnLine.ext.verticalY | `7.000000` | `7.000000` | PASS |
+| `Global.MATHUTIL_GetClosestPointOnLineSegment` | Global.MATHUTIL_GetClosestPointOnLineSegment.ext.beforeX | `0.000000` | `0.000000` | PASS |
+| `Global.MATHUTIL_GetClosestPointOnLineSegment` | Global.MATHUTIL_GetClosestPointOnLineSegment.ext.beforeY | `0.000000` | `0.000000` | PASS |
+| `Global.MATHUTIL_GetClosestPointOnLineSegment` | Global.MATHUTIL_GetClosestPointOnLineSegment.ext.afterX | `2.000000` | `2.000000` | PASS |
+| `Global.MATHUTIL_GetClosestPointOnLineSegment` | Global.MATHUTIL_GetClosestPointOnLineSegment.ext.afterY | `0.000000` | `0.000000` | PASS |
+| `Global.MATHUTIL_GetClosestDistanceFromLineSegmentToPoint` | Global.MATHUTIL_GetClosestDistanceFromLineSegmentToPoint.ext.before | `3.605551` | `3.605551` | PASS |
+| `Global.MATHUTIL_GetClosestDistanceFromLineToPoint` | Global.MATHUTIL_GetClosestDistanceFromLineToPoint.ext.beyond | `2.000000` | `2.000000` | PASS |
+| `Global.MATHUTIL_GetCentroid` | Global.MATHUTIL_GetCentroid.ext.threeX | `2.000000` | `2.000000` | PASS |
+| `Global.MATHUTIL_GetCentroid` | Global.MATHUTIL_GetCentroid.ext.threeY | `3.000000` | `3.000000` | PASS |
+| `Global.MATHUTIL_FindCircleCircleIntersection` | Global.MATHUTIL_FindCircleCircleIntersection.ext.internalTangent | `0` | `0` | PASS |
+| `Global.MATHUTIL_FindCircleCircleIntersection` | Global.MATHUTIL_FindCircleCircleIntersection.ext.nearMiss | `0` | `0` | PASS |
+| `Global.MATHUTIL_FindCircleCircleIntersection` | Global.MATHUTIL_FindCircleCircleIntersection.ext.nearHit | `0` | `0` | PASS |
+| `vector2D.length` | vector2D.length.ext.zero | `0.000000` | `0.000000` | PASS |
+| `vector2D.distance` | vector2D.distance.ext.same | `0.000000` | `0.000000` | PASS |
+| `vector2D.scalarProjectOnto` | vector2D.scalarProjectOnto.ext.zeroAxis | `0.000000` | `0.000000` | PASS |
+| `vector2D.vectorProjectOnto` | vector2D.vectorProjectOnto.ext.zeroAxisX | `0.000000` | `0.000000` | PASS |
+| `vector2D.vectorProjectOnto` | vector2D.vectorProjectOnto.ext.zeroAxisY | `0.000000` | `0.000000` | PASS |
+| `vector2D.getVectorToPointNormalized` | vector2D.getVectorToPointNormalized.ext.sameY | `0.000000` | `0.000000` | PASS |
 | `physicsBody.getBBox` | physicsBody.getBBox.null | `null` | `null` | PASS |
 | `physicsBody.getShape` | physicsBody.getShape.noResult | `null` | `null` | PASS |
 | `physicsBody.getDirty` | physicsBody.getDirty.noResult | `null` | `null` | PASS |
@@ -9779,7 +10092,7 @@ These cases ran on OpenEgg but lack comparable retail readings; excluded from pa
 | `shapeCollisionInfo.disableContact` | shapeCollisionInfo.disableContact.t7.bVX | `-1.000000` | `-1.000000` | PASS |
 | `physicsBody.disableRestitutionThisFrame` | physicsBody.disableRestitutionThisFrame.t7.aX | `1000.000000` | `1000.000000` | PASS |
 | `physicsBody.disableRestitutionThisFrame` | physicsBody.disableRestitutionThisFrame.t7.bX | `1004.000000` | `1004.000000` | PASS |
-| `physicsBody.disableRestitutionThisFrame` | physicsBody.disableRestitutionThisFrame.t7.aVX | `0.000000` | `-0.000000` | FAIL |
+| `physicsBody.disableRestitutionThisFrame` | physicsBody.disableRestitutionThisFrame.t7.aVX | `0.000000` | `0.000000` | PASS |
 | `physicsBody.disableRestitutionThisFrame` | physicsBody.disableRestitutionThisFrame.t7.bVX | `0.000000` | `0.000000` | PASS |
 | `physicsBody.disableRestitutionThisFrame` | physicsBody.disableRestitutionThisFrame.control.t7.aX | `1883.333618` | `1883.333618` | PASS |
 | `physicsBody.disableRestitutionThisFrame` | physicsBody.disableRestitutionThisFrame.control.t7.bX | `2120.666992` | `2120.666992` | PASS |

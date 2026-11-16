@@ -1,4 +1,7 @@
 #pragma once
+
+// Reset each sequencer's step countdown when the simulation clock is reset.
+void ResetSequencerStepTimers();
 #include "gmMachine.h"
 
 void RegisterSequencerBindings(gmMachine& a_machine);

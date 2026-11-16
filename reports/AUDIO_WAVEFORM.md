@@ -7,9 +7,11 @@ Alignment allows up to 30 ms; RMS ratio is OpenEgg divided by retail.
 
 | Case | Shift ms | Correlation | RMS ratio | Left RMS ratio | Right RMS ratio | Result |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| normal | 0.4 | 0.993 | 0.990 | 0.990 | 0.990 | PASS |
-| half_volume | 0.4 | 0.993 | 0.990 | 0.990 | 0.990 | PASS |
-| pan_left | 0.4 | 0.993 | 0.990 | 0.990 | silent | PASS |
-| pan_right | 0.4 | 0.993 | 0.990 | silent | 0.990 | PASS |
+| normal | 0.0 | 1.000 | 1.000 | 1.000 | 1.000 | PASS |
+| half_volume | 0.0 | 1.000 | 1.000 | 1.000 | 1.000 | PASS |
+| pan_left | 0.0 | 1.000 | 1.000 | 1.000 | silent | PASS |
+| pan_right | 0.0 | 1.000 | 1.000 | silent | 1.000 | PASS |
 
-Matched: **4/4**. Thresholds: correlation ≥0.99, RMS within 2%, alignment within 30 ms. This checks a few short sounds, not full audio parity.
+Deterministic score: **4/4**; variable cases excluded: **0**; deterministic failures: **0/4**.
+
+Thresholds: correlation ≥0.99, RMS within 2%, alignment within 30 ms. Variable cases are shown for reference but do not affect the score. This checks a few short sounds, not full audio parity.

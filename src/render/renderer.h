@@ -1,6 +1,7 @@
 #pragma once
 #include <GL/glew.h>
 #include <cstddef>
+#include <chrono>
 #include <filesystem>
 #include <string>
 #include <unordered_map>
@@ -24,7 +25,7 @@ public:
 
     // Desktop default; whether this reproduces the retail RSX line width is
     // unverified.
-    static constexpr float kDefaultLineWidth = 2.0f;
+    static constexpr float kDefaultLineWidth = 1.0f;
 
     enum class ViewMode {
         WorldPerspective,   // setupWorldView
@@ -55,6 +56,9 @@ public:
 
     void BeginFrame();
     void EndFrame();
+    bool BeginStaticSurface();
+    void EndStaticSurface();
+    void DrawStaticSurface();
 
     // The LOGICAL (content) size -- what getScreenWidth/getScreenHeight
     // report and what the projection aspect derives from. Retail keeps this
@@ -76,6 +80,11 @@ public:
     // culling in entity_bindings.cpp) use these to stay consistent with it.
     float GetWorldHalfHeight() const;
     float GetWorldHalfWidth() const;
+
+    bool CaptureSaveScreenshot(int divisor, std::string& png) const;
+    // Read the window backbuffer even while a static surface is being built.
+    bool ReadBackbuffer(int x, int y, int width, int height,
+                        unsigned char* pixels, bool rgba) const;
 
     // Debug: capture the current framebuffer to a PPM file.
     void SaveScreenshot(const std::filesystem::path& a_path) const;
@@ -130,8 +139,7 @@ public:
     void SetDepthTest(bool a_enabled);
     void SetDepthTestCompareIndex(int a_index);
     void SetDepthWrite(bool a_enabled);
-    // Video.setLineWidth(w); retail stores it at graphics-state +0x8210.
-    // The desktop backend passes the requested value to OpenGL directly.
+    // Set the host rasterizer line width.
     void SetLineWidth(float a_width);
 
     void SetColourMask(bool a_maskEnabled);
@@ -256,13 +264,20 @@ public:
     void DrawGlyphQuad(float a_x0, float a_y0, float a_x1, float a_y1,
                         float a_x2, float a_y2, float a_x3, float a_y3,
                         unsigned int a_textureHandle, float a_u0, float a_v0, float a_u1, float a_v1,
-                        float a_edge, float a_width, float a_z = 0.0f);
+                        float a_edge, float a_width, float a_z = 0.0f,
+                        bool a_greyscale = false);
 
     // Desktop letterbox bars. Their equivalence to the retail RSX display
     // path has not been verified. EndFrame() calls this before buffer swap.
     void DrawLetterboxBars();
 
 private:
+    void ReloadFrameShader(bool force = false);
+    unsigned int m_staticFramebuffer = 0, m_staticTexture = 0, m_staticDepth = 0;
+    int m_staticWidth = 0, m_staticHeight = 0;
+    int m_savedFramebuffer = 0;
+    int m_savedReadFramebuffer = 0;
+    int m_savedRenderbuffer = 0, m_savedMatrixMode = 0;
     PlatformWindow* m_window = nullptr; // non-owning; frontend outlives Renderer
     bool m_isFullscreen = false;
 
@@ -287,6 +302,15 @@ private:
     bool m_hasViewAspectOverride = false;
     bool m_worldViewRotationEnabled = false;
     float m_cameraPitch = 0.0f;
+    Shader m_frameShader;
+    bool m_frameShaderReady = false;
+    bool m_frameShaderTimestampValid = false;
+    std::filesystem::file_time_type m_frameShaderTimestamp{};
+    std::chrono::steady_clock::time_point m_frameShaderNextCheck{};
+    Shader m_displayGammaShader;
+    bool m_displayGammaShaderReady = false;
+    unsigned int m_displayGammaTexture = 0;
+    int m_displayGammaWidth = 0, m_displayGammaHeight = 0;
     Shader m_distanceTextureShader;
     bool m_distanceTextureShaderReady = false;
     Shader m_textureTransShader;
@@ -301,13 +325,14 @@ private:
     bool m_textureDistSelectionShaderReady = false;
     Shader m_paletteOverlayShader;
     bool m_paletteOverlayShaderReady = false;
+    Shader m_glyphGreyShader;
+    bool m_glyphGreyShaderReady = false;
     Shader m_glyphMaskShader;
     bool m_glyphMaskShaderReady = false;
     Shader m_fireGroundShader;
     bool m_fireGroundShaderReady = false;
     Shader m_defaultTransShader;
     bool m_defaultTransShaderReady = false;
-    bool m_loadingBarProgressShapeExpected = false;
     ViewMode m_viewMode = ViewMode::AspectRatioOrtho;
 
     std::unordered_map<std::string, unsigned int> m_texturesByPath;

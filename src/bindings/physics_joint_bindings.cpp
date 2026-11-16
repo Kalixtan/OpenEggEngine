@@ -370,9 +370,11 @@ int GM_CDECL gmf_getRTMotorSpeed(gmThread* a_thread) {
 
 int GM_CDECL gmf_getReactionForce(gmThread* a_thread) {
     JointData* j = ThisJoint(a_thread);
-    GM_CHECK_NUM_PARAMS(1); GM_FLOAT_OR_INT_PARAM(invDt, 0, 0.0f);
+    GM_CHECK_NUM_PARAMS(1); GM_FLOAT_OR_INT_PARAM(dt, 0, 0.0f);
     b2Vec2 force(0.0f, 0.0f);
-    if (j && j->joint) force = j->joint->GetReactionForce(invDt);
+    // Retail treats this argument as dt and passes reciprocal dt to the
+    // type-specific reaction-force callback.
+    if (j && j->joint) force = j->joint->GetReactionForce(1.0f / dt);
     a_thread->Push(MakeRealPoint(*a_thread->GetMachine(), force.x, force.y));
     return GM_OK;
 }
@@ -399,9 +401,9 @@ int GM_CDECL gmf_setRevoluteAngularConstraint(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(3); GM_INT_PARAM(enabled, 0, 0);
     GM_FLOAT_OR_INT_PARAM(lo, 1, 0.0f); GM_FLOAT_OR_INT_PARAM(hi, 2, 0.0f);
     j->angularLimitEnabled = enabled != 0; j->lowerAngle = lo; j->upperAngle = hi;
-    if (b2RevoluteJoint* r = dynamic_cast<b2RevoluteJoint*>(j->joint)) {
-        r->EnableLimit(j->angularLimitEnabled); r->SetLimits(lo, hi);
-    }
+    // Retail stores these values on the joint handle. The solver takes them
+    // when setupJoint creates its native constraint; changing the handle
+    // after setup does not update an already active constraint.
     return GM_OK;
 }
 

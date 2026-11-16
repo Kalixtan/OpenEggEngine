@@ -12,4 +12,5 @@ void UpdateVideoTextureMaintenance();
 // Resolves a resource path using retail's active PS3_ override probe. Shared
 // by Video/DrawList textures and AnimationModule FSA loading.
 std::optional<std::string> ResolvePlatformResourcePath(const char* a_path, int a_area);
+float RetailTextureResizeFactor(int a_area, const std::string& a_path);
 std::optional<std::string> ResolveTextureAssetPath(const char* a_path, int a_area);

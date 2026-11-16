@@ -48,6 +48,7 @@ struct EntityDebugInfo {
 std::vector<EntityDebugInfo> GetAllEntityDebugPositions();
 
 std::vector<int> DrawEntitiesWithNativeDrawHook();
+void RefreshStaticEntityDrawLists();
 
 std::vector<int> DrawEntitiesWithNativeDrawAlphaHook();
 

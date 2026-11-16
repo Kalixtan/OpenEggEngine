@@ -71,6 +71,7 @@ b2DistanceJoint::b2DistanceJoint(const b2DistanceJointDef* def)
 	m_lowerImpulse = 0.0f;
 	m_upperImpulse = 0.0f;
 	m_currentLength = 0.0f;
+	m_u.SetZero(); // Reaction force can be queried before the first solver step.
 }
 
 void b2DistanceJoint::InitVelocityConstraints(const b2SolverData& data)

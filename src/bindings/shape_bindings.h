@@ -32,7 +32,7 @@ int GM_CDECL gmf_Shape_endShapeCurrent(gmThread* a_thread);
 // file's header comment) -- can build shape geometry without going through
 // the beginShape/plotVertex/endShape trap thunks above.
 //
-// a_shapeType uses the same SHAPETYPE_* numbering as SHAPE()/beginShape().
+// a_shapeType uses the same SHAPETYPE_* numbering as Video.beginShape().
 // a_xy is a_count consecutive x,y pairs. a_existing, when non-null, is
 // repopulated instead of allocating a new shape. Flags allow native helpers
 // with a leading-shape overload to preserve that shape's primitive type and
@@ -93,3 +93,4 @@ bool DrawAnimationShapeOverlayWithTransform(gmMachine& a_machine, const gmVariab
 // Draw-list shader parameter commands update the selected entity shader at
 // replay time; shape rendering reads the resulting values by native object ID.
 void SetEntityShaderFloat(int a_entityId, int a_slot, int a_index, float a_value);
+void SetEntityFragmentShaderFloat(int a_entityId, int a_slot, int a_index, float a_value);

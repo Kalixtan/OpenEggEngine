@@ -25,6 +25,13 @@
 #include "box2d/b2_revolute_joint.h"
 #include "box2d/b2_time_step.h"
 
+namespace {
+constexpr int32 kInactiveLimit = 0;
+constexpr int32 kLowerLimit = 1;
+constexpr int32 kUpperLimit = 2;
+constexpr int32 kEqualLimits = 3;
+}
+
 // Point-to-point constraint
 // C = p2 - p1
 // Cdot = v2 - v1
@@ -57,8 +64,7 @@ b2RevoluteJoint::b2RevoluteJoint(const b2RevoluteJointDef* def)
 	m_impulse.SetZero();
 	m_axialMass = 0.0f;
 	m_motorImpulse = 0.0f;
-	m_lowerImpulse = 0.0f;
-	m_upperImpulse = 0.0f;
+	m_limitState = kInactiveLimit;
 
 	m_lowerAngle = def->lowerAngle;
 	m_upperAngle = def->upperAngle;
@@ -104,28 +110,48 @@ void b2RevoluteJoint::InitVelocityConstraints(const b2SolverData& data)
 	float mA = m_invMassA, mB = m_invMassB;
 	float iA = m_invIA, iB = m_invIB;
 
-	m_K.ex.x = mA + mB + m_rA.y * m_rA.y * iA + m_rB.y * m_rB.y * iB;
-	m_K.ey.x = -m_rA.y * m_rA.x * iA - m_rB.y * m_rB.x * iB;
-	m_K.ex.y = m_K.ey.x;
-	m_K.ey.y = mA + mB + m_rA.x * m_rA.x * iA + m_rB.x * m_rB.x * iB;
+	m_mass.ex.x = mA + mB + m_rA.y * m_rA.y * iA + m_rB.y * m_rB.y * iB;
+	m_mass.ey.x = -m_rA.y * m_rA.x * iA - m_rB.y * m_rB.x * iB;
+	m_mass.ez.x = -m_rA.y * iA - m_rB.y * iB;
+	m_mass.ex.y = m_mass.ey.x;
+	m_mass.ey.y = mA + mB + m_rA.x * m_rA.x * iA + m_rB.x * m_rB.x * iB;
+	m_mass.ez.y = m_rA.x * iA + m_rB.x * iB;
+	m_mass.ex.z = m_mass.ez.x;
+	m_mass.ey.z = m_mass.ez.y;
+	m_mass.ez.z = iA + iB;
 
-	m_axialMass = iA + iB;
-	bool fixedRotation;
-	if (m_axialMass > 0.0f)
-	{
-		m_axialMass = 1.0f / m_axialMass;
-		fixedRotation = false;
-	}
-	else
-	{
-		fixedRotation = true;
-	}
+	m_axialMass = 1.0f / (iA + iB);
+	bool fixedRotation = (iA + iB == 0.0f);
 
 	m_angle = aB - aA - m_referenceAngle;
 	if (m_enableLimit == false || fixedRotation)
 	{
-		m_lowerImpulse = 0.0f;
-		m_upperImpulse = 0.0f;
+		m_limitState = kInactiveLimit;
+	}
+	else if (!(b2Abs(m_upperAngle - m_lowerAngle) >= 2.0f * b2_angularSlop))
+	{
+		m_limitState = kEqualLimits;
+	}
+	else if (!(m_lowerAngle < m_angle))
+	{
+		if (m_limitState != kLowerLimit)
+		{
+			m_impulse.z = 0.0f;
+		}
+		m_limitState = kLowerLimit;
+	}
+	else if (!(m_angle < m_upperAngle))
+	{
+		if (m_limitState != kUpperLimit)
+		{
+			m_impulse.z = 0.0f;
+		}
+		m_limitState = kUpperLimit;
+	}
+	else
+	{
+		m_limitState = kInactiveLimit;
+		m_impulse.z = 0.0f;
 	}
 
 	if (m_enableMotor == false || fixedRotation)
@@ -138,10 +164,8 @@ void b2RevoluteJoint::InitVelocityConstraints(const b2SolverData& data)
 		// Scale impulses to support a variable time step.
 		m_impulse *= data.step.dtRatio;
 		m_motorImpulse *= data.step.dtRatio;
-		m_lowerImpulse *= data.step.dtRatio;
-		m_upperImpulse *= data.step.dtRatio;
 
-		float axialImpulse = m_motorImpulse + m_lowerImpulse - m_upperImpulse;
+		float axialImpulse = m_motorImpulse + m_impulse.z;
 		b2Vec2 P(m_impulse.x, m_impulse.y);
 
 		vA -= mA * P;
@@ -154,8 +178,6 @@ void b2RevoluteJoint::InitVelocityConstraints(const b2SolverData& data)
 	{
 		m_impulse.SetZero();
 		m_motorImpulse = 0.0f;
-		m_lowerImpulse = 0.0f;
-		m_upperImpulse = 0.0f;
 	}
 
 	data.velocities[m_indexA].v = vA;
@@ -177,7 +199,7 @@ void b2RevoluteJoint::SolveVelocityConstraints(const b2SolverData& data)
 	bool fixedRotation = (iA + iB == 0.0f);
 
 	// Solve motor constraint.
-	if (m_enableMotor && fixedRotation == false)
+	if (m_enableMotor && m_limitState != kEqualLimits && fixedRotation == false)
 	{
 		float Cdot = wB - wA - m_motorSpeed;
 		float impulse = -m_axialMass * Cdot;
@@ -190,41 +212,64 @@ void b2RevoluteJoint::SolveVelocityConstraints(const b2SolverData& data)
 		wB += iB * impulse;
 	}
 
-	if (m_enableLimit && fixedRotation == false)
-	{
-		// Lower limit
-		{
-			float C = m_angle - m_lowerAngle;
-			float Cdot = wB - wA;
-			float impulse = -m_axialMass * (Cdot + b2Max(C, 0.0f) * data.step.inv_dt);
-			float oldImpulse = m_lowerImpulse;
-			m_lowerImpulse = b2Max(m_lowerImpulse + impulse, 0.0f);
-			impulse = m_lowerImpulse - oldImpulse;
-
-			wA -= iA * impulse;
-			wB += iB * impulse;
-		}
-
-		// Upper limit
-		// Note: signs are flipped to keep C positive when the constraint is satisfied.
-		// This also keeps the impulse positive when the limit is active.
-		{
-			float C = m_upperAngle - m_angle;
-			float Cdot = wA - wB;
-			float impulse = -m_axialMass * (Cdot + b2Max(C, 0.0f) * data.step.inv_dt);
-			float oldImpulse = m_upperImpulse;
-			m_upperImpulse = b2Max(m_upperImpulse + impulse, 0.0f);
-			impulse = m_upperImpulse - oldImpulse;
-
-			wA += iA * impulse;
-			wB -= iB * impulse;
-		}
-	}
-
-	// Solve point-to-point constraint
+	if (m_enableLimit && m_limitState != kInactiveLimit && fixedRotation == false)
 	{
 		b2Vec2 Cdot = vB + b2Cross(wB, m_rB) - vA - b2Cross(wA, m_rA);
-		b2Vec2 impulse = m_K.Solve(-Cdot);
+		b2Vec3 Cdot3(Cdot.x, Cdot.y, wB - wA);
+		b2Vec3 impulse3 = -m_mass.Solve33(Cdot3);
+
+		if (m_limitState == kEqualLimits)
+		{
+			m_impulse += impulse3;
+		}
+		else if (m_limitState == kLowerLimit)
+		{
+			float newImpulse = m_impulse.z + impulse3.z;
+			if (!(newImpulse >= 0.0f))
+			{
+				b2Vec2 reduced = m_mass.Solve22(-Cdot);
+				impulse3.x = reduced.x;
+				impulse3.y = reduced.y;
+				impulse3.z = -m_impulse.z;
+				m_impulse.x += reduced.x;
+				m_impulse.y += reduced.y;
+				m_impulse.z = 0.0f;
+			}
+			else
+			{
+				m_impulse += impulse3;
+			}
+		}
+		else if (m_limitState == kUpperLimit)
+		{
+			float newImpulse = m_impulse.z + impulse3.z;
+			if (!(newImpulse <= 0.0f))
+			{
+				b2Vec2 reduced = m_mass.Solve22(-Cdot);
+				impulse3.x = reduced.x;
+				impulse3.y = reduced.y;
+				impulse3.z = -m_impulse.z;
+				m_impulse.x += reduced.x;
+				m_impulse.y += reduced.y;
+				m_impulse.z = 0.0f;
+			}
+			else
+			{
+				m_impulse += impulse3;
+			}
+		}
+
+		b2Vec2 P(impulse3.x, impulse3.y);
+		vA -= mA * P;
+		wA -= iA * (b2Cross(m_rA, P) + impulse3.z);
+		vB += mB * P;
+		wB += iB * (b2Cross(m_rB, P) + impulse3.z);
+	}
+	else
+	{
+		// Solve the pivot alone when the limit is inactive.
+		b2Vec2 Cdot = vB + b2Cross(wB, m_rB) - vA - b2Cross(wA, m_rA);
+		b2Vec2 impulse = m_mass.Solve22(-Cdot);
 
 		m_impulse.x += impulse.x;
 		m_impulse.y += impulse.y;
@@ -257,22 +302,22 @@ bool b2RevoluteJoint::SolvePositionConstraints(const b2SolverData& data)
 	bool fixedRotation = (m_invIA + m_invIB == 0.0f);
 
 	// Solve angular limit constraint
-	if (m_enableLimit && fixedRotation == false)
+	if (m_enableLimit && m_limitState != kInactiveLimit && fixedRotation == false)
 	{
 		float angle = aB - aA - m_referenceAngle;
 		float C = 0.0f;
 
-		if (b2Abs(m_upperAngle - m_lowerAngle) < 2.0f * b2_angularSlop)
+		if (m_limitState == kEqualLimits)
 		{
 			// Prevent large angular corrections
 			C = b2Clamp(angle - m_lowerAngle, -b2_maxAngularCorrection, b2_maxAngularCorrection);
 		}
-		else if (angle <= m_lowerAngle)
+		else if (m_limitState == kLowerLimit)
 		{
 			// Prevent large angular corrections and allow some slop.
 			C = b2Clamp(angle - m_lowerAngle + b2_angularSlop, -b2_maxAngularCorrection, 0.0f);
 		}
-		else if (angle >= m_upperAngle)
+		else if (m_limitState == kUpperLimit)
 		{
 			// Prevent large angular corrections and allow some slop.
 			C = b2Clamp(angle - m_upperAngle - b2_angularSlop, 0.0f, b2_maxAngularCorrection);
@@ -349,7 +394,7 @@ b2Vec2 b2RevoluteJoint::GetReactionForce(float inv_dt) const
 
 float b2RevoluteJoint::GetReactionTorque(float inv_dt) const
 {
-	return inv_dt * (m_motorImpulse + m_lowerImpulse - m_upperImpulse);
+	return inv_dt * (m_motorImpulse + m_impulse.z);
 }
 
 float b2RevoluteJoint::GetJointAngle() const
@@ -418,8 +463,7 @@ void b2RevoluteJoint::EnableLimit(bool flag)
 		m_bodyA->SetAwake(true);
 		m_bodyB->SetAwake(true);
 		m_enableLimit = flag;
-		m_lowerImpulse = 0.0f;
-		m_upperImpulse = 0.0f;
+		m_impulse.z = 0.0f;
 	}
 }
 
@@ -441,8 +485,7 @@ void b2RevoluteJoint::SetLimits(float lower, float upper)
 	{
 		m_bodyA->SetAwake(true);
 		m_bodyB->SetAwake(true);
-		m_lowerImpulse = 0.0f;
-		m_upperImpulse = 0.0f;
+		m_impulse.z = 0.0f;
 		m_lowerAngle = lower;
 		m_upperAngle = upper;
 	}

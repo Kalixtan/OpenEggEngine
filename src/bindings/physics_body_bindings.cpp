@@ -1,3 +1,4 @@
+#include "entity_handle.h"
 #include "gmThread.h"
 #include "gmStringObject.h"
 #include "physics_body_bindings.h"
@@ -266,13 +267,21 @@ b2Vec2 BodyFacingDirection(const PhysicsBodyData& a_body) {
     return b2Vec2(rotation.c, rotation.s);
 }
 
-// Retail createBody creates dynamic bodies and has no body-type setter.
-// Ground fixtures use zero density, which gives Box2D a dynamic body with
-// zero inverse mass/inertia. Keep that body type: converting it to static
-// changes the body model exposed by the native physics API and makes runtime
-// density changes take a different Box2D path.
+// Retail PHYSICSBODY.getDir refreshes its cached vector from the native angle
+// unless fixed rotation is set (Ghidra: FUN_00031e94 / body flag 0x10).
+b2Vec2 RefreshRetailBodyDirection(PhysicsBodyData& a_body) {
+    if (!a_body.body->IsFixedRotation()) {
+        const float angle = a_body.body->GetAngle();
+        a_body.dirX = GroundRenderMath::RetailGroundSinCos(angle, true);
+        a_body.dirY = GroundRenderMath::RetailGroundSinCos(angle, false);
+    }
+    return b2Vec2(a_body.dirX, a_body.dirY);
+}
+
+// Retail 0x156078 classifies from inverse mass and inverse inertia after
+// rebuilding fixture mass. Existing contacts are flagged, not destroyed.
 void SyncBodyTypeFromMass(b2Body* a_body) {
-    if (a_body && a_body->GetType() == b2_dynamicBody) a_body->ResetMassData();
+    if (a_body) a_body->ResetMassDataRetail();
 }
 
 std::vector<gmVariable> g_bodiesByObjectId; // index 0 reserved/invalid
@@ -421,6 +430,39 @@ int GM_CDECL gmf_shape_getType(gmThread* a_thread) {
     return GM_OK;
 }
 
+// RETAIL PPC VERIFIED: PHYSICSSHAPE.getExteriorDir is table row 1 at
+// 0x421994 (descriptor 0x4153e0, entry 0x8d198). Retail returns a Vector2
+// only for native edge shapes with two vertices. It transforms the endpoints
+// to world space, normalizes their difference twice, and returns zero for a
+// zero-length edge. Other shape kinds produce no return value.
+int GM_CDECL gmf_shape_getExteriorDir(gmThread* a_thread) {
+    b2Fixture* fixture = ThisShape(a_thread);
+    if (!fixture) return GM_OK;
+    const b2Shape* shape = fixture->GetShape();
+    if (shape->GetType() != b2Shape::e_edge || RetailShapeVertexCount(shape) != 2)
+        return GM_OK;
+
+    b2Vec2 first, second;
+    if (!RetailShapeLocalVertex(shape, 0, first) ||
+        !RetailShapeLocalVertex(shape, 1, second)) return GM_OK;
+    const b2Vec2 delta = fixture->GetBody()->GetWorldPoint(second) -
+                        fixture->GetBody()->GetWorldPoint(first);
+    const float length = std::sqrt(delta.x * delta.x + delta.y * delta.y);
+    float x = 0.0f;
+    float y = 0.0f;
+    if (length > 0.0f) {
+        x = static_cast<float>(static_cast<double>(delta.x) / length);
+        y = static_cast<float>(static_cast<double>(delta.y) / length);
+        const float normalizedLength = std::sqrt(x * x + y * y);
+        if (normalizedLength > 0.0f) {
+            x = static_cast<float>(static_cast<double>(x) / normalizedLength);
+            y = static_cast<float>(static_cast<double>(y) / normalizedLength);
+        }
+    }
+    a_thread->Push(MakeVector2D(*a_thread->GetMachine(), x, y));
+    return GM_OK;
+}
+
 // RETAIL PPC VERIFIED: PHYSICSSHAPE.getVertexCount (0x8d4dc) dispatches the
 // selected native shape's virtual vertex-count method and returns its value.
 // Desktop counts the same local geometry vertices for each Box2D shape kind.
@@ -494,26 +536,15 @@ int GM_CDECL gmf_shape_setIsSensor(gmThread* a_thread) {
     if (fixture) fixture->SetSensor(value != 0);
     return GM_OK;
 }
-int GM_CDECL gmf_shape_setFrictionForPlayer(gmThread* a_thread) {
-    GM_CHECK_NUM_PARAMS(1);
-    GM_FLOAT_OR_INT_PARAM(value, 0, 0.0f);
-    b2Fixture* fixture = ThisShape(a_thread);
-    if (!fixture) return GM_OK;
-    const int id = (int)fixture->GetUserData().pointer;
-    if (id > 0 && id < (int)g_shapePlayerFrictions.size())
-        g_shapePlayerFrictions[(size_t)id] = value;
-    return GM_OK;
-}
 // RETAIL PPC VERIFIED: PHYSICSSHAPE.dummy (0x8d184) returns zero without
 // reading arguments or mutating state; keep the retail no-op callable.
 int GM_CDECL gmf_shape_dummy(gmThread*) { return GM_OK; }
 
 gmFunctionEntry s_physicsShapeLib[] = {
     {"dummy", gmf_shape_dummy, nullptr},
+    {"getExteriorDir", gmf_shape_getExteriorDir, nullptr},
     {"isSensor", gmf_shape_isSensor, nullptr},
-    {"getIsSensor", gmf_shape_isSensor, nullptr},
     {"setIsSensor", gmf_shape_setIsSensor, nullptr},
-    {"setFrictionForPlayer", gmf_shape_setFrictionForPlayer, nullptr},
     {"getType", gmf_shape_getType, nullptr},
     {"getVertexCount", gmf_shape_getVertexCount, nullptr},
     {"getVertexWorldPos", gmf_shape_getVertexWorldPos, nullptr},
@@ -769,17 +800,13 @@ int GM_CDECL gmf_pb_setSpeed(gmThread* a_thread) {
 }
 int GM_CDECL gmf_pb_getDir(gmThread* a_thread) {
     PhysicsBodyData* b = ThisBody(a_thread); if (!b) return GM_EXCEPTION;
-    b2Vec2 dir = BodyFacingDirection(*b);
+    b2Vec2 dir = RefreshRetailBodyDirection(*b);
     a_thread->Push(MakeVector2D(*a_thread->GetMachine(), dir.x, dir.y));
     return GM_OK;
 }
 int GM_CDECL gmf_pb_getDirRef(gmThread* a_thread) {
     PhysicsBodyData* b = ThisBody(a_thread); if (!b) return GM_EXCEPTION;
-    if (!b->body->IsFixedRotation()) {
-        const float angle = b->body->GetAngle();
-        b->dirX = GroundRenderMath::RetailGroundSinCos(angle, true);
-        b->dirY = GroundRenderMath::RetailGroundSinCos(angle, false);
-    }
+    RefreshRetailBodyDirection(*b);
     a_thread->Push(MakeVector2DRef(*a_thread->GetMachine(), b->selfVar, b,
                                    [](void* ctx, float& x, float& y) {
                                        const auto* body = static_cast<PhysicsBodyData*>(ctx);
@@ -1352,7 +1379,7 @@ void SetRetailBodyMass(b2Body* a_body, float a_mass) {
         a_body->GetMassData(&data);
         data.mass = a_mass;
         data.I = a_mass + b2Dot(data.center, data.center);
-        a_body->SetMassData(&data);
+        a_body->SetMassDataRetail(&data);
     }
     // Retail game scripts use setMass(0) to park dynamic bodies while
     // preserving their contacts (for example ControlledPlatform's STOP
@@ -1435,7 +1462,7 @@ int GM_CDECL gmf_pb_getShapeIndex(gmThread* a_thread) {
 }
 int GM_CDECL gmf_pb_rebuildBodyMass(gmThread* a_thread) {
     PhysicsBodyData* b = ThisBody(a_thread); if (!b) return GM_EXCEPTION;
-    b->body->ResetMassData();
+    SyncBodyTypeFromMass(b->body);
     return GM_OK;
 }
 int GM_CDECL gmf_pb_getNumShapes(gmThread* a_thread) {
@@ -1664,9 +1691,10 @@ int GM_CDECL gmf_pb_getShapeWorldCenterPos(gmThread* a_thread) {
     GM_INT_PARAM(localIndex, 0, 0);
     b2Fixture* f = FixtureAtShapeIndex(b->body, localIndex);
     if (f) {
-        b2AABB aabb = f->GetAABB(0);
-        b2Vec2 c = 0.5f * (aabb.lowerBound + aabb.upperBound);
-        a_thread->Push(MakeVector2D(*a_thread->GetMachine(), c.x, c.y));
+        b2MassData massData{};
+        f->GetShape()->ComputeMass(&massData, 1.0f);
+        const b2Vec2 center = f->GetBody()->GetWorldPoint(massData.center);
+        a_thread->Push(MakeVector2D(*a_thread->GetMachine(), center.x, center.y));
         return GM_OK;
     }
     a_thread->Push(MakeVector2D(*a_thread->GetMachine(), 0.0f, 0.0f));
@@ -2151,8 +2179,8 @@ struct PhysicsDataObj {
     // The local entity query path does not yet have that retail index/update.
     float visibilityAabbScaleX = 1.0f;
     float visibilityAabbScaleY = 1.0f;
-    // Retail marks PhysicsData offset +0x40 after rotateTo and body-list
-    // replacement. The corresponding consumer/reset is not yet mapped.
+    // Retail marks PhysicsData offset +0x40 after rotate commands, rotateTo,
+    // and body-list replacement. Its consumer/reset is not yet mapped.
     bool physicsDataDirty = false;
     // The entity table this PhysicsData belongs to, if any -- see
     // MakePhysicsData/getCollidingEntities.
@@ -2271,7 +2299,7 @@ PhysicsBodyData* GetBodyData(gmMachine& a_machine, const gmVariable& a_var) {
 int GM_CDECL gmf_pb_getEntity(gmThread* a_thread) {
     PhysicsBodyData* b = ThisBody(a_thread); if (!b) return GM_EXCEPTION;
     PhysicsDataObj* owner = (PhysicsDataObj*)(uintptr_t)b->body->GetUserData().pointer;
-    if (owner && owner->ownerEntity.m_type == GM_TABLE) a_thread->Push(owner->ownerEntity);
+    if (owner && owner->ownerEntity.m_type == GM_TABLE) a_thread->Push(EntityScriptValue(owner->ownerEntity));
     else a_thread->PushNull();
     return GM_OK;
 }
@@ -2701,8 +2729,7 @@ int GM_CDECL gmf_INTLISTREFCONTAINER(gmThread* a_thread) {
 CollisionInfoData* BuildCollisionInfo(gmMachine& a_machine, PhysicsDataObj* a_myData, const gmVariable& a_otherEntityVar) {
     CollisionInfoData* info = new CollisionInfoData();
     info->machine = &a_machine;
-    if (a_otherEntityVar.m_type != GM_TABLE) return info;
-    gmTableObject* otherTable = (gmTableObject*)a_machine.GetObject(a_otherEntityVar.m_value.m_ref);
+    gmTableObject* otherTable = EntityStorage(a_otherEntityVar);
     if (!otherTable) return info;
     gmVariable pdVar = otherTable->Get(&a_machine, "PhysicsData");
     if (pdVar.m_type != g_physicsDataType) pdVar = otherTable->Get(&a_machine, "__physicsData");
@@ -3007,15 +3034,11 @@ int GM_CDECL gmf_pd_isColliding(gmThread* a_thread) {
     const gmVariable target = argc == 1 ? a_thread->Param(0) : gmVariable::s_null;
     bool hasTargetEntityId = false;
     uint32_t targetEntityId = 0;
-    if (target.m_type == GM_TABLE) {
-        gmTableObject* targetTable = static_cast<gmTableObject*>(
-            a_thread->GetMachine()->GetObject(target.m_value.m_ref));
-        if (targetTable) {
-            const gmVariable id = targetTable->Get(a_thread->GetMachine(), "__objectID");
-            if (id.m_type == GM_INT) {
-                targetEntityId = static_cast<uint32_t>(id.m_value.m_int);
-                hasTargetEntityId = true;
-            }
+    if (gmTableObject* targetTable = EntityStorage(target)) {
+        const gmVariable id = targetTable->Get(a_thread->GetMachine(), "__objectID");
+        if (id.m_type == GM_INT) {
+            targetEntityId = static_cast<uint32_t>(id.m_value.m_int);
+            hasTargetEntityId = true;
         }
     }
     const uintptr_t myData = reinterpret_cast<uintptr_t>(d);
@@ -3428,7 +3451,7 @@ int GM_CDECL gmf_ci_getEntity(gmThread* a_thread) {
     CollisionInfoData* info = (CollisionInfoData*)a_thread->ThisUserCheckType(g_collisionInfoType);
     if (!info) return GM_EXCEPTION;
     RefreshCollisionInfoData(*a_thread->GetMachine(), info);
-    a_thread->Push(info->otherEntity);
+    a_thread->Push(EntityScriptValue(info->otherEntity));
     return GM_OK;
 }
 // RETAIL PPC VERIFIED: CollisionInfo.getContactNormalOfMyCollidingShape
@@ -3671,14 +3694,6 @@ int GM_CDECL gmf_pd_setIsSensor(gmThread* a_thread) {
     }
     return GM_OK;
 }
-int GM_CDECL gmf_pd_setMaxSpeed(gmThread* a_thread) {
-    PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
-    GM_CHECK_NUM_PARAMS(1);
-    GM_FLOAT_OR_INT_PARAM(v, 0, 1e9f);
-    PhysicsBodyData* b = MainBody(a_thread, d);
-    if (b) b->maxSpeed = v;
-    return GM_OK;
-}
 int GM_CDECL gmf_pd_thrust(gmThread* a_thread) {
     PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
     PhysicsBodyData* b = MainBody(a_thread, d);
@@ -3712,12 +3727,14 @@ int GM_CDECL gmf_pd_rotateLeft(gmThread* a_thread) {
     PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
     PhysicsBodyData* b = MainBody(a_thread, d);
     if (b && !b->rotLeftFlag) { b->rotLeftFlag = true; b->rotAccum += b->rotateAcc; }
+    d->physicsDataDirty = true;
     return GM_OK;
 }
 int GM_CDECL gmf_pd_rotateRight(gmThread* a_thread) {
     PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
     PhysicsBodyData* b = MainBody(a_thread, d);
     if (b && !b->rotRightFlag) { b->rotRightFlag = true; b->rotAccum -= b->rotateAcc; }
+    d->physicsDataDirty = true;
     return GM_OK;
 }
 int GM_CDECL gmf_pd_rotateTo(gmThread* a_thread) {
@@ -3917,10 +3934,6 @@ int GM_CDECL gmf_pd_getMass(gmThread* a_thread) {
     a_thread->PushFloat(b ? b->body->GetMass() : 0.0f);
     return GM_OK;
 }
-int GM_CDECL gmf_pd_getMaxSpeed(gmThread* a_thread) {
-    PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
-    return GM_OK;
-}
 int GM_CDECL gmf_pd_setMaxRotateSpeed(gmThread* a_thread) {
     PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
@@ -3968,30 +3981,6 @@ int GM_CDECL gmf_pd_getRotateAcc(gmThread* a_thread) {
     PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
     PhysicsBodyData* b = MainBody(a_thread, d);
     a_thread->PushFloat(b ? b->rotateAcc : 1e9f);
-    return GM_OK;
-}
-int GM_CDECL gmf_pd_setBrakeAcc(gmThread* a_thread) {
-    PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
-    GM_CHECK_NUM_PARAMS(1);
-    GM_FLOAT_OR_INT_PARAM(v, 0, 1e9f);
-    PhysicsBodyData* b = MainBody(a_thread, d);
-    if (b) b->brakeAcc = v;
-    return GM_OK;
-}
-int GM_CDECL gmf_pd_getBrakeAcc(gmThread* a_thread) {
-    PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
-    return GM_OK;
-}
-int GM_CDECL gmf_pd_setThrustAcc(gmThread* a_thread) {
-    PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
-    GM_CHECK_NUM_PARAMS(1);
-    GM_FLOAT_OR_INT_PARAM(v, 0, 1e9f);
-    PhysicsBodyData* b = MainBody(a_thread, d);
-    if (b) b->thrustAcc = v;
-    return GM_OK;
-}
-int GM_CDECL gmf_pd_getThrustAcc(gmThread* a_thread) {
-    PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
     return GM_OK;
 }
 int GM_CDECL gmf_pd_setDoesRotationResponse(gmThread* a_thread) {
@@ -4176,6 +4165,55 @@ gmVariable GetPhysicsDataMainBodyVar(gmMachine& a_machine, const gmVariable& a_p
     return d->bodies[0];
 }
 
+namespace {
+bool AppendEditSensorShape(gmMachine& a_machine, const gmVariable& a_bodyVar,
+                           std::unique_ptr<b2Shape> a_shape) {
+    PhysicsBodyData* bodyData = GetBodyData(a_machine, a_bodyVar);
+    if (!bodyData || !bodyData->body || !a_shape) return false;
+
+    ShapeDefCollection shapeDef;
+    shapeDef.isSensor = true;
+    // Native compares PhysicsBody+0x80 to exactly zero before setting the
+    // shape-definition density. The corresponding Box2D mass is the best
+    // local representation of that body field.
+    shapeDef.density = bodyData->body->GetMass() == 0.0f ? 0.0f : 0.0001f;
+    shapeDef.mask = 0;
+    shapeDef.AddFixture(a_shape.release());
+    for (b2FixtureDef& def : shapeDef.fixtureDefs) {
+        b2Fixture* fixture = bodyData->body->CreateFixture(&def);
+        TrackNewFixture(bodyData, fixture);
+        RegisterShapeGlobalId(fixture, shapeDef.playerFriction);
+    }
+    bodyData->geometryDirty = true;
+    if (bodyData->body->GetUserData().pointer) {
+        auto* owner = reinterpret_cast<PhysicsDataObj*>(
+            bodyData->body->GetUserData().pointer);
+        owner->physicsDataDirty = true;
+    }
+    SyncBodyTypeFromMass(bodyData->body);
+    return true;
+}
+}
+
+bool AppendEditSensorCircle(gmMachine& a_machine, const gmVariable& a_bodyVar,
+                            float a_radius, float a_offsetX, float a_offsetY) {
+    auto circle = std::make_unique<b2CircleShape>();
+    // Keep the existing Box2D degenerate-radius guard used by shapeDef.addCircle.
+    circle->m_radius = std::max(a_radius, 0.001f);
+    circle->m_p.Set(a_offsetX, a_offsetY);
+    return AppendEditSensorShape(a_machine, a_bodyVar, std::move(circle));
+}
+
+bool AppendEditSensorBox(gmMachine& a_machine, const gmVariable& a_bodyVar,
+                         float a_width, float a_height,
+                         float a_offsetX, float a_offsetY) {
+    auto box = std::make_unique<b2PolygonShape>();
+    box->SetAsBox(std::max(a_width * 0.5f, 0.001f),
+                  std::max(a_height * 0.5f, 0.001f),
+                  b2Vec2(a_offsetX, a_offsetY), 0.0f);
+    return AppendEditSensorShape(a_machine, a_bodyVar, std::move(box));
+}
+
 bool PhysicsDataHasBodies(gmMachine& a_machine, const gmVariable& a_physicsDataVar) {
     if (a_physicsDataVar.m_type != g_physicsDataType) return false;
     gmObject* obj = a_machine.GetObject(a_physicsDataVar.m_value.m_ref);
@@ -4207,6 +4245,45 @@ bool GetPhysicsDataPos(gmMachine& a_machine, const gmVariable& a_physicsDataVar,
     return true;
 }
 
+bool GetPhysicsDataVelocity(gmMachine& machine, const gmVariable& physics,
+                            float& x, float& y) {
+    PhysicsBodyData* body = GetBodyData(machine, GetPhysicsDataMainBodyVar(machine, physics));
+    if (!body || !body->body) return false;
+    const b2Vec2 velocity = ScriptVelocity(body->body->GetLinearVelocity());
+    x = velocity.x;
+    y = velocity.y;
+    return true;
+}
+
+bool GetPhysicsDataAIDimensions(gmMachine& machine, const gmVariable& physics,
+                                float& width, float& height) {
+    auto* data = static_cast<PhysicsDataObj*>(physics.GetUserSafe(g_physicsDataType));
+    if (!data) return false;
+    bool found = false;
+    float minX = 0.0f, maxX = 0.0f, minY = 0.0f, maxY = 0.0f;
+    for (const gmVariable& bodyVar : data->bodies) {
+        PhysicsBodyData* body = GetBodyData(machine, bodyVar);
+        if (!body || !body->body) return false;
+        b2AABB bounds;
+        float halfWidth = 0.0f, halfHeight = 0.0f;
+        if (GetBodyLocalBounds(body->body, bounds)) {
+            halfWidth = (bounds.upperBound.x - bounds.lowerBound.x) * 0.5f;
+            halfHeight = (bounds.upperBound.y - bounds.lowerBound.y) * 0.5f;
+        }
+        const b2Vec2 position = body->body->GetPosition();
+        const float left = position.x - halfWidth, right = position.x + halfWidth;
+        const float bottom = position.y - halfHeight, top = position.y + halfHeight;
+        if (!found) { minX = left; maxX = right; minY = bottom; maxY = top; found = true; }
+        else {
+            minX = std::min(minX, left); maxX = std::max(maxX, right);
+            minY = std::min(minY, bottom); maxY = std::max(maxY, top);
+        }
+    }
+    width = found ? maxX - minX : 0.0f;
+    height = found ? maxY - minY : 0.0f;
+    return true;
+}
+
 bool GetPhysicsDataFacingDirection(gmMachine& a_machine,
                                    const gmVariable& a_physicsDataVar,
                                    float& a_x, float& a_y) {
@@ -4216,6 +4293,59 @@ bool GetPhysicsDataFacingDirection(gmMachine& a_machine,
     const b2Vec2 direction = BodyFacingDirection(*body);
     a_x = direction.x;
     a_y = direction.y;
+    return true;
+}
+
+bool FacePhysicsDataDirection(gmMachine& machine, const gmVariable& physics,
+                              float x, float y) {
+    auto* data = static_cast<PhysicsDataObj*>(physics.GetUserSafe(g_physicsDataType));
+    if (!data || data->bodies.empty()) return false;
+    PhysicsBodyData* first = GetBodyData(machine, data->bodies[0]);
+    if (!first || !first->body) return false;
+    const b2Vec2 facing = BodyFacingDirection(*first);
+    constexpr float pi = 3.1415927410125732f;
+    constexpr float tau = 6.2831854820251465f;
+    constexpr float dt = 16.66666603088379f;
+    float diff = std::atan2(y, x) - std::atan2(facing.y, facing.x);
+    if (diff > pi) diff -= tau;
+    else if (diff < -pi) diff += tau;
+    const float speed = first->body->IsFixedRotation()
+        ? first->fixedRotationVel : first->body->GetAngularVelocity();
+    const float reachable = std::min(first->maxRotateSpeed, first->rotateAcc * dt);
+    if ((diff > 0 && diff <= reachable * dt + speed) ||
+        (diff < 0 && diff >= -(reachable * dt - speed))) {
+        b2Vec2 direction(x, y);
+        if (direction.Length() > 0.0f) direction.Normalize();
+        for (const gmVariable& bodyVar : data->bodies) {
+            PhysicsBodyData* body = GetBodyData(machine, bodyVar);
+            if (!body || !body->body) continue;
+            if (body->body->IsFixedRotation()) {
+                body->dirX = direction.x;
+                body->dirY = direction.y;
+            } else {
+                body->body->SetTransform(body->body->GetPosition(),
+                                         std::atan2(direction.y, direction.x));
+            }
+        }
+    } else if (!first->rotLeftFlag && !first->rotRightFlag) {
+        first->rotLeftFlag = true;
+        first->rotRightFlag = true;
+        float acceleration = (diff / dt) / dt;
+        if (acceleration < -first->rotateAcc) acceleration = -first->rotateAcc;
+        if (acceleration > first->rotateAcc) acceleration = first->rotateAcc;
+        first->rotAccum = acceleration;
+    }
+    data->physicsDataDirty = true;
+    return true;
+}
+
+bool GetPhysicsDataSize(gmThread* a_thread, const gmVariable& a_physicsDataVar,
+                        float& a_width, float& a_height) {
+    auto* data = static_cast<PhysicsDataObj*>(a_physicsDataVar.GetUserSafe(g_physicsDataType));
+    b2AABB bounds;
+    if (!data || !ComputePhysicsDataAABB(a_thread, data, bounds)) return false;
+    a_width = bounds.upperBound.x - bounds.lowerBound.x;
+    a_height = bounds.upperBound.y - bounds.lowerBound.y;
     return true;
 }
 
@@ -4524,9 +4654,11 @@ void StepPhysicsBodyMovement(float a_dt) {
                 const float angleDifference = std::min(rawDifference,
                                                         6.28318548203f - rawDifference);
                 const float sign = static_cast<float>(b->rotateToSign);
-                const float signedDt = sign * a_dt;
-                const float rotationInput = b->rotateAcc * signedDt;
-                const float turnThreshold = rotationInput;
+                const float currentAngularVelocity = rotationResponse
+                    ? ScriptAngularVelocity(b->body->GetAngularVelocity())
+                    : b->fixedRotationVel;
+                const float velocityDelta = currentAngularVelocity * a_dt;
+                const float turnThreshold = velocityDelta * sign;
                 if (angleDifference <= turnThreshold || angleDifference <= 0.005f) {
                     if (rotationResponse) {
                         b->body->SetAngularVelocity(0.0f);
@@ -4542,11 +4674,14 @@ void StepPhysicsBodyMovement(float a_dt) {
                     }
                     b->rotateToActive = false;
                 } else {
+                    const float accelerationDelta = b->rotateAcc * a_dt;
+                    const float updatedAngularVelocity = std::fma(
+                        accelerationDelta, sign, currentAngularVelocity);
                     if (rotationResponse) {
                         b->body->SetAngularVelocity(Box2DAngularVelocity(
-                            ScriptAngularVelocity(b->body->GetAngularVelocity()) + rotationInput));
+                            updatedAngularVelocity));
                     } else {
-                        b->fixedRotationVel += rotationInput;
+                        b->fixedRotationVel = updatedAngularVelocity;
                     }
                 }
             }
@@ -4669,8 +4804,6 @@ void RegisterPhysicsBodyBindings(gmMachine& a_machine) {
         {"getWidth", gmf_pd_getWidth, nullptr},
         {"getHeight", gmf_pd_getHeight, nullptr},
         {"setIsSensor", gmf_pd_setIsSensor, nullptr},
-        {"setMaxSpeed", gmf_pd_setMaxSpeed, nullptr},
-        {"getMaxSpeed", gmf_pd_getMaxSpeed, nullptr},
         {"thrust", gmf_pd_thrust, nullptr},
         {"reverseThrust", gmf_pd_reverseThrust, nullptr},
         {"brake", gmf_pd_brake, nullptr},
@@ -4688,10 +4821,6 @@ void RegisterPhysicsBodyBindings(gmMachine& a_machine) {
         {"getRotateAcc", gmf_pd_getRotateAcc, nullptr},
         {"setMaxRotateSpeed", gmf_pd_setMaxRotateSpeed, nullptr},
         {"getMaxRotateSpeed", gmf_pd_getMaxRotateSpeed, nullptr},
-        {"setBrakeAcc", gmf_pd_setBrakeAcc, nullptr},
-        {"getBrakeAcc", gmf_pd_getBrakeAcc, nullptr},
-        {"setThrustAcc", gmf_pd_setThrustAcc, nullptr},
-        {"getThrustAcc", gmf_pd_getThrustAcc, nullptr},
         {"setCollisionCategory", gmf_pd_setCollisionCategory, nullptr},
         {"getCollisionCategory", gmf_pd_getCollisionCategory, nullptr},
         {"setCategoriesToCollideWith", gmf_pd_setCategoriesToCollideWith, nullptr},

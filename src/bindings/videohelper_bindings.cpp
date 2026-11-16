@@ -4,9 +4,11 @@
 #include "vector2d_bindings.h"
 #include "gmTableObject.h"
 #include "../ported_native/ground_math.h"
+#include "../core/retail_math.h"
 #include <algorithm>
 #include <vector>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 
@@ -15,8 +17,8 @@ namespace {
 
 // Retail shape-mode values verified against VMSHAPE.endShape at 0x7ba38 and
 // its primitive table at 0x3a1384. See shape_bindings.cpp for the full map.
-constexpr int kShapeTypeQuads = 7;
 constexpr int kShapeTypeTriangleFan = 6;
+constexpr int kShapeTypeTriangles = 4;
 constexpr int kShapeTypeTriangleStrip = 5;
 constexpr int kShapeTypeLineStrip = 2;
 
@@ -29,16 +31,24 @@ void RetailRoundedRectOutlinePoint(float angle, float x, float y,
     const float powSin = GroundRenderMath::RetailPlayerPow(std::fabs(rawSin), curve);
     const float signedCos = rawCos < 0.0f ? -powCos : powCos;
     const float signedSin = rawSin < 0.0f ? -powSin : powSin;
-    outX = x + signedCos * halfWidth;
-    outY = y + signedSin * halfHeight;
+    outX = static_cast<float>(static_cast<double>(signedCos) * halfWidth + x);
+    outY = static_cast<float>(static_cast<double>(signedSin) * halfHeight + y);
 }
 
-int RetailQualityArg(gmThread* a_thread, int index) {
+// Both the builder and its returned shape retain two floats per vertex.
+constexpr int kShapeVertexBudget = 64 * 1024 * 1024 / (4 * sizeof(float));
+
+int RetailIntArgument(gmThread* a_thread, int index) {
     const gmVariable& value = a_thread->Param(index);
     if (value.m_type == GM_FLOAT)
-        return std::isfinite(value.m_value.m_float)
-            ? static_cast<int>(value.m_value.m_float) : 0;
+        return RetailMath::Fctiwz(value.m_value.m_float);
     return value.m_value.m_int;
+}
+
+float RetailRoundedRectFloatArg(gmThread* a_thread, int index) {
+    const gmVariable& value = a_thread->Param(index);
+    if (value.m_type == GM_FLOAT) return value.m_value.m_float;
+    return static_cast<float>(value.m_value.m_int);
 }
 
 int RoundedRectArgs(gmThread* a_thread, int& base, gmUserObject*& existing) {
@@ -57,14 +67,21 @@ int GM_CDECL gmf_VIDEOHELPER_DrawRoundedRectCentered(gmThread* a_thread) {
     gmUserObject* existing = nullptr;
     if (RoundedRectArgs(a_thread, base, existing) != GM_OK) return GM_EXCEPTION;
 
-    const float x = a_thread->ParamFloatOrInt(base + 0, 0.0f);
-    const float y = a_thread->ParamFloatOrInt(base + 1, 0.0f);
-    const float z = a_thread->ParamFloatOrInt(base + 2, 0.0f);
-    const float hw = a_thread->ParamFloatOrInt(base + 3, 0.0f) * 0.5f;
-    const float hh = a_thread->ParamFloatOrInt(base + 4, 0.0f) * 0.5f;
-    const float curve = a_thread->ParamFloatOrInt(base + 5, 1.0f);
-    int q = GM_NUM_PARAMS > base + 6
-        ? RetailQualityArg(a_thread, base + 6) : 61;
+    // Native wrapper reads a float only for GM_FLOAT; other tags use the raw
+    // integer payload. This also preserves zero/null payloads instead of the
+    // ParamFloatOrInt fallback.
+    const float x = RetailRoundedRectFloatArg(a_thread, base + 0);
+    const float y = RetailRoundedRectFloatArg(a_thread, base + 1);
+    const float z = RetailRoundedRectFloatArg(a_thread, base + 2);
+    const float hw = RetailRoundedRectFloatArg(a_thread, base + 3) * 0.5f;
+    const float hh = RetailRoundedRectFloatArg(a_thread, base + 4) * 0.5f;
+    const float curve = RetailRoundedRectFloatArg(a_thread, base + 5);
+    const int q = GM_NUM_PARAMS > base + 6
+        ? RetailIntArgument(a_thread, base + 6) : 61;
+    if (q >= kShapeVertexBudget) {
+        GM_EXCEPTION_MSG("Rounded rectangle exceeds the vertex buffer budget");
+        return GM_EXCEPTION;
+    }
 
     constexpr float kTau = 6.2831854820251465f;
     // Retail calculates the step with fdivs, then advances the binary32
@@ -97,52 +114,101 @@ int GM_CDECL gmf_VIDEOHELPER_DrawRoundedRectCentered(gmThread* a_thread) {
     return GM_OK;
 }
 
+int GM_CDECL gmf_VIDEOHELPER_DrawFilledHalfRoundedRectCentered(gmThread* a_thread) {
+    int base = 0;
+    gmUserObject* existing = nullptr;
+    if (RoundedRectArgs(a_thread, base, existing) != GM_OK) return GM_EXCEPTION;
+    const float x = RetailRoundedRectFloatArg(a_thread, base);
+    const float y = RetailRoundedRectFloatArg(a_thread, base + 1);
+    const float z = RetailRoundedRectFloatArg(a_thread, base + 2);
+    const float w = RetailRoundedRectFloatArg(a_thread, base + 3);
+    const float h = RetailRoundedRectFloatArg(a_thread, base + 4);
+    const float curve = RetailRoundedRectFloatArg(a_thread, base + 5);
+    const int q = GM_NUM_PARAMS > base + 6 ? RetailIntArgument(a_thread, base + 6) : 61;
+    if (q >= kShapeVertexBudget) return GM_EXCEPTION;
+
+    const float hw = w * 0.5f, hh = h * 0.5f;
+    const bool heightIsShorter = h < w;
+    const float radius = heightIsShorter ? hh : hw;
+    const float offsetX = heightIsShorter ? hw - hh : 0.0f;
+    const float offsetY = heightIsShorter ? 0.0f : hh - hw;
+    const int pairs = q > 0 ? q / 4 + (q % 4 != 0) : 0;
+    std::vector<float> xy;
+    xy.reserve(4 + static_cast<size_t>(pairs) * 4);
+    xy.insert(xy.end(), {x + hw, y + hh, x + hw, y - hh});
+    constexpr float kTau = 6.2831854820251465f;
+    float angle = 1.5707963705062866f;
+    const float step = q > 0 ? kTau / static_cast<float>(q) : 0.0f;
+    for (int i = 0; i < pairs; ++i, angle += step) {
+        const float rawCos = GroundRenderMath::RetailGroundSinCos(angle, true);
+        const float rawSin = GroundRenderMath::RetailGroundSinCos(angle, false);
+        const float cosPow = GroundRenderMath::RetailPlayerPow(std::fabs(rawCos), curve);
+        const float sinPow = GroundRenderMath::RetailPlayerPow(std::fabs(rawSin), curve);
+        const float dx = (rawCos < 0.0f ? -cosPow : cosPow) * radius;
+        const float dy = (rawSin < 0.0f ? -sinPow : sinPow) * radius;
+        const float adjustedX = dx + (dx > 0.0f ? offsetX : -offsetX);
+        const float adjustedY = dy + (dy > 0.0f ? offsetY : -offsetY);
+        xy.insert(xy.end(), {x + adjustedX, y + adjustedY, x + adjustedX, y - adjustedY});
+    }
+    PushShapeFromVerts(a_thread, kShapeTypeTriangleStrip, xy.data(),
+        static_cast<int>(xy.size() / 2), z, existing, false, true);
+    return GM_OK;
+}
+
 int GM_CDECL gmf_VIDEOHELPER_DrawFilledRoundedRectCentered(gmThread* a_thread) {
     int base = 0;
     gmUserObject* existing = nullptr;
     if (RoundedRectArgs(a_thread, base, existing) != GM_OK) return GM_EXCEPTION;
 
-    const float x = a_thread->ParamFloatOrInt(base + 0, 0.0f);
-    const float y = a_thread->ParamFloatOrInt(base + 1, 0.0f);
-    const float z = a_thread->ParamFloatOrInt(base + 2, 0.0f);
-    const float hw = std::fabs(a_thread->ParamFloatOrInt(base + 3, 0.0f)) * 0.5f;
-    const float hh = std::fabs(a_thread->ParamFloatOrInt(base + 4, 0.0f)) * 0.5f;
-    // Keep the existing script parameter contract, interpreting the curve
-    // amount as the fraction of the limiting half-extent used for each corner.
-    // This prevents wide controls from becoming full capsules while preserving
-    // each caller's intended degree of rounding.
-    const float curve = a_thread->ParamFloatOrInt(base + 5, 1.0f);
-    int q = GM_NUM_PARAMS > base + 6
-        ? RetailQualityArg(a_thread, base + 6) : 61;
-    if (!std::isfinite(hw) || !std::isfinite(hh)) return GM_EXCEPTION;
-    if (q < 4 || q > 4096) q = 61;
-
-    const float curveAmount = std::isfinite(curve)
-        ? std::clamp(curve, 0.0f, 1.0f) : 0.4f;
-    const float radius = std::min(hw, hh) * curveAmount;
-    constexpr float kHalfPi = 1.57079632679489661923f;
-    constexpr float kPi = 3.14159265358979323846f;
-    const int segmentsPerCorner = std::max(1, q / 4);
-    const float cornerX[] = {x + hw - radius, x - hw + radius,
-                             x - hw + radius, x + hw - radius};
-    const float cornerY[] = {y + hh - radius, y + hh - radius,
-                             y - hh + radius, y - hh + radius};
-    const float startAngle[] = {0.0f, kHalfPi, kPi, 3.0f * kHalfPi};
-    std::vector<float> xy;
-    xy.reserve(static_cast<size_t>(4 * segmentsPerCorner + 3) * 2);
-    xy.push_back(x);
-    xy.push_back(y);
-    for (int corner = 0; corner < 4; ++corner) {
-        for (int i = 0; i <= segmentsPerCorner; ++i) {
-            if (corner != 0 && i == 0) continue;
-            const float angle = startAngle[corner] +
-                kHalfPi * static_cast<float>(i) / segmentsPerCorner;
-            xy.push_back(cornerX[corner] + radius * std::cos(angle));
-            xy.push_back(cornerY[corner] + radius * std::sin(angle));
-        }
+    const float x = RetailRoundedRectFloatArg(a_thread, base + 0);
+    const float y = RetailRoundedRectFloatArg(a_thread, base + 1);
+    const float z = RetailRoundedRectFloatArg(a_thread, base + 2);
+    const float w = RetailRoundedRectFloatArg(a_thread, base + 3);
+    const float h = RetailRoundedRectFloatArg(a_thread, base + 4);
+    const float hw = w * 0.5f;
+    const float hh = h * 0.5f;
+    const float curve = RetailRoundedRectFloatArg(a_thread, base + 5);
+    const int q = GM_NUM_PARAMS > base + 6
+        ? RetailIntArgument(a_thread, base + 6) : 61;
+    if (q >= kShapeVertexBudget) {
+        GM_EXCEPTION_MSG("Rounded rectangle exceeds the vertex buffer budget");
+        return GM_EXCEPTION;
     }
-    xy.push_back(xy[2]);
-    xy.push_back(xy[3]);
+
+    // Retail FUN_001acfa8 emits paired vertices for a triangle strip. It
+    // applies the curve as the exponent of a superellipse (the same signed
+    // sin/cos powers as MATH_SIN_POW/MATH_COS_POW), then offsets the shorter
+    // axis to make the requested width and height. q is a full revolution;
+    // only its first half is needed because each iteration emits both sides.
+    const int pairs = q > 0 ? q / 2 + q % 2 : 0;
+    const bool heightIsShorter = h < w;
+    const float radius = heightIsShorter ? hh : hw;
+    const float offsetX = heightIsShorter ? hw - hh : 0.0f;
+    const float offsetY = heightIsShorter ? 0.0f : hh - hw;
+    constexpr float kTau = 6.2831854820251465f;
+    const float angleStep = q > 0 ? kTau / static_cast<float>(q) : 0.0f;
+    std::vector<float> xy;
+    xy.reserve(static_cast<size_t>(pairs) * 4);
+    float angle = 0.0f;
+    for (int i = 0; i < pairs; ++i, angle += angleStep) {
+        const float rawCos = GroundRenderMath::RetailGroundSinCos(angle, true);
+        const float rawSin = GroundRenderMath::RetailGroundSinCos(angle, false);
+        const float powCos = GroundRenderMath::RetailPlayerPow(std::fabs(rawCos), curve);
+        const float powSin = GroundRenderMath::RetailPlayerPow(std::fabs(rawSin), curve);
+        const double signedCos = rawCos < 0.0f ? -powCos : powCos;
+        const double signedSin = rawSin < 0.0f ? -powSin : powSin;
+        const float dx = static_cast<float>(signedCos * radius);
+        const float dy = static_cast<float>(signedSin * radius);
+        const float offsetDx = static_cast<float>(static_cast<double>(dx) +
+            (dx > 0.0f ? offsetX : -offsetX));
+        const float offsetDy = static_cast<float>(static_cast<double>(dy) +
+            (dy > 0.0f ? offsetY : -offsetY));
+        const float px = static_cast<float>(static_cast<double>(offsetDx) + x);
+        const float py = static_cast<float>(static_cast<double>(offsetDy) + y);
+        const float mirroredY = static_cast<float>(static_cast<double>(y) - offsetDy);
+        xy.push_back(px); xy.push_back(py);
+        xy.push_back(px); xy.push_back(mirroredY);
+    }
     if (std::getenv("GE3_TRACE_ROUNDED_RECT")) {
         static unsigned int traceCount = 0;
         if (traceCount++ < 32) {
@@ -152,11 +218,19 @@ int GM_CDECL gmf_VIDEOHELPER_DrawFilledRoundedRectCentered(gmThread* a_thread) {
                 xy.size() < 2 ? 0.0f : xy[1]);
         }
     }
-    PushShapeFromVerts(a_thread, kShapeTypeTriangleFan, xy.data(),
+    PushShapeFromVerts(a_thread, kShapeTypeTriangleStrip, xy.data(),
         static_cast<int>(xy.size() / 2), z, existing,
         /*set the rounded-rectangle primitive*/ false,
         /*push the shape return value*/ true);
     return GM_OK;
+}
+
+void PushFilledRect(gmThread* thread, gmUserObject* existing, float x1, float y1,
+                    float x2, float y2, float z) {
+    const float xy[] = {x1, y1, x2, y1, x2, y2, x1, y1, x2, y2, x1, y2};
+    PushShapeFromVerts(thread, kShapeTypeTriangles, xy, 6, z, existing,
+                       /*preserve existing primitive*/ true,
+                       /*cached call returns null*/ false);
 }
 
 int GM_CDECL gmf_VIDEOHELPER_DrawFilledRect(gmThread* a_thread) {
@@ -172,8 +246,7 @@ int GM_CDECL gmf_VIDEOHELPER_DrawFilledRect(gmThread* a_thread) {
     const float y2 = a_thread->ParamFloatOrInt(base + 3, 0.0f);
     const float z = a_thread->ParamFloatOrInt(base + 4, 0.0f);
 
-    const float xy[8] = { x1, y1,  x2, y1,  x2, y2,  x1, y2 };
-    PushShapeFromVerts(a_thread, kShapeTypeQuads, xy, 4, z, existing);
+    PushFilledRect(a_thread, existing, x1, y1, x2, y2, z);
     return GM_OK;
 }
 
@@ -182,72 +255,100 @@ int GM_CDECL gmf_VIDEOHELPER_DrawThickLine2D(gmThread* a_thread) {
     gmUserObject* existing = GM_NUM_PARAMS > 0
         ? AsShapeObject(machine, a_thread->Param(0)) : nullptr;
     const int base = existing ? 1 : 0;
-    if (GM_NUM_PARAMS != base + 6) return GM_EXCEPTION;
+    const bool vectorArgs = GM_NUM_PARAMS == base + 4;
+    if (!vectorArgs && GM_NUM_PARAMS != base + 6) {
+        return GM_EXCEPTION;
+    }
 
-    const float x1 = a_thread->ParamFloatOrInt(base + 0, 0.0f);
-    const float y1 = a_thread->ParamFloatOrInt(base + 1, 0.0f);
-    const float x2 = a_thread->ParamFloatOrInt(base + 2, 0.0f);
-    const float y2 = a_thread->ParamFloatOrInt(base + 3, 0.0f);
-    const float z = a_thread->ParamFloatOrInt(base + 4, 0.0f);
-    const float thickness = a_thread->ParamFloatOrInt(base + 5, 0.0f);
-    const float dx = x2 - x1;
-    const float dy = y2 - y1;
-    const float length = std::sqrt(dx * dx + dy * dy);
-    const float nx = length > 0.0f ? -dy / length * thickness * 0.5f : 0.0f;
-    const float ny = length > 0.0f ? dx / length * thickness * 0.5f : 0.0f;
-    const float xy[8] = {
-        x1 - nx, y1 - ny, x1 + nx, y1 + ny,
-        x2 + nx, y2 + ny, x2 - nx, y2 - ny,
-    };
-    PushShapeFromVerts(a_thread, kShapeTypeQuads, xy, 4, z, existing,
-                       /*preserve existing primitive*/ existing != nullptr,
-                       /*retail pushes only newly created shapes*/ existing == nullptr);
+    float x1 = 0.0f, y1 = 0.0f, x2 = 0.0f, y2 = 0.0f;
+    float z = 0.0f, thickness = 0.0f;
+    if (vectorArgs) {
+        // Retail accepts vector2D endpoints both with and without a cached
+        // shape; a cached call updates the mesh without returning it again.
+        if (!GetVector2D(machine, a_thread->Param(base + 0), x1, y1) ||
+            !GetVector2D(machine, a_thread->Param(base + 1), x2, y2))
+            return GM_EXCEPTION;
+        z = a_thread->ParamFloatOrInt(base + 2, 0.0f);
+        thickness = a_thread->ParamFloatOrInt(base + 3, 0.0f);
+    } else {
+        x1 = a_thread->ParamFloatOrInt(base + 0, 0.0f);
+        y1 = a_thread->ParamFloatOrInt(base + 1, 0.0f);
+        x2 = a_thread->ParamFloatOrInt(base + 2, 0.0f);
+        y2 = a_thread->ParamFloatOrInt(base + 3, 0.0f);
+        z = a_thread->ParamFloatOrInt(base + 4, 0.0f);
+        thickness = a_thread->ParamFloatOrInt(base + 5, 0.0f);
+    }
+    float dx = x2 - x1;
+    float dy = y2 - y1;
+    if (dx == 0.0f && dy == 0.0f) {
+        dx = 1.0f;
+        dy = 1.0f;
+    }
+    const float length = std::sqrt(std::fma(dx, dx, dy * dy));
+    const float directionX = dx / length;
+    const float halfWidth = thickness * 0.5f;
+    const float normalX = -(dy / length * halfWidth);
+
+    // Both PS3 writers store triangles ABC and ACD. Their y offsets use
+    // fused multiply-add/subtract, while the x offset is rounded separately.
+    const float ax = x1 - normalX;
+    const float ay = -std::fma(directionX, halfWidth, -y1);
+    const float bx = x1 + normalX;
+    const float by = std::fma(directionX, halfWidth, y1);
+    const float cx = x2 + normalX;
+    const float cy = std::fma(directionX, halfWidth, y2);
+    const float dxCorner = x2 - normalX;
+    const float dyCorner = -std::fma(directionX, halfWidth, -y2);
+    const float xy[] = {ax, ay, bx, by, cx, cy, ax, ay, cx, cy, dxCorner, dyCorner};
+    PushShapeFromVerts(a_thread, kShapeTypeTriangles, xy, 6, z, existing,
+                       /*preserve existing primitive*/ true,
+                       /*cached call returns null*/ false);
     return GM_OK;
 }
 
+void ReadPolygonPoint(gmMachine& machine, const gmVariable& point, float& x, float& y) {
+    x = 0.0f;
+    y = 0.0f;
+    if (GetVector2D(machine, point, x, y)) return;
+    // Retail reads the two inline payload words as coordinates regardless of tag.
+    // Missing keys have zero payload. Host object references have no PS3 address.
+    if (point.m_type == GM_FLOAT) x = point.m_value.m_float;
+    if (point.m_type == GM_INT) std::memcpy(&x, &point.m_value.m_int, sizeof(x));
+}
+
 int GM_CDECL gmf_VIDEOHELPER_DrawFilledPolygon(gmThread* a_thread) {
-    gmMachine& m = *a_thread->GetMachine();
-    gmUserObject* existing = (GM_NUM_PARAMS > 0)
-        ? AsShapeObject(m, a_thread->Param(0)) : nullptr;
-    const int base = existing ? 1 : 0;           // index of plist
+    gmMachine& machine = *a_thread->GetMachine();
+    gmUserObject* existing = GM_NUM_PARAMS > 0
+        ? AsShapeObject(machine, a_thread->Param(0)) : nullptr;
+    const int base = existing ? 1 : 0;
     if (GM_NUM_PARAMS < base + 2) return GM_EXCEPTION;
 
-    gmTableObject* plist = a_thread->ParamTable(base + 0);
-    const int n = (int)a_thread->ParamInt(base + 1, 0);
+    gmTableObject* points = a_thread->ParamTable(base);
+    if (!points) return GM_EXCEPTION;
+    const int count = RetailIntArgument(a_thread, base + 1);
+    if (count > kShapeVertexBudget - 2) {
+        GM_EXCEPTION_MSG("Filled polygon exceeds the vertex buffer budget");
+        return GM_EXCEPTION;
+    }
     const float z = a_thread->ParamFloatOrInt(base + 2, 0.0f);
-    if (!plist || n <= 0) return GM_EXCEPTION;
-
-    // Perimeter points, in the list's own order.
-    std::vector<float> pts;
-    pts.reserve((size_t)n * 2);
-    float cx = 0.0f, cy = 0.0f;
-    int counted = 0;
-    for (int i = 0; i < n; ++i) {
-        float x = 0.0f, y = 0.0f;
-        if (!GetVector2D(m, plist->Get(i), x, y)) continue;
-        pts.push_back(x);
-        pts.push_back(y);
-        cx += x; cy += y;
-        ++counted;
+    const int vertices = std::max(count, 0) + 2;
+    std::vector<float> xy(static_cast<size_t>(vertices) * 2);
+    float sumX = 0.0f, sumY = 0.0f;
+    for (int i = 0; i < count; ++i) {
+        const size_t offset = static_cast<size_t>(i + 2) * 2;
+        ReadPolygonPoint(machine, points->Get(i), xy[offset], xy[offset + 1]);
+        sumX += xy[offset];
+        sumY += xy[offset + 1];
     }
-    if (counted <= 0) return GM_EXCEPTION;
-    cx /= (float)counted;
-    cy /= (float)counted;
+    // The two leading entries exist even when no perimeter points were visited.
+    xy[0] = sumX / static_cast<float>(count);
+    xy[1] = sumY / static_cast<float>(count);
+    const int lastKey = count == INT32_MIN ? INT32_MAX : count - 1;
+    ReadPolygonPoint(machine, points->Get(lastKey), xy[2], xy[3]);
 
-    // centroid, then plist[n-1], plist[0], plist[1], ... plist[n-1]
-    std::vector<float> xy;
-    xy.reserve(((size_t)counted + 2) * 2);
-    xy.push_back(cx);
-    xy.push_back(cy);
-    int j = counted - 1;
-    for (int i = 0; i <= counted; ++i) {
-        xy.push_back(pts[(size_t)j * 2 + 0]);
-        xy.push_back(pts[(size_t)j * 2 + 1]);
-        j = (i < counted) ? i : j;
-    }
-
-    PushShapeFromVerts(a_thread, kShapeTypeTriangleFan, xy.data(),
-                       (int)(xy.size() / 2), z, existing);
+    PushShapeFromVerts(a_thread, kShapeTypeTriangleFan, xy.data(), vertices, z, existing,
+                       /*preserve existing primitive*/ true,
+                       /*cached call returns null*/ false);
     return GM_OK;
 }
 
@@ -263,12 +364,21 @@ int GM_CDECL gmf_VIDEOHELPER_DrawFilledRectCentered(gmThread* a_thread) {
     const float z = a_thread->ParamFloatOrInt(base + 2, 0.0f);
     const float w = a_thread->ParamFloatOrInt(base + 3, 0.0f);
     const float h = a_thread->ParamFloatOrInt(base + 4, 0.0f);
-    const float hw = w * 0.5f, hh = h * 0.5f;
-
-    const float xy[8] = { x - hw, y - hh,  x + hw, y - hh,
-                          x + hw, y + hh,  x - hw, y + hh };
-    PushShapeFromVerts(a_thread, kShapeTypeQuads, xy, 4, z, existing);
+    const float left = -std::fma(w, 0.5f, -x);
+    const float top = -std::fma(h, 0.5f, -y);
+    const float right = std::fma(w, 0.5f, x);
+    const float bottom = std::fma(h, 0.5f, y);
+    PushFilledRect(a_thread, existing, left, top, right, bottom, z);
     return GM_OK;
+}
+
+void PushRectOutline(gmThread* thread, gmUserObject* existing, float x1, float y1,
+                     float x2, float y2, float z) {
+    const float xy[] = {x1, y1, x2, y1, x2, y2, x1, y2, x1, y1};
+    // Only a new strip repeats its first corner. Cached rectangles use four vertices.
+    PushShapeFromVerts(thread, 0x102, xy, existing ? 4 : 5, z, existing,
+                       /*preserve existing primitive*/ true,
+                       /*cached call returns null*/ false);
 }
 
 int GM_CDECL gmf_VIDEOHELPER_DrawRect(gmThread* a_thread) {
@@ -276,19 +386,14 @@ int GM_CDECL gmf_VIDEOHELPER_DrawRect(gmThread* a_thread) {
     gmUserObject* existing = GM_NUM_PARAMS > 0
         ? AsShapeObject(machine, a_thread->Param(0)) : nullptr;
     const int base = existing ? 1 : 0;
-    if (GM_NUM_PARAMS < base + 5) return GM_EXCEPTION;
+    if (GM_NUM_PARAMS < base + 4) return GM_EXCEPTION;
 
     const float x1 = a_thread->ParamFloatOrInt(base + 0, 0.0f);
     const float y1 = a_thread->ParamFloatOrInt(base + 1, 0.0f);
     const float x2 = a_thread->ParamFloatOrInt(base + 2, 0.0f);
     const float y2 = a_thread->ParamFloatOrInt(base + 3, 0.0f);
     const float z = a_thread->ParamFloatOrInt(base + 4, 0.0f);
-    const float xy[10] = {
-        x1, y1, x2, y1, x2, y2, x1, y2, x1, y1
-    };
-    PushShapeFromVerts(a_thread, kShapeTypeLineStrip, xy, 5, z, existing,
-                       /*preserve existing primitive*/ existing != nullptr,
-                       /*retail pushes only newly created shapes*/ existing == nullptr);
+    PushRectOutline(a_thread, existing, x1, y1, x2, y2, z);
     return GM_OK;
 }
 
@@ -302,18 +407,13 @@ int GM_CDECL gmf_VIDEOHELPER_DrawRectCentered(gmThread* a_thread) {
     const float x = a_thread->ParamFloatOrInt(base + 0, 0.0f);
     const float y = a_thread->ParamFloatOrInt(base + 1, 0.0f);
     const float z = a_thread->ParamFloatOrInt(base + 2, 0.0f);
-    const float halfWidth = a_thread->ParamFloatOrInt(base + 3, 0.0f) * 0.5f;
-    const float halfHeight = a_thread->ParamFloatOrInt(base + 4, 0.0f) * 0.5f;
-    const float xy[10] = {
-        x - halfWidth, y - halfHeight,
-        x + halfWidth, y - halfHeight,
-        x + halfWidth, y + halfHeight,
-        x - halfWidth, y + halfHeight,
-        x - halfWidth, y - halfHeight
-    };
-    PushShapeFromVerts(a_thread, kShapeTypeLineStrip, xy, 5, z, existing,
-                       /*preserve existing primitive*/ existing != nullptr,
-                       /*retail pushes only newly created shapes*/ existing == nullptr);
+    const float w = a_thread->ParamFloatOrInt(base + 3, 0.0f);
+    const float h = a_thread->ParamFloatOrInt(base + 4, 0.0f);
+    const float left = -std::fma(w, 0.5f, -x);
+    const float top = -std::fma(h, 0.5f, -y);
+    const float right = std::fma(w, 0.5f, x);
+    const float bottom = std::fma(h, 0.5f, y);
+    PushRectOutline(a_thread, existing, left, top, right, bottom, z);
     return GM_OK;
 }
 
@@ -441,6 +541,7 @@ void RegisterVideoHelperBindings(gmMachine& a_machine) {
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawRectCentered", gmf_VIDEOHELPER_DrawRectCentered);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawRoundedRectCentered", gmf_VIDEOHELPER_DrawRoundedRectCentered);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawFilledRoundedRectCentered", gmf_VIDEOHELPER_DrawFilledRoundedRectCentered);
+    a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawFilledHalfRoundedRectCentered", gmf_VIDEOHELPER_DrawFilledHalfRoundedRectCentered);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawThickLine2D", gmf_VIDEOHELPER_DrawThickLine2D);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawFilledPolygon", gmf_VIDEOHELPER_DrawFilledPolygon);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawFilledRectCentered", gmf_VIDEOHELPER_DrawFilledRectCentered);

@@ -1,9 +1,19 @@
 #include "gmThread.h"
 #include "audio_bindings.h"
+#include "audio_filter_mixer.h"
 #include "audio_recorder_signatures.h"
 #include "gmTableObject.h"
 #include "gmStringObject.h"
 #include "../core/engine_context.h"
+#include "../core/audio_middleware_memory.h"
+#include "../core/audio_group_memory.h"
+#include "../core/audio_dsp_memory.h"
+#include "../core/audio_registry_memory.h"
+#include "../core/audio_worker_memory.h"
+#include "../core/mixer_memory.h"
+#include "../core/mp3_sound_memory.h"
+#include "../core/mp3_sound_pool.h"
+#include "../core/pcm_sound_pool.h"
 #include "../core/retail_math.h"
 #include "../core/save_data.h"
 #include "../core/strict_calls.h"
@@ -46,10 +56,178 @@
 namespace {
 
 constexpr int kOutputRate = 48000;
+OpenEggAudio::FilterMixer g_filterMixer;
 struct DecodedSound {
     std::vector<float> stereo;
     int sourceChannels = 2;
+    std::uint64_t pcmSourceFrames = 0;
+    unsigned pcmSourceChannels = 0;
+    bool isMp3 = false;
+    bool isVag = false;
+    bool mp3AccountingValid = false;
+    std::uint64_t mp3SourceFrames = 0;
+    unsigned mp3SourceChannels = 0;
+    std::vector<RetailId3Tag> mp3Tags;
 };
+struct ExperimentalAudioMemory {
+    SoundMemoryPool pool{0x5900000};
+    AudioRegistryMemory registry{pool};
+    PcmSoundPool pcm{pool, 128};
+    Mp3SoundPool mp3{pool, pcm};
+    MixerScratchPool scratch{pool, 8, 8, 256};
+    AudioGroupMemory groups{pool};
+    AudioDspMemory dsp{pool};
+    std::array<std::optional<std::uint32_t>, kSoftwareVoiceMutexFields.size()> softwareVoiceMutexes{};
+    std::array<std::optional<std::uint32_t>, kStreamWorkerMutexFields.size()> streamWorkerMutexes{};
+    std::optional<std::uint32_t> groupRegistryMutex;
+    std::optional<std::uint32_t> systemMutex;
+    std::array<std::optional<std::uint32_t>, 2> globalAudioMutexes{};
+
+    ExperimentalAudioMemory() {
+        if (!pool.Allocate(AudioSystemObjectRequest()))
+            std::fprintf(stderr, "Experimental audio system allocation failed\n");
+        if (!registry.Initialize())
+            std::fprintf(stderr, "Experimental audio registry allocation failed\n");
+        for (auto output : kRetailBuiltinOutputs) {
+            (void)output;
+            if (!registry.Register(AudioRegistryMemory::Kind::Output))
+                std::fprintf(stderr, "Experimental output registration failed\n");
+        }
+        for (auto codec : kRetailBuiltinCodecs) {
+            (void)codec;
+            if (!registry.Register(AudioRegistryMemory::Kind::Codec))
+                std::fprintf(stderr, "Experimental codec registration failed\n");
+        }
+        for (auto dsp : kRetailBuiltinDsps) {
+            (void)dsp;
+            if (!registry.Register(AudioRegistryMemory::Kind::Dsp))
+                std::fprintf(stderr, "Experimental DSP registration failed\n");
+        }
+        if (!pool.Allocate(AudioPs3OutputObjectRequest()))
+            std::fprintf(stderr, "Experimental output object allocation failed\n");
+        if (!pool.Allocate(AudioMutexRequest()))
+            std::fprintf(stderr, "Experimental output mutex allocation failed\n");
+        if (!pool.Allocate(AudioThreadSemaphoreRequest()))
+            std::fprintf(stderr, "Experimental output worker allocation failed\n");
+        if (!pool.Allocate(AudioMp3DecoderRequest()))
+            std::fprintf(stderr, "Experimental MP3 decoder allocation failed\n");
+        auto rootScratch = MixerScratchRequest(8, 8, 256);
+        if (!rootScratch || !pool.Allocate(*rootScratch))
+            std::fprintf(stderr, "Experimental mixer buffer allocation failed\n");
+        // Retail's default output graph has a root and three connections.
+        if (!scratch.EnsureDepth(0))
+            std::fprintf(stderr, "Experimental mixer root allocation failed\n");
+        for (unsigned parentDepth = 0; parentDepth < 3; ++parentDepth) {
+            if (!scratch.EnsureDepth(parentDepth + 1))
+                std::fprintf(stderr, "Experimental mixer connection allocation failed\n");
+        }
+        // This experimental profile uses the captured PS3 mixer configuration.
+        auto mixerGraph = AudioMixerGraphRequests(129, 8, 8);
+        if (mixerGraph) {
+            for (auto bytes : *mixerGraph) {
+                if (!pool.Allocate(bytes)) {
+                    std::fprintf(stderr, "Experimental mixer graph allocation failed\n");
+                    break;
+                }
+            }
+        }
+        // Retail constructs its type-7 and type-0 baseline mixer DSPs here.
+        constexpr std::array<unsigned, 2> baselineDspTypes{7, 0};
+        for (auto type : baselineDspTypes) {
+            (void)type;
+            auto request = AudioDspObjectRequest(0x180);
+            if (!request || !pool.Allocate(*request))
+                std::fprintf(stderr, "Experimental baseline DSP allocation failed\n");
+        }
+        auto masterGroup = AudioMasterGroupRequests("FMOD master group");
+        if (masterGroup) {
+            for (std::size_t i = 0; i < masterGroup->size(); ++i) {
+                if (i == 2) {
+                    groupRegistryMutex = pool.Allocate(AudioMutexRequest());
+                    if (!groupRegistryMutex)
+                        std::fprintf(stderr, "Experimental group registry mutex allocation failed\n");
+                }
+                if (!pool.Allocate((*masterGroup)[i])) {
+                    std::fprintf(stderr, "Experimental master group allocation failed\n");
+                    break;
+                }
+            }
+        }
+        // Retail initializes 64 software channels and 128 virtual channels.
+        auto voiceTables = AudioVoiceTableRequests(64, 128);
+        if (voiceTables) {
+            for (std::size_t i = 0; i < voiceTables->size(); ++i) {
+                if (i == 2) {
+                    for (auto& mutex : softwareVoiceMutexes) {
+                        mutex = pool.Allocate(AudioMutexRequest());
+                        if (!mutex)
+                            std::fprintf(stderr, "Experimental voice mutex allocation failed\n");
+                    }
+                }
+                if (i == 5) {
+                    if (!pool.Allocate(AudioOutputWorkRequest()) ||
+                        !pool.Allocate(AudioThreadSemaphoreRequest()) ||
+                        !pool.Allocate(AudioMutexRequest()))
+                        std::fprintf(stderr, "Experimental audio output allocation failed\n");
+                }
+                if (!pool.Allocate((*voiceTables)[i])) {
+                    std::fprintf(stderr, "Experimental voice table allocation failed\n");
+                    break;
+                }
+            }
+        }
+        systemMutex = pool.Allocate(AudioMutexRequest());
+        if (!systemMutex)
+            std::fprintf(stderr, "Experimental audio system mutex allocation failed\n");
+        for (auto& mutex : streamWorkerMutexes) {
+            mutex = pool.Allocate(AudioMutexRequest());
+            if (!mutex)
+                std::fprintf(stderr, "Experimental stream mutex allocation failed\n");
+        }
+        if (!pool.Allocate(AudioThreadSemaphoreRequest()))
+            std::fprintf(stderr, "Experimental stream worker allocation failed\n");
+        for (auto& mutex : globalAudioMutexes) {
+            mutex = pool.Allocate(AudioMutexRequest());
+            if (!mutex)
+                std::fprintf(stderr, "Experimental global audio mutex allocation failed\n");
+        }
+        // The retail initialization creates two channel groups.
+        auto channelGroup = AudioChannelGroupRequest(128);
+        if (channelGroup) {
+            for (unsigned i = 0; i < 2; ++i) {
+                if (!pool.Allocate(*channelGroup))
+                    std::fprintf(stderr, "Experimental channel group allocation failed\n");
+            }
+        }
+        auto mainGroup = AudioChildGroupRequests("Main", false);
+        if (mainGroup) {
+            for (auto bytes : *mainGroup) {
+                if (!pool.Allocate(bytes)) {
+                    std::fprintf(stderr, "Experimental main group allocation failed\n");
+                    break;
+                }
+            }
+        }
+        // Retail initializes seven entries using four workers and shared scratch.
+        auto requests = AudioWorkerPoolRequests(7, 4, true);
+        if (!requests) return;
+        for (auto bytes : *requests) {
+            if (!pool.Allocate(bytes)) {
+                std::fprintf(stderr, "Experimental audio worker memory allocation failed\n");
+                break;
+            }
+        }
+    }
+};
+std::unique_ptr<ExperimentalAudioMemory> g_experimentalAudioMemory;
+
+ExperimentalAudioMemory* ExperimentalMemory() {
+    if (!g_experimentalAudioMemory) {
+        g_experimentalAudioMemory = std::make_unique<ExperimentalAudioMemory>();
+        std::fprintf(stderr, "Experimental sound memory accounting is incomplete\n");
+    }
+    return g_experimentalAudioMemory.get();
+}
 struct DeferredEffectCleanup {
     int voiceId = 0;
     gmVariable object;
@@ -70,7 +248,8 @@ struct RecordedPlaySoundEvent {
 PlatformFrontend* g_audioFrontend = nullptr;
 bool g_audioOutputStarted = false;
 std::FILE* g_audioCaptureFile = nullptr;
-double g_fractionalOutputFrames = 0.0;
+constexpr int kMixerBlockFrames = 256;
+double g_pendingOutputFrames = 0.0;
 std::unordered_map<std::string, std::weak_ptr<DecodedSound>> g_decodedSounds;
 struct TimeStretchCacheEntry {
     std::shared_ptr<DecodedSound> sample;
@@ -93,8 +272,7 @@ struct VoiceState {
     // software mixer currently has no voice-stealing policy, but retain the
     // exact requested priority for diagnostics and future allocation parity.
     int priority = 0x80;
-    // Keep the selected explicit or manager-default script chain alive and
-    // associated with the voice. The mixer still lacks the retail DSP route.
+    // Hold the selected chain while the voice feeds its mixer input.
     gmVariable effectChain = gmVariable::s_null;
     uint32_t effectChainHandle = 0xffffffffu;
     int referenceNote = 48;
@@ -116,7 +294,7 @@ struct VoiceState {
     // retail's exact FMOD/Dirac processing remains unported.
     float timeStretchFactor = 1.0f;
     float speedRampRate = 0.0f;
-    float loopGainScale = 1.0f;
+    int onsetFrames = 0;
     double positionMs = 0.0;
     double gateDurationMs = 0.0;
     double gateElapsedMs = 0.0;
@@ -133,6 +311,7 @@ struct VoiceState {
     std::shared_ptr<DecodedSound> sample;
     std::shared_ptr<DecodedSound> timeStretchedSample;
     bool sampleLoadAttempted = false;
+    bool sampleUnloaded = false;
 };
 
 struct AudioState {
@@ -375,6 +554,14 @@ float RetailClampAudioVolume(float a_value) {
     const double result = std::signbit(upperTest) ? 1.0 : lowerClamped;
     return static_cast<float>(result);
 }
+// The native audio backend clamps each channel's effective linear gain to
+// [0, 1] after combining per-voice and manager volume. Keep comparison-based
+// behavior so NaN passes through as it does in the retail backend.
+float ClampBackendVoiceGain(float a_gain) {
+    if (a_gain < 0.0f) return 0.0f;
+    if (a_gain > 1.0f) return 1.0f;
+    return a_gain;
+}
 
 // PPC fsel selects the nonnegative operand unless its condition is less than
 // zero. An unordered NaN comparison therefore takes the nonnegative branch.
@@ -406,13 +593,13 @@ bool CanQueryVoiceBackend(const VoiceState& a_voice) {
 void SetVoiceSpeedTarget(VoiceState& a_voice, float a_target,
                          float a_durationMs) {
     if (!std::isfinite(a_target)) return;
-    a_voice.targetSpeed = a_target;
+    // Retail stores the product result as f32 before it reaches this state.
+    a_voice.targetSpeed = RetailF32(a_target);
     if (std::isfinite(a_durationMs) && a_durationMs != 0.0f) {
-        // Retail stores one fixed f32 frequency delta per millisecond, then
-        // applies rate * elapsed time on each audio-manager update. A negative
-        // nonzero duration therefore produces the same reverse-direction rate.
-        a_voice.speedRampRate =
-            (a_target - a_voice.speed) / a_durationMs;
+        // Native uses fsubs then fdivs: round the target difference before
+        // dividing, then retain the f32 rate at voice +0x1c.
+        const float targetDelta = RetailF32(a_voice.targetSpeed - a_voice.speed);
+        a_voice.speedRampRate = RetailF32(targetDelta / a_durationMs);
     } else {
         a_voice.speed = a_target;
         a_voice.speedRampRate = 0.0f;
@@ -433,47 +620,29 @@ double PlaybackAdvanceMs(const VoiceState& a_voice, double a_elapsedMs) {
            (a_elapsedMs - rampMs) * a_voice.targetSpeed;
 }
 
-// Short windowed-sinc filter limits aliasing when playback rate changes.
-using ResampleReader = float (*)(const void*, size_t, size_t);
-float ReadStereoFloat(const void* a_samples, size_t a_frame, size_t a_channel) {
-    const auto* samples = static_cast<const float*>(a_samples);
-    return samples[a_frame * 2 + a_channel];
-}
 struct Pcm16Source {
     const int16_t* samples = nullptr;
     size_t channels = 1;
 };
-float ReadPcm16(const void* a_source, size_t a_frame, size_t a_channel) {
-    const auto* source = static_cast<const Pcm16Source*>(a_source);
-    const size_t channel = source->channels == 1 ? 0 : a_channel;
-    return source->samples[a_frame * source->channels + channel] / 32768.0f;
+float ReadPcm16(const Pcm16Source& source, size_t frame, size_t outChannel) {
+    const size_t channel = source.channels == 1 ? 0 : outChannel;
+    return source.samples[frame * source.channels + channel] / 32768.0f;
 }
 
-float InterpolatedSample(const void* a_source, ResampleReader a_read,
-                        size_t a_frameCount, size_t a_channel,
-                        double a_sourceFrame, double a_sourceStep,
-                        bool a_loop = false,
-                        bool a_exactIntegerPlaybackFrame = false) {
-    if (!a_source || !a_read || a_frameCount == 0) return 0.0f;
+// Decoding resamples source PCM to the mixer output rate.
+float ResampleDecodedFrame(const Pcm16Source& a_source,
+                           size_t a_frameCount, size_t a_channel,
+                           double a_sourceFrame, double a_sourceStep) {
+    if (!a_source.samples || a_frameCount == 0) return 0.0f;
     const double integral = std::floor(a_sourceFrame);
     const int64_t base = static_cast<int64_t>(integral);
     const double fraction = std::clamp(a_sourceFrame - integral, 0.0, 1.0);
-    auto resolveIndex = [a_frameCount, a_loop](int64_t index) {
-        if (a_loop) {
-            const int64_t length = static_cast<int64_t>(a_frameCount);
-            index %= length;
-            if (index < 0) index += length;
-            return static_cast<size_t>(index);
-        }
+    auto resolveIndex = [a_frameCount](int64_t index) {
         return static_cast<size_t>(std::clamp<int64_t>(
             index, 0, static_cast<int64_t>(a_frameCount - 1)));
     };
-    // Retail playback reads the exact PCM frame at integer positions; the
-    // playback rate alone does not trigger the decode resampling filter.
-    if (fraction == 0.0 &&
-        (a_exactIntegerPlaybackFrame ||
-         std::fabs(a_sourceStep - 1.0) < 1.0e-6))
-        return a_read(a_source, resolveIndex(base), a_channel);
+    if (fraction == 0.0 && std::fabs(a_sourceStep - 1.0) < 1.0e-6)
+        return ReadPcm16(a_source, resolveIndex(base), a_channel);
 
     constexpr int radius = 2;
     const double cutoff = std::min(1.0, 1.0 / std::max(1.0, a_sourceStep));
@@ -490,7 +659,7 @@ float InterpolatedSample(const void* a_source, ResampleReader a_read,
             3.14159265358979323846 * offset / radius) +
             0.08 * std::cos(2.0 * 3.14159265358979323846 * offset / radius);
         const double weight = cutoff * sinc * window;
-        weighted += a_read(a_source, resolveIndex(base + tap), a_channel) * weight;
+        weighted += ReadPcm16(a_source, resolveIndex(base + tap), a_channel) * weight;
         weightSum += weight;
     }
     return weightSum != 0.0 ? static_cast<float>(weighted / weightSum) : 0.0f;
@@ -684,6 +853,8 @@ uint32_t ReadU32BE(const unsigned char* a_bytes) {
            ((uint32_t)a_bytes[2] << 8) | (uint32_t)a_bytes[3];
 }
 
+int ReadMp3LengthMs(const std::string& path);
+
 // Duration is script-visible even before desktop audio output exists:
 // EntityBasePS3 uses getSoundLength to compute note gate times, and the
 // campaign record player seeks relative to getVoiceLength. Read only the
@@ -709,6 +880,10 @@ int ReadSoundLengthMs(const std::string& a_path) {
         uint64_t ms = ((uint64_t)bytes / 16) * 28 * 1000 / rate;
         return ms <= (uint64_t)std::numeric_limits<int>::max() ? (int)ms : 0;
     }
+
+    if (std::memcmp(header.data(), "ID3", 3) == 0 ||
+        (header[0] == 0xff && (header[1] & 0xe0) == 0xe0))
+        return ReadMp3LengthMs(*resolved);
 
     if (std::memcmp(header.data(), "RIFF", 4) != 0 ||
         std::memcmp(header.data() + 8, "WAVE", 4) != 0) return 0;
@@ -818,7 +993,7 @@ bool DecodeVagFile(const std::string& a_filePath, std::vector<float>& a_stereo,
     const double sourceStep = static_cast<double>(sourceRate) / kOutputRate;
     for (size_t frame = 0; frame < outputFrames; ++frame) {
         const double sourcePosition = static_cast<double>(frame) * sourceRate / kOutputRate;
-        const float mono = InterpolatedSample(&source, ReadPcm16, frameCount, 0,
+        const float mono = ResampleDecodedFrame(source, frameCount, 0,
                                              sourcePosition, sourceStep);
         a_stereo[frame * 2] = mono;
         a_stereo[frame * 2 + 1] = mono;
@@ -860,8 +1035,8 @@ bool DecodeMp3File(const std::string& a_filePath, std::vector<float>& a_stereo,
     for (size_t frame = 0; frame < outputFrames; ++frame) {
         const double sourcePosition = static_cast<double>(frame) * info.hz / kOutputRate;
         for (size_t channel = 0; channel < 2; ++channel) {
-            a_stereo[frame * 2 + channel] = InterpolatedSample(
-                &source, ReadPcm16, sourceFrames, channel, sourcePosition,
+            a_stereo[frame * 2 + channel] = ResampleDecodedFrame(
+                source, sourceFrames, channel, sourcePosition,
                 sourceStep);
         }
     }
@@ -873,6 +1048,172 @@ int RetailSoundResourceKind(const std::string& a_path) {
     int kind = a_path.find(".vag") != std::string::npos ? 1 : 0;
     if (a_path.find(".fsb") != std::string::npos) kind = 2;
     return kind;
+}
+
+constexpr unsigned char kPcmSubtypeGuid[16] = {
+    1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71
+};
+
+// The PS3 WAV codec parses several PCM formats but only opens signed 16-bit
+// PCM (FUN_00256f5c). Leave other WAV encodings to their existing decoders.
+bool UnsupportedPcmWave(const std::string& a_filePath) {
+    std::ifstream stream(std::filesystem::u8path(a_filePath), std::ios::binary);
+    std::array<unsigned char, 12> header{};
+    if (!stream.read(reinterpret_cast<char*>(header.data()), header.size()) ||
+        std::memcmp(header.data(), "RIFF", 4) != 0 ||
+        std::memcmp(header.data() + 8, "WAVE", 4) != 0) return false;
+
+    std::array<unsigned char, 8> chunk{};
+    while (stream.read(reinterpret_cast<char*>(chunk.data()), chunk.size())) {
+        const uint32_t size = ReadU32LE(chunk.data() + 4);
+        if (std::memcmp(chunk.data(), "fmt ", 4) == 0 && size >= 16) {
+            std::array<unsigned char, 16> fmt{};
+            if (!stream.read(reinterpret_cast<char*>(fmt.data()), fmt.size())) return false;
+            const unsigned format = fmt[0] | (unsigned(fmt[1]) << 8);
+            const unsigned bits = fmt[14] | (unsigned(fmt[15]) << 8);
+            if (format == 0xfffe && size >= 40) {
+                std::array<unsigned char, 24> extra{};
+                if (!stream.read(reinterpret_cast<char*>(extra.data()), extra.size())) return false;
+                constexpr unsigned char floatGuid[16] = {
+                    3, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71
+                };
+                if (std::memcmp(extra.data() + 8, kPcmSubtypeGuid, 16) == 0) return bits != 16;
+                if (std::memcmp(extra.data() + 8, floatGuid, 16) == 0) return true;
+            }
+            return (format == 1 && bits != 16) || format == 3;
+        }
+        stream.seekg(static_cast<std::streamoff>(size) + (size & 1), std::ios::cur);
+    }
+    return false;
+}
+
+// Experimental accounting is currently limited to 16-bit PCM WAV.
+bool ReadPcmFrameInfo(const std::string& a_filePath, std::uint64_t& a_frames,
+                      unsigned& a_channels) {
+    std::ifstream stream(std::filesystem::u8path(a_filePath), std::ios::binary);
+    std::array<unsigned char, 12> header{};
+    if (!stream.read(reinterpret_cast<char*>(header.data()), header.size()) ||
+        std::memcmp(header.data(), "RIFF", 4) != 0 ||
+        std::memcmp(header.data() + 8, "WAVE", 4) != 0) return false;
+    unsigned format = 0, channels = 0, bits = 0, blockAlign = 0;
+    std::uint32_t dataBytes = 0;
+    std::array<unsigned char, 8> chunk{};
+    while (stream.read(reinterpret_cast<char*>(chunk.data()), chunk.size())) {
+        const auto size = ReadU32LE(chunk.data() + 4);
+        if (std::memcmp(chunk.data(), "fmt ", 4) == 0 && size >= 16) {
+            std::array<unsigned char, 16> fmt{};
+            if (!stream.read(reinterpret_cast<char*>(fmt.data()), fmt.size())) return false;
+            format = fmt[0] | (unsigned(fmt[1]) << 8);
+            channels = fmt[2] | (unsigned(fmt[3]) << 8);
+            blockAlign = fmt[12] | (unsigned(fmt[13]) << 8);
+            bits = fmt[14] | (unsigned(fmt[15]) << 8);
+            unsigned consumed = 16;
+            if (format == 0xfffe && size >= 40) {
+                std::array<unsigned char, 24> extra{};
+                if (!stream.read(reinterpret_cast<char*>(extra.data()), extra.size())) return false;
+                consumed += extra.size();
+                if (std::memcmp(extra.data() + 8, kPcmSubtypeGuid, 16) == 0) format = 1;
+            }
+            stream.seekg(static_cast<std::streamoff>(size - consumed) + (size & 1), std::ios::cur);
+        } else {
+            if (std::memcmp(chunk.data(), "data", 4) == 0) dataBytes = size;
+            stream.seekg(static_cast<std::streamoff>(size) + (size & 1), std::ios::cur);
+        }
+        if (format && dataBytes) break;
+    }
+    if (format != 1 || bits != 16 || channels == 0 || channels > 8 ||
+        blockAlign != channels * 2 || dataBytes == 0 || dataBytes % blockAlign) return false;
+    a_frames = dataBytes / blockAlign;
+    a_channels = channels;
+    return true;
+}
+
+struct Mp3AccountingProbe {
+    std::uint64_t fileBytes = 0;
+    std::optional<std::uint64_t> frames;
+    unsigned channels = 0;
+    unsigned sampleRate = 0;
+};
+
+int CaptureMp3AccountingFrame(void* context, const std::uint8_t* frame, int frameBytes,
+                              int, std::size_t, std::uint64_t offset, mp3dec_frame_info_t* info) {
+    auto& probe = *static_cast<Mp3AccountingProbe*>(context);
+    if (frameBytes <= 0 || offset > probe.fileBytes || !info || info->layer != 3) return 1;
+    probe.frames = RetailMp3FramesFromHeader(frame, static_cast<std::size_t>(frameBytes),
+                                             probe.fileBytes - offset);
+    probe.channels = static_cast<unsigned>(info->channels);
+    probe.sampleRate = static_cast<unsigned>(info->hz);
+    return 1; // Only the first frame is needed.
+}
+
+int ReadMp3LengthMs(const std::string& path) {
+    std::error_code error;
+    const auto fileBytes = std::filesystem::file_size(path, error);
+    if (error || fileBytes > std::numeric_limits<std::uint32_t>::max()) return 0;
+    Mp3AccountingProbe probe{fileBytes, std::nullopt, 0, 0};
+    mp3dec_iterate(path.c_str(), CaptureMp3AccountingFrame, &probe);
+    if (!probe.frames || !probe.sampleRate) return 0;
+    const auto ms = *probe.frames * 1000 / probe.sampleRate;
+    return ms <= static_cast<std::uint64_t>(std::numeric_limits<int>::max()) ? static_cast<int>(ms) : 0;
+}
+
+bool ReadMp3AccountingInfo(const std::string& path, DecodedSound& sample) {
+    std::error_code error;
+    const auto fileBytes = std::filesystem::file_size(path, error);
+    if (error || fileBytes < 10 || fileBytes > std::numeric_limits<std::uint32_t>::max()) return false;
+    std::ifstream stream(path, std::ios::binary);
+    std::array<std::uint8_t, 10> header{};
+    if (!stream.read(reinterpret_cast<char*>(header.data()), header.size())) return false;
+    if (fileBytes >= 128) {
+        stream.seekg(-128, std::ios::end);
+        std::array<std::uint8_t, 128> tail{};
+        if (!stream.read(reinterpret_cast<char*>(tail.data()), tail.size())) return false;
+        auto tags = RetailId3v1Tags(tail.data(), tail.size());
+        if (tags) sample.mp3Tags = std::move(*tags);
+    }
+    if (std::memcmp(header.data(), "ID3", 3) == 0) {
+        for (unsigned i = 6; i < 10; ++i) if (header[i] & 0x80) return false;
+        const std::uint64_t tagBytes = (std::uint64_t(header[6]) << 21) |
+            (std::uint64_t(header[7]) << 14) | (std::uint64_t(header[8]) << 7) | header[9];
+        // Keep this opt-in diagnostic bounded for unusually large metadata.
+        if (tagBytes > 16 * 1024 * 1024 || tagBytes + 10 > fileBytes) return false;
+        const auto bytesToRead = static_cast<std::size_t>(
+            std::min<std::uint64_t>(fileBytes, tagBytes + 10 + 0x100000));
+        std::vector<std::uint8_t> prefix(bytesToRead);
+        stream.clear();
+        stream.seekg(0);
+        if (!stream.read(reinterpret_cast<char*>(prefix.data()), prefix.size())) return false;
+        auto tags = RetailId3Tags(prefix.data(), prefix.size());
+        if (!tags) return false;
+        sample.mp3Tags.insert(sample.mp3Tags.end(), tags->begin(), tags->end());
+    }
+    Mp3AccountingProbe probe{fileBytes, std::nullopt, 0, 0};
+    mp3dec_iterate(path.c_str(), CaptureMp3AccountingFrame, &probe);
+    if (!probe.frames || !*probe.frames || probe.channels < 1 || probe.channels > 2) return false;
+    sample.mp3SourceFrames = *probe.frames;
+    sample.mp3SourceChannels = probe.channels;
+    return true;
+}
+
+void AccountSoundMemory(const std::string& a_path, const DecodedSound& a_sample) {
+    auto* memory = ExperimentalMemory();
+    if (!memory) return;
+    if (a_sample.isMp3) {
+        if (!a_sample.mp3AccountingValid ||
+            !memory->mp3.Load(a_path, a_sample.mp3SourceFrames, a_sample.mp3SourceChannels,
+                              a_sample.mp3Tags, true))
+            std::fprintf(stderr, "Experimental MP3 memory: unsupported or failed resource '%s'\n", a_path.c_str());
+        return;
+    }
+    if (a_sample.isVag) {
+        if (!memory->pcm.LoadVag(a_path, a_sample.pcmSourceFrames))
+            std::fprintf(stderr, "Experimental VAG memory: unsupported or failed resource '%s'\n", a_path.c_str());
+        return;
+    }
+    if (!a_sample.pcmSourceFrames ||
+        !memory->pcm.Load(a_path, a_sample.pcmSourceFrames, a_sample.pcmSourceChannels)) {
+        std::fprintf(stderr, "Experimental PCM memory: unsupported or failed resource '%s'\n", a_path.c_str());
+    }
 }
 
 std::shared_ptr<DecodedSound> DecodeSound(const std::string& a_path) {
@@ -896,29 +1237,45 @@ std::shared_ptr<DecodedSound> DecodeSound(const std::string& a_path) {
     if (isVag) {
         if (!DecodeVagFile(*resolved, sample->stereo, sample->sourceChannels))
             return {};
+        sample->isVag = true;
+        std::ifstream vag(std::filesystem::u8path(*resolved), std::ios::binary);
+        std::array<unsigned char, 16> header{};
+        if (vag.read(reinterpret_cast<char*>(header.data()), header.size()))
+            sample->pcmSourceFrames = (std::uint64_t(ReadU32BE(header.data() + 12)) / 16) * 28;
     } else if (isMp3) {
         if (!DecodeMp3File(*resolved, sample->stereo, sample->sourceChannels))
             return {};
+        sample->isMp3 = true;
     } else if (isFsb) {
         // Retail has a distinct FSB loader path; do not pass an unsupported
         // bank to the WAV decoder and accidentally treat it as a default sample.
         return {};
-    } else if (!g_audioFrontend || !g_audioFrontend->DecodeWave(
+    } else if (UnsupportedPcmWave(*resolved) || !g_audioFrontend || !g_audioFrontend->DecodeWave(
                    *resolved, kOutputRate, sample->stereo,
                    sample->sourceChannels)) {
         return {};
+    }
+    if (ExperimentalMemory()) {
+        if (isMp3) sample->mp3AccountingValid = ReadMp3AccountingInfo(*resolved, *sample);
+        else if (!isVag) ReadPcmFrameInfo(*resolved, sample->pcmSourceFrames, sample->pcmSourceChannels);
     }
     g_decodedSounds[a_path] = sample;
     return sample;
 }
 
-void QueueMixedVoices(float a_deltaMs) {
-    if ((!g_audioOutputStarted || !g_audioFrontend) && !g_audioCaptureFile) return;
-    const double wanted = a_deltaMs * kOutputRate / 1000.0 + g_fractionalOutputFrames;
-    int frameCount = (int)std::min(8192.0, std::floor(wanted));
-    g_fractionalOutputFrames = wanted - std::floor(wanted);
-    if (frameCount <= 0) return;
+int TakeMixerFrames(float deltaMs) {
+    // Each PS3 output notification consumes whole 256-frame slots. Leave
+    // the remainder for the next game update so commands never split a slot.
+    const double wanted = deltaMs * kOutputRate / 1000.0 + g_pendingOutputFrames;
+    const double blocks = std::floor(wanted / kMixerBlockFrames);
+    g_pendingOutputFrames = wanted - blocks * kMixerBlockFrames;
+    return static_cast<int>(std::min(blocks, 8192.0 / kMixerBlockFrames)) * kMixerBlockFrames;
+}
+
+void QueueMixedVoices(float a_deltaMs, int frameCount) {
+    if (frameCount <= 0 || ((!g_audioOutputStarted || !g_audioFrontend) && !g_audioCaptureFile)) return;
     std::vector<float> mix((size_t)frameCount * 2, 0.0f);
+    g_filterMixer.Begin(mix.size());
     const float voiceGainScale = RetailF32(
         State().masterVolume * State().sfxVolume);
     for (auto& entry : State().voices) {
@@ -933,23 +1290,18 @@ void QueueMixedVoices(float a_deltaMs) {
         const std::shared_ptr<DecodedSound>& playbackSample =
             voice.timeStretchedSample ? voice.timeStretchedSample : voice.sample;
         if (!playbackSample || playbackSample->stereo.size() < 2) continue;
+        auto& input = g_filterMixer.Input(voice.effectChainHandle, mix);
         const size_t soundFrames = playbackSample->stereo.size() / 2;
         const float pan = std::clamp(voice.pan, -1.0f, 1.0f);
-        // Captures show different backend scales for mono and stereo samples.
-        const float channelGain = playbackSample->sourceChannels == 1
-            ? (2.0f / 3.0f) : 0.70710678f;
-        const float gain = std::max(0.0f, voice.volume * voiceGainScale) *
-                           channelGain * voice.loopGainScale;
-        // Retail captures show a small level change as playback rate moves
-        // away from unity. Compensate for it in the software mixer.
-        const float rateGain = voice.speed > 0.0f
-            ? static_cast<float>(std::pow(voice.speed, -0.047)) : 1.0f;
-        const float panAngle = (pan + 1.0f) * 0.7853981633974483f;
+        constexpr float channelGain = 0.70710678f;
+        const float scaledVoiceGain = RetailF32(voice.volume * voiceGainScale);
         const bool monoSource = playbackSample->sourceChannels == 1;
+        const float panAngle = (pan + 1.0f) * 0.7853981633974483f;
         const float leftPan = monoSource ? std::cos(panAngle)
             : (pan > 0.0f ? 1.0f - pan : 1.0f);
         const float rightPan = monoSource ? std::sin(panAngle)
             : (pan < 0.0f ? 1.0f + pan : 1.0f);
+        const double firstSourceFrame = voice.positionMs * (kOutputRate / 1000.0);
         for (int frame = 0; frame < frameCount; ++frame) {
             const double frameMs = (double)frame * 1000.0 / kOutputRate;
             const bool fadeActive = voice.stopping || voice.gateFading;
@@ -967,29 +1319,49 @@ void QueueMixedVoices(float a_deltaMs) {
                         a_deltaMs / voice.fadeDurationMs,
                     0.0, 1.0))
                 : fadeActive ? voice.fadeGain : 1.0f;
-            const double positionMs = voice.positionMs +
-                PlaybackAdvanceMs(voice, frameMs);
-            double sourceFrame = positionMs * kOutputRate / 1000.0;
-            if (voice.looping || voice.loopCount > 0) {
+            const float effectiveVoiceGain = ClampBackendVoiceGain(
+                RetailF32(scaledVoiceGain * fade));
+            // PS3 mono and stereo voices ramp for their first 64 output frames.
+            // A loop boundary does not restart the ramp.
+            const float onsetGain = std::min(voice.onsetFrames + frame, 64) / 64.0f;
+            const float gain = effectiveVoiceGain * channelGain * onsetGain;
+            // Keep constant-speed offsets in samples so the first frame past
+            // the end cannot round back onto the last sample via milliseconds.
+            double sourceFrame = voice.speedRampRate == 0.0f
+                ? firstSourceFrame + static_cast<double>(frame) * voice.speed
+                : (voice.positionMs + PlaybackAdvanceMs(voice, frameMs)) * kOutputRate / 1000.0;
+            const bool endlessLoop = voice.looping || voice.loopCount < 0;
+            const bool hasLoopCount = endlessLoop || voice.loopCount > 0;
+            const double loopIndex = std::floor(sourceFrame / soundFrames);
+            // A finite repeat budget applies inside the queued audio block too.
+            // Checking only at the end of the manager tick lets short sounds
+            // wrap several times before the count is decremented.
+            if (!endlessLoop && hasLoopCount && loopIndex > voice.loopCount)
+                continue;
+            const bool wrapInterpolation = endlessLoop ||
+                (voice.loopCount > 0 && loopIndex < voice.loopCount);
+            if (hasLoopCount) {
                 sourceFrame = std::fmod(sourceFrame, (double)soundFrames);
                 if (sourceFrame < 0.0) sourceFrame += soundFrames;
             }
             if (sourceFrame < 0.0 || sourceFrame >= soundFrames) continue;
-            const double sourceStep = std::fabs(voice.speed +
-                static_cast<double>(voice.speedRampRate) * frameMs);
-            const float leftSample = InterpolatedSample(
-                playbackSample->stereo.data(), ReadStereoFloat,
-                soundFrames, 0, sourceFrame, sourceStep,
-                voice.looping || voice.loopCount > 0, true);
-            const float rightSample = InterpolatedSample(
-                playbackSample->stereo.data(), ReadStereoFloat,
-                soundFrames, 1, sourceFrame, sourceStep,
-                voice.looping || voice.loopCount > 0, true);
-            mix[(size_t)frame * 2] += leftSample * gain * rateGain * fade * leftPan;
-            mix[(size_t)frame * 2 + 1] += rightSample * gain * rateGain * fade * rightPan;
+            // The voice resampler interpolates adjacent PCM frames.
+            const size_t frameIndex = static_cast<size_t>(sourceFrame);
+            const size_t nextFrame = frameIndex + 1 < soundFrames ? frameIndex + 1
+                : (wrapInterpolation ? 0 : frameIndex);
+            const float fraction = static_cast<float>(sourceFrame - frameIndex);
+            const float* first = &playbackSample->stereo[2 * frameIndex];
+            const float* next = &playbackSample->stereo[2 * nextFrame];
+            const float leftSample = first[0] + fraction * (next[0] - first[0]);
+            const float rightSample = first[1] + fraction * (next[1] - first[1]);
+            // The effective backend gain above already includes the fade
+            // factor, matching retail's single voice-volume update.
+            input[(size_t)frame * 2] += leftSample * gain * leftPan;
+            input[(size_t)frame * 2 + 1] += rightSample * gain * rightPan;
         }
+        voice.onsetFrames = std::min(64, voice.onsetFrames + frameCount);
     }
-    for (float& sample : mix) sample = std::clamp(sample, -1.0f, 1.0f);
+    g_filterMixer.Finish(mix);
     if (g_audioCaptureFile)
         std::fwrite(mix.data(), sizeof(float), mix.size(), g_audioCaptureFile);
     if (g_audioOutputStarted && g_audioFrontend)
@@ -1001,6 +1373,11 @@ int CreateVoiceState(const std::string& a_path, float a_pan, float a_volume,
                      int a_referenceNote = 48) {
     auto sample = DecodeSound(a_path);
     if (!sample || sample->stereo.empty()) return 0;
+    AccountSoundMemory(a_path, *sample);
+    State().loadedSounds.insert(a_path);
+    g_loadedSoundSamples[a_path] = sample;
+    g_loadedSoundModes.try_emplace(a_path, 0);
+    g_loadedSoundResourceKinds.try_emplace(a_path, RetailSoundResourceKind(a_path));
 
     const int id = State().nextVoiceId++;
     VoiceState voice;
@@ -1022,6 +1399,17 @@ int CreateVoiceState(const std::string& a_path, float a_pan, float a_volume,
 
 // --- loading ---------------------------------------------------------
 
+bool LoadSoundResource(const std::string& path, int mode) {
+    auto sample = DecodeSound(path);
+    if (!sample || sample->stereo.empty()) return false;
+    AccountSoundMemory(path, *sample);
+    State().loadedSounds.insert(path);
+    g_loadedSoundSamples[path] = std::move(sample);
+    g_loadedSoundModes.try_emplace(path, mode);
+    g_loadedSoundResourceKinds.try_emplace(path, RetailSoundResourceKind(path));
+    return true;
+}
+
 int GM_CDECL gmf_loadSound(gmThread* a_thread) {
     const int count = a_thread->GetNumParams();
     if (count != 1 && count != 2) {
@@ -1040,23 +1428,23 @@ int GM_CDECL gmf_loadSound(gmThread* a_thread) {
         a_thread->PushInt(0);
         return GM_OK;
     }
-    auto sample = DecodeSound(path);
-    const bool loaded = sample && !sample->stereo.empty();
-    if (loaded) {
-        State().loadedSounds.insert(path);
-        g_loadedSoundSamples[path] = std::move(sample);
-        g_loadedSoundModes.try_emplace(path, mode);
-        g_loadedSoundResourceKinds.try_emplace(path, RetailSoundResourceKind(path));
-    }
+    const bool loaded = LoadSoundResource(path, mode);
     a_thread->PushInt(loaded ? 1 : 0);
     return GM_OK;
 }
 int GM_CDECL gmf_unloadSound(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
     GM_STRING_PARAM(path, 0, "");
+    if (auto* memory = ExperimentalMemory()) {
+        memory->mp3.Unload(path);
+        memory->pcm.Unload(path);
+    }
     State().loadedSounds.erase(path);
     State().soundLengthMs.erase(path);
     g_loadedSoundSamples.erase(path);
+    for (auto& entry : State().voices) {
+        if (entry.second.soundFile == path) entry.second.sampleUnloaded = true;
+    }
     g_loadedSoundModes.erase(path);
     g_loadedSoundResourceKinds.erase(path);
     // The weak cache owns no decoded sample by itself. Erasing its entry
@@ -1080,6 +1468,7 @@ int GM_CDECL gmf_loadSampleList(gmThread* a_thread) {
         if (!State().enabled) continue;
         auto sample = DecodeSound(path);
         if (!sample || sample->stereo.empty()) continue;
+        AccountSoundMemory(path, *sample);
         State().loadedSounds.insert(path);
         g_loadedSoundSamples[path] = std::move(sample);
         g_loadedSoundModes.try_emplace(path, 0);
@@ -1392,15 +1781,15 @@ int GM_CDECL gmf_stopVoice(gmThread* a_thread) {
     if (count != 1 && count != 2) return GM_EXCEPTION;
     const gmVariable& voiceArg = a_thread->Param(0);
     const int voice = voiceArg.IsFloat()
-        ? static_cast<int>(voiceArg.GetFloat())
-        : (voiceArg.IsInt() ? static_cast<int>(voiceArg.GetInt()) : 0);
+        ? RetailMath::Fctiwz(voiceArg.GetFloat())
+        : static_cast<int>(voiceArg.m_value.m_int);
     double timeMs = 0.0;
     if (count == 2) {
         const gmVariable& durationArg = a_thread->Param(1);
         if (durationArg.IsFloat())
             timeMs = static_cast<double>(durationArg.GetFloat());
-        else if (durationArg.IsInt())
-            timeMs = static_cast<double>(durationArg.GetInt());
+        else
+            timeMs = static_cast<double>(durationArg.m_value.m_int);
     }
     if (VoiceState* v = FindVoice(voice)) {
         if (timeMs > 0.0) {
@@ -1481,7 +1870,8 @@ int GM_CDECL gmf_getVoiceVolume(gmThread* a_thread) {
     const float voiceGainScale = RetailF32(
         State().masterVolume * State().sfxVolume);
     const float scaledVoiceGain = RetailF32(voiceGainScale * v->volume);
-    const float backendBaseGain = RetailF32(scaledVoiceGain * v->fadeGain);
+    const float backendBaseGain = ClampBackendVoiceGain(
+        RetailF32(scaledVoiceGain * v->fadeGain));
     const float normalizedGain = RetailF32(backendBaseGain / voiceGainScale);
     const float nonpositiveScale = 0.0f - voiceGainScale;
     const float nonnegativeScale = voiceGainScale - 0.0f;
@@ -1536,7 +1926,7 @@ int GM_CDECL gmf_setVoiceNote(gmThread* a_thread) {
     const int voice = a_thread->Param(0).m_value.m_int;
     const gmVariable& noteArg = a_thread->Param(1);
     const int note = noteArg.IsFloat()
-        ? static_cast<int>(noteArg.GetFloat())
+        ? RetailMath::Fctiwz(noteArg.GetFloat())
         : static_cast<int>(noteArg.m_value.m_int);
     if (VoiceState* v = FindVoice(voice)) {
         const float speed = v->sourceBaseSpeed * (note == 96 ? 1.0f :
@@ -1578,7 +1968,7 @@ int GM_CDECL gmf_setVoicePosition(gmThread* a_thread) {
     const int voice = a_thread->Param(0).m_value.m_int;
     const gmVariable& positionArg = a_thread->Param(1);
     const int ms = positionArg.IsFloat()
-        ? static_cast<int>(positionArg.GetFloat())
+        ? RetailMath::Fctiwz(positionArg.GetFloat())
         : positionArg.m_value.m_int;
     if (VoiceState* v = FindVoice(voice)) v->positionMs = ms;
     return GM_OK;
@@ -1605,7 +1995,10 @@ int GM_CDECL gmf_getVoiceLength(gmThread* a_thread) {
 int GM_CDECL gmf_getSoundLength(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
     GM_STRING_PARAM(path, 0, "");
-    a_thread->PushInt(SoundLengthMs(path));
+    // Retail resolves the sound through __Load_sound before reading its length.
+    const bool loaded = g_loadedSoundSamples.count(path) != 0 ||
+                        (State().enabled && LoadSoundResource(path, 0));
+    a_thread->PushInt(loaded ? SoundLengthMs(path) : 0);
     return GM_OK;
 }
 // Retail Audio manager state controls. The bytecode wrapper and manager
@@ -1634,21 +2027,18 @@ int GM_CDECL gmf_setVoiceLoop(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(2);
     const int voice = a_thread->Param(0).m_value.m_int;
     const bool loop = a_thread->Param(1).m_value.m_int != 0;
-    if (VoiceState* v = FindVoice(voice)) {
-        v->looping = loop;
-        v->loopGainScale = loop || v->loopCount > 0 ? 1.05f : 1.0f;
-    }
+    if (VoiceState* v = FindVoice(voice)) v->looping = loop;
     return GM_OK;
 }
 int GM_CDECL gmf_setVoiceLoopCount(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(2);
     const int voice = a_thread->Param(0).m_value.m_int;
     const int count = a_thread->Param(1).m_value.m_int;
-    if (VoiceState* v = FindVoice(voice)) {
-        v->loopCount = std::max(0, count);
-        // Repeated passes measure about 5% below retail FMOD in captures.
-        v->loopGainScale = v->looping || v->loopCount > 0 ? 1.05f : 1.0f;
-    }
+    // Retail forwards -1 to the channel loop-count method and rejects counts
+    // below -1. FMOD uses -1 for an endless loop; invalid values have no
+    // playback side effect.
+    if (count < -1) return GM_OK;
+    if (VoiceState* v = FindVoice(voice)) v->loopCount = count;
     return GM_OK;
 }
 int GM_CDECL gmf_getAllVoices(gmThread* a_thread) {
@@ -1749,6 +2139,19 @@ gmVariable RetailEffectParameterValue(const gmVariable& a_value, int a_type, int
         return gmVariable((gmint)value);
     return gmVariable((float)value);
 }
+uint32_t MixerHandle(gmMachine* machine, gmTableObject* chain) {
+    const gmVariable handle = chain->Get(machine, "__nativeHandle");
+    return handle.IsInt() ? static_cast<uint32_t>(handle.GetInt())
+                          : OpenEggAudio::FilterMixer::NoChain;
+}
+OpenEggAudio::Filter* MixerFilter(gmMachine* machine, gmTableObject* effect) {
+    const gmVariable owner = effect->Get(machine, "__owner");
+    const gmVariable slot = effect->Get(machine, "__ownerSlot");
+    if (owner.m_type != GM_TABLE || !slot.IsInt() ||
+        effect->Get(machine, "__freed").m_type != GM_NULL) return nullptr;
+    auto* chain = static_cast<gmTableObject*>(machine->GetObject(owner.m_value.m_ref));
+    return chain ? g_filterMixer.GetFilter(MixerHandle(machine, chain), slot.GetInt()) : nullptr;
+}
 void StoreRetailEffectParameter(gmMachine* a_machine, gmTableObject* a_effect,
                                 int a_paramId, const gmVariable& a_value) {
     gmVariable type = a_effect->Get(a_machine, "__type");
@@ -1756,15 +2159,29 @@ void StoreRetailEffectParameter(gmMachine* a_machine, gmTableObject* a_effect,
     if (!RetailEffectTypeHasParameters(effectType)) return;
     char key[32];
     snprintf(key, sizeof(key), "__p%d", a_paramId);
-    a_effect->Set(a_machine, key, RetailEffectParameterValue(a_value, effectType, a_paramId));
+    const gmVariable value = RetailEffectParameterValue(a_value, effectType, a_paramId);
+    a_effect->Set(a_machine, key, value);
+    if (auto* filter = MixerFilter(a_machine, a_effect))
+        filter->SetParameter(a_paramId, value.IsInt() ? double(value.GetInt()) : value.GetFloat());
+}
+
+void ApplyEffectParameterPairs(gmThread* thread, gmTableObject* effect, int first) {
+    for (int i = first; i + 1 < thread->GetNumParams(); i += 2) {
+        const int id = thread->ParamInt(i, 0);
+        StoreRetailEffectParameter(thread->GetMachine(), effect, id, thread->Param(i + 1));
+    }
 }
 void ReleaseEffectHandleTable(gmMachine* a_machine, gmTableObject* a_effect) {
     if (!a_effect || a_effect->Get(a_machine, "__freed").m_type != GM_NULL) return;
+    auto* memory = ExperimentalMemory();
+    const bool accounted = memory && memory->dsp.Destroy(reinterpret_cast<std::uintptr_t>(a_effect));
     gmVariable owner = a_effect->Get(a_machine, "__owner");
     gmVariable slot = a_effect->Get(a_machine, "__ownerSlot");
     if (owner.m_type == GM_TABLE && slot.m_type == GM_INT) {
         gmTableObject* chain = (gmTableObject*)a_machine->GetObject(owner.m_value.m_ref);
         if (chain) {
+            if (accounted) memory->groups.RemoveFilter(MixerHandle(a_machine, chain));
+            g_filterMixer.RemoveFilter(MixerHandle(a_machine, chain), slot.GetInt());
             char key[24];
             snprintf(key, sizeof(key), "__effectSlot%d", slot.m_value.m_int);
             chain->Set(a_machine, key, gmVariable::s_null);
@@ -1788,8 +2205,14 @@ gmVariable MakeEffectTable(gmMachine& a_machine, int a_effectType) {
     t->Set(&a_machine, "setBypass", gmVariable(a_machine.AllocFunctionObject(
         [](gmThread* a_thread) -> int {
             gmTableObject* self = a_thread->ThisTable(); if (!self) return GM_EXCEPTION;
-            GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(b, 0, 0);
-            self->Set(a_thread->GetMachine(), "__bypass", gmVariable((gmint)(b != 0)));
+            GM_CHECK_NUM_PARAMS(1);
+            // Retail tests the first argument's payload word, including float -0.
+            const gmVariable& value = a_thread->Param(0);
+            const bool bypass = value.IsReference() ? value.m_value.m_ref != 0
+                                                    : value.m_value.m_int != 0;
+            self->Set(a_thread->GetMachine(), "__bypass", gmVariable((gmint)bypass));
+            if (auto* filter = MixerFilter(a_thread->GetMachine(), self))
+                filter->bypassed = bypass;
             return GM_OK;
         })));
     // The public method and addEffect's initial pair path share the exact
@@ -1798,11 +2221,7 @@ gmVariable MakeEffectTable(gmMachine& a_machine, int a_effectType) {
     t->Set(&a_machine, "setParam", gmVariable(a_machine.AllocFunctionObject(
         [](gmThread* a_thread) -> int {
             gmTableObject* self = a_thread->ThisTable(); if (!self) return GM_EXCEPTION;
-            GM_CHECK_NUM_PARAMS(2);
-            const gmVariable& id = a_thread->Param(0);
-            const int paramId = id.m_type == GM_INT ? id.m_value.m_int : 0;
-            StoreRetailEffectParameter(a_thread->GetMachine(), self, paramId,
-                                       a_thread->Param(1));
+            ApplyEffectParameterPairs(a_thread, self, 0);
             return GM_OK;
         })));
     return gmVariable(t);
@@ -1823,13 +2242,29 @@ int GM_CDECL gmf_chain_addEffect(gmThread* a_thread) {
     const int effectType = typeValue.m_type == GM_INT ? typeValue.m_value.m_int : 0;
     gmVariable effectVar = MakeEffectTable(*machine, effectType);
     gmTableObject* effect = (gmTableObject*)machine->GetObject(effectVar.m_value.m_ref);
+    if (auto workSize = AudioFilterDspWorkSize(effectType)) {
+        if (auto* memory = ExperimentalMemory()) {
+            const auto handle = MixerHandle(machine, self);
+            if (!memory->dsp.Create(reinterpret_cast<std::uintptr_t>(effect), handle, *workSize))
+                std::fprintf(stderr, "Experimental filter DSP allocation failed\n");
+            else
+                memory->groups.AddFilter(handle);
+        }
+    }
     effect->Set(machine, "__owner", gmVariable(self));
     effect->Set(machine, "__ownerSlot", gmVariable((gmint)freeSlot));
-    for (int i = 1; i + 1 < n; i += 2) {
-        const gmVariable& id = a_thread->Param(i);
-        const int paramId = id.m_type == GM_INT ? id.m_value.m_int : 0;
-        StoreRetailEffectParameter(machine, effect, paramId, a_thread->Param(i + 1));
+    const auto filterType = static_cast<OpenEggAudio::FilterType>(effectType);
+    switch (filterType) {
+        case OpenEggAudio::FilterType::LowPass:
+        case OpenEggAudio::FilterType::TrackerLowPass:
+        case OpenEggAudio::FilterType::HighPass:
+        case OpenEggAudio::FilterType::SimpleLowPass:
+            g_filterMixer.AddFilter(MixerHandle(machine, self), freeSlot, filterType, kOutputRate);
+            break;
+        default:
+            break;
     }
+    ApplyEffectParameterPairs(a_thread, effect, 1);
     snprintf(slotKey, sizeof(slotKey), "__effectSlot%d", freeSlot);
     self->Set(machine, slotKey, effectVar);
     a_thread->Push(effectVar);
@@ -1898,7 +2333,12 @@ void ReleaseEffectChainTable(gmMachine* a_machine, gmTableObject* a_chain) {
     g_effectChainVoiceIds.erase(a_chain);
     if (nativeHandle.m_type == GM_INT) {
         const uint32_t handle = static_cast<uint32_t>(nativeHandle.m_value.m_int);
+        if (auto* memory = ExperimentalMemory()) {
+            memory->dsp.ReleaseChain(handle);
+            memory->groups.Destroy(handle);
+        }
         g_effectChainsByHandle.erase(handle);
+        g_filterMixer.RemoveChain(handle);
         ChainHandles().Release(handle);
         a_chain->Set(a_machine, "__nativeHandle",
                      gmVariable(static_cast<gmint>(EffectChainHandlePool::kInvalidHandle)));
@@ -1979,6 +2419,11 @@ int GM_CDECL gmf_chain_addEffectChain(gmThread* a_thread) {
         }
     }
     child->Set(machine, "__parentChain", gmVariable(self));
+    g_filterMixer.SetParent(MixerHandle(machine, child), MixerHandle(machine, self));
+    if (auto* memory = ExperimentalMemory()) {
+        if (!memory->groups.Reparent(MixerHandle(machine, child), MixerHandle(machine, self)))
+            std::fprintf(stderr, "Experimental effect group reparent failed\n");
+    }
     return GM_OK;
 }
 int GM_CDECL gmf_chain_addVoice(gmThread* a_thread) {
@@ -2043,6 +2488,7 @@ gmVariable MakeEffectChainTable(gmMachine& a_machine, const std::string& a_name,
     t->Set(&a_machine, "addVoice", gmVariable(a_machine.AllocFunctionObject(gmf_chain_addVoice)));
     gmVariable chain(t);
     g_effectChainsByHandle[nativeHandle] = chain;
+    g_filterMixer.AddChain(nativeHandle);
     return chain;
 }
 gmVariable GetOrCreateMasterEffectChain(gmMachine& a_machine) {
@@ -2058,6 +2504,8 @@ gmVariable GetOrCreateMasterEffectChain(gmMachine& a_machine) {
         if (table) {
             table->Set(&a_machine, "__protected", gmVariable((gmint)1));
             RetainAudioGMVariable(a_machine, master);
+            if (auto* memory = ExperimentalMemory())
+                memory->groups.RegisterRoot(MixerHandle(&a_machine, table));
         }
     }
     return master;
@@ -2097,6 +2545,12 @@ int GM_CDECL gmf_createEffectChain(gmThread* a_thread) {
         if (parent && child) {
             gmVariable parentVar(parent);
             child->Set(machine, "__parentChain", parentVar);
+            g_filterMixer.SetParent(MixerHandle(machine, child), MixerHandle(machine, parent));
+            if (auto* memory = ExperimentalMemory()) {
+                if (!memory->groups.Create(MixerHandle(machine, child),
+                                           MixerHandle(machine, parent), name))
+                    std::fprintf(stderr, "Experimental effect group allocation failed\n");
+            }
             // Reuse the same slot/link rules as EffectChain.addEffectChain.
             for (int slot = 0; slot < 16; ++slot) {
                 char key[24];
@@ -2495,6 +2949,10 @@ int GM_CDECL gmf_saveScriptToFile(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_zeroInt(gmThread* a_thread) { a_thread->PushInt(0); return GM_OK; }
+int GM_CDECL gmf_getFreeMemory(gmThread* a_thread) {
+    a_thread->PushInt(static_cast<gmint>(ExperimentalMemory()->pool.FreeBytes()));
+    return GM_OK;
+}
 int GM_CDECL gmf_getDefaultBaseNote(gmThread* a_thread) {
     a_thread->PushInt(48);
     return GM_OK;
@@ -2585,7 +3043,7 @@ gmFunctionEntry s_audioLib[] = {
     {"hack_setEnabled", gmf_hackSetEnabled, nullptr},
     {"setFrequencyMultiplier", gmf_setFrequencyMultiplier, nullptr},
     {"getFrequencyMultiplier", gmf_getFrequencyMultiplier, nullptr},
-    {"getFreeMemory", gmf_zeroInt, nullptr},
+    {"getFreeMemory", gmf_getFreeMemory, nullptr},
     {"getDefaultBaseNote", gmf_getDefaultBaseNote, nullptr},
     {"getNumDiracDSPsFree", gmf_getDiracPoolEntriesFree, nullptr},
     {"getNumDiracDSPsUsed", gmf_getDiracPoolEntriesUsed, nullptr},
@@ -2617,6 +3075,10 @@ void LoadNetworkAudioScript(gmMachine& machine, const std::string& payload) {
 }
 
 void CleanupAudioManagerTrackedResources() {
+    if (g_experimentalAudioMemory) {
+        g_experimentalAudioMemory->mp3.UnloadAll();
+        g_experimentalAudioMemory->pcm.UnloadAll();
+    }
     State().loadedSounds.clear();
     State().soundLengthMs.clear();
     g_loadedSoundSamples.clear();
@@ -2635,12 +3097,56 @@ int CreateVoiceNative(const std::string& a_path, float a_pan, float a_volume,
     return CreateVoiceState(a_path, a_pan, a_volume, a_note);
 }
 
+int CreateVoiceNativeWithGate(const std::string& a_path, float a_pan,
+                              float a_volume, int a_note, int a_gateMs,
+                              int a_priority) {
+    if (!State().enabled) return 0;
+    const int id = CreateVoiceState(a_path, a_pan, a_volume, a_note, true);
+    if (id != 0) {
+        VoiceState& voice = State().voices[id];
+        voice.gateDurationMs = static_cast<double>(a_gateMs);
+        voice.priority = a_priority;
+    }
+    return id;
+}
+
+void SetVoiceVolumeNative(int a_voice, float a_volume) {
+    if (VoiceState* voice = FindVoice(a_voice)) {
+        if (voice->gateDurationMs <= 0.0 ||
+            !(voice->gateElapsedMs >= voice->gateDurationMs)) {
+            voice->volume = a_volume;
+        }
+    }
+}
+
 void AdvanceAudioVoices(float a_deltaMs) {
+    if (auto* memory = ExperimentalMemory()) {
+        memory->dsp.Collect();
+        unsigned maxDepth = memory->groups.MaxDepth();
+        // A playing voice adds two mixer nodes beneath the default graph.
+        if (!State().voices.empty()) maxDepth = std::max(maxDepth, 3u + 2u);
+        for (unsigned depth = 0; depth <= maxDepth; ++depth) {
+            if (!memory->scratch.EnsureDepth(depth)) break;
+        }
+    }
     // Retail AudioManager dispatches its recorder timer before updating the
     // backend, and the scheduler advances by a fixed 16.666 ms step rather
     // than using the voice-mixer delta. Do this even when the backend receives
     // a zero/invalid delta for this frame.
     DispatchRecordedPlaySounds();
+    // Releasing a loaded sound stops its backend voices. Retail removes the
+    // script handles on the following audio update, not during unloadSound.
+    auto& activeVoices = State().voices;
+    for (auto it = activeVoices.begin(); it != activeVoices.end();) {
+        if (!it->second.sampleUnloaded) {
+            ++it;
+            continue;
+        }
+        if (State().machine)
+            DetachVoiceFromEffectChain(*State().machine, it->first, it->second);
+        ReleaseDiracPoolEntry(it->second);
+        it = activeVoices.erase(it);
+    }
     for (auto& entry : State().voices) {
         VoiceState& voice = entry.second;
         if (!voice.pitchBendPending) continue;
@@ -2655,7 +3161,9 @@ void AdvanceAudioVoices(float a_deltaMs) {
                                      State().effectChainsWaitingForVoiceEnd, true);
         return;
     }
-    QueueMixedVoices(a_deltaMs);
+    const int frames = TakeMixerFrames(a_deltaMs);
+    const double mixedMs = frames * 1000.0 / kOutputRate;
+    QueueMixedVoices(a_deltaMs, frames);
     auto& voices = State().voices;
     for (auto it = voices.begin(); it != voices.end();) {
         VoiceState& voice = it->second;
@@ -2720,15 +3228,17 @@ void AdvanceAudioVoices(float a_deltaMs) {
             ++it;
             continue;
         }
-        voice.positionMs += PlaybackAdvanceMs(voice, a_deltaMs);
+        voice.positionMs += PlaybackAdvanceMs(voice, mixedMs);
         if (voice.speedRampRate != 0.0f) {
-            const float elapsedSpeedDelta = static_cast<float>(
-                static_cast<double>(voice.speedRampRate) * a_deltaMs);
-            const float remainingSpeedDelta =
-                voice.targetSpeed - voice.speed;
+            // Retail AudioManager.update uses fmuls for rate * delta,
+            // fsubs for target-current, and fadds for the new channel speed.
+            const float elapsedSpeedDelta = RetailF32(
+                voice.speedRampRate * a_deltaMs);
+            const float remainingSpeedDelta = RetailF32(
+                voice.targetSpeed - voice.speed);
             if (std::fabs(elapsedSpeedDelta) <
                 std::fabs(remainingSpeedDelta)) {
-                voice.speed += elapsedSpeedDelta;
+                voice.speed = RetailF32(voice.speed + elapsedSpeedDelta);
             } else {
                 voice.speed = voice.targetSpeed;
                 voice.speedRampRate = 0.0f;
@@ -2755,8 +3265,22 @@ void AdvanceAudioVoices(float a_deltaMs) {
             ++it;
             continue;
         }
-        if (voice.looping || voice.loopCount > 0) {
-            if (voice.loopCount > 0) --voice.loopCount;
+        if (voice.looping || voice.loopCount != 0) {
+            if (voice.loopCount > 0 && voice.positionMs >= length) {
+                const double completedPasses = std::floor(voice.positionMs / length);
+                if (completedPasses > voice.loopCount) {
+                    if (State().machine)
+                        DetachVoiceFromEffectChain(*State().machine, it->first, voice);
+                    ReleaseDiracPoolEntry(voice);
+                    it = voices.erase(it);
+                    continue;
+                }
+                voice.loopCount -= static_cast<int>(completedPasses);
+            } else if (voice.loopCount > 0 && voice.positionMs < 0.0) {
+                // Preserve the existing reverse-position behavior; retail's
+                // negative-frequency playback semantics are not established.
+                --voice.loopCount;
+            }
             voice.positionMs = std::fmod(voice.positionMs, length);
             if (voice.positionMs < 0.0) voice.positionMs += length;
             ++it;
@@ -2774,6 +3298,7 @@ void AdvanceAudioVoices(float a_deltaMs) {
 }
 
 void InitializeAudioOutput() {
+    g_pendingOutputFrames = 0.0;
     if (const char* capturePath = std::getenv("GE3_AUDIO_CAPTURE_RAW")) {
         g_audioCaptureFile = std::fopen(capturePath, "wb");
         if (!g_audioCaptureFile)
@@ -2784,6 +3309,7 @@ void InitializeAudioOutput() {
 }
 
 void ShutdownAudioOutput() {
+    g_experimentalAudioMemory.reset();
     if (g_audioCaptureFile) {
         std::fclose(g_audioCaptureFile);
         g_audioCaptureFile = nullptr;
@@ -2811,6 +3337,7 @@ void RegisterAudioBindings(gmMachine& a_machine, PlatformFrontend& a_frontend) {
     if (State().machine != &a_machine) {
         ChainHandles().Reset();
         g_effectChainsByHandle.clear();
+        g_filterMixer = {};
     }
     g_audioFrontend = &a_frontend;
     State().machine = &a_machine;

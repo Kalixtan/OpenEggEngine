@@ -64,6 +64,8 @@ struct b2ContactVelocityConstraint
 struct b2ContactSolverDef
 {
 	b2TimeStep step;
+	// Retail TOI constraints retain manifold impulses without warm starting.
+	bool retainManifoldImpulses = false;
 	b2Contact** contacts;
 	int32 count;
 	b2Position* positions;
@@ -84,6 +86,7 @@ public:
 	void StoreImpulses();
 
 	bool SolvePositionConstraints();
+	bool SolvePositionConstraints(float coefficient);
 	bool SolveTOIPositionConstraints(int32 toiIndexA, int32 toiIndexB);
 
 	b2TimeStep m_step;

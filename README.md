@@ -5,6 +5,8 @@
 
 OpenEgg is an early, independent reimplementation of GameEngine3, the engine used by *Sound Shapes*. The long-term goal is native playability with user-supplied retail scripts and assets.
 
+See [missing native functions](MISSING_FUNCTIONS.md) for the current audit list.
+
 ## Game content and rights
 
 This repository contains no game assets, retail scripts, disc images, firmware,
@@ -18,23 +20,25 @@ All rights to the game, GameEngine3, and related marks remain with their owners.
 OpenEgg is unofficial, unaffiliated, and does not claim rights to that material.
 Third-party middleware licenses are listed in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+This software is based in part on the work of the FreeType Team.
 
 ## Build
 
-Requires CMake 3.16+, C++17, SDL2, GLEW, FreeType, OpenGL, zlib, and libcurl.
+Requires CMake 3.16+, a C compiler, C++17, SDL2, GLEW, OpenGL, libpng, zlib, and libcurl.
 Other dependencies are in `vendor/`.
 
 On Debian or Ubuntu:
 
 ```sh
 sudo apt install build-essential cmake pkg-config libsdl2-dev libglew-dev \
-  libfreetype-dev libgl1-mesa-dev zlib1g-dev libcurl4-openssl-dev
+  libgl1-mesa-dev libpng-dev zlib1g-dev libcurl4-openssl-dev
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
 The executable is `build/OpenEgg`.
 For a source build, copy `OpenEgg.ini.example` to `build/OpenEgg.ini`.
+Set `msaa = false` under `[system]` to disable multisample antialiasing.
 See [PLATFORM_BACKENDS.md](PLATFORM_BACKENDS.md) for other build options.
 
 Release ZIPs include a preconfigured `OpenEgg.ini` and a blank `login.ini`.
@@ -44,7 +48,7 @@ Place your own `game_data.psarc` and optional update archive beside the executab
 Extracted `game_data/` and update folders can be used instead. 
 No game files are included.
 
-The Linux build needs SDL2, GLEW, FreeType, OpenGL, libcurl, and zlib runtime
+The Linux build needs SDL2, GLEW, OpenGL, libpng, libcurl, and zlib runtime
 libraries from your distribution.
 
 ## Online sign-in

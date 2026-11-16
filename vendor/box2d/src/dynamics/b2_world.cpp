@@ -20,8 +20,11 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include <vector>
+
 #include "b2_contact_solver.h"
 #include "b2_island.h"
+#include "b2_retail_toi.h"
 
 #include "box2d/b2_body.h"
 #include "box2d/b2_broad_phase.h"
@@ -584,13 +587,12 @@ void b2World::Solve(const b2TimeStep& step)
 // Find TOI contacts and solve them.
 void b2World::SolveTOI(const b2TimeStep& step)
 {
-	b2Island island(2 * b2_maxTOIContacts, b2_maxTOIContacts, 0, &m_stackAllocator, m_contactManager.m_contactListener);
+	b2Island island(m_bodyCount, b2_maxTOIContacts, b2_maxTOIContacts, &m_stackAllocator, m_contactManager.m_contactListener);
 
 	if (m_stepComplete)
 	{
 		for (b2Body* b = m_bodyList; b; b = b->m_next)
 		{
-			b->m_flags &= ~b2Body::e_islandFlag;
 			b->m_sweep.alpha0 = 0.0f;
 		}
 
@@ -602,6 +604,8 @@ void b2World::SolveTOI(const b2TimeStep& step)
 			c->m_toi = 1.0f;
 		}
 	}
+
+	std::vector<b2Body*> advancedBodies;
 
 	// Find TOI events and solve them.
 	for (;;)
@@ -625,6 +629,7 @@ void b2World::SolveTOI(const b2TimeStep& step)
 			}
 
 			float alpha = 1.0f;
+			float alpha0ForSelection = 1.0f;
 			if (c->m_flags & b2Contact::e_toiFlag)
 			{
 				// This contact has a valid cached TOI.
@@ -674,14 +679,17 @@ void b2World::SolveTOI(const b2TimeStep& step)
 				{
 					alpha0 = bB->m_sweep.alpha0;
 					bA->m_sweep.Advance(alpha0);
+					advancedBodies.push_back(bA);
 				}
 				else if (bB->m_sweep.alpha0 < bA->m_sweep.alpha0)
 				{
 					alpha0 = bA->m_sweep.alpha0;
 					bB->m_sweep.Advance(alpha0);
+					advancedBodies.push_back(bB);
 				}
 
 				b2Assert(alpha0 < 1.0f);
+				alpha0ForSelection = alpha0;
 
 				int32 indexA = c->GetChildIndexA();
 				int32 indexB = c->GetChildIndexB();
@@ -701,7 +709,7 @@ void b2World::SolveTOI(const b2TimeStep& step)
 				float beta = output.t;
 				if (output.state == b2TOIOutput::e_touching)
 				{
-					alpha = b2Min(alpha0 + (1.0f - alpha0) * beta, 1.0f);
+					alpha = b2RetailMapTOIFraction(beta, alpha0);
 				}
 				else
 				{
@@ -712,7 +720,10 @@ void b2World::SolveTOI(const b2TimeStep& step)
 				c->m_flags |= b2Contact::e_toiFlag;
 			}
 
-			if (alpha < minAlpha)
+			// Retail 0x1591b0 ignores zero-time impacts and advances no
+			// greater than float epsilon. In particular, a teleported body
+			// that starts overlapped is handled by the regular solver.
+			if (b2RetailTOIEligible(alpha, alpha0ForSelection, minAlpha))
 			{
 				// This is the minimum TOI found so far.
 				minContact = c;
@@ -720,7 +731,7 @@ void b2World::SolveTOI(const b2TimeStep& step)
 			}
 		}
 
-		if (minContact == nullptr || 1.0f - 10.0f * b2_epsilon < minAlpha)
+		if (minContact == nullptr || 1.0f - 100.0f * b2_epsilon < minAlpha)
 		{
 			// No more TOI events. Done!
 			m_stepComplete = true;
@@ -738,140 +749,91 @@ void b2World::SolveTOI(const b2TimeStep& step)
 
 		bA->Advance(minAlpha);
 		bB->Advance(minAlpha);
+		advancedBodies.push_back(bA);
+		advancedBodies.push_back(bB);
 
 		// The TOI contact likely has some new contact points.
 		minContact->Update(m_contactManager.m_contactListener);
 		minContact->m_flags &= ~b2Contact::e_toiFlag;
 		++minContact->m_toiCount;
 
-		// Is the contact solid?
-		if (minContact->IsEnabled() == false || minContact->IsTouching() == false)
+		// Native restores rejected sensor or disabled contacts only. A solid
+		// non-touching contact returns to selection with its advanced sweep.
+		if (!minContact->IsEnabled() || fA->IsSensor() || fB->IsSensor())
 		{
-			// Restore the sweeps.
-			minContact->SetEnabled(false);
 			bA->m_sweep = backup1;
 			bB->m_sweep = backup2;
 			bA->SynchronizeTransform();
 			bB->SynchronizeTransform();
 			continue;
 		}
+		if (!minContact->IsTouching()) continue;
 
-		bA->SetAwake(true);
-		bB->SetAwake(true);
-
-		// Build the island
+		// Build the TOI island in contact and joint order.
 		island.Clear();
-		island.Add(bA);
-		island.Add(bB);
-		island.Add(minContact);
-
-		bA->m_flags |= b2Body::e_islandFlag;
-		bB->m_flags |= b2Body::e_islandFlag;
-		minContact->m_flags |= b2Contact::e_islandFlag;
-
-		// Get contacts on bodyA and bodyB.
-		b2Body* bodies[2] = {bA, bB};
-		for (int32 i = 0; i < 2; ++i)
+		std::vector<b2Body*> queue;
+		queue.reserve(m_bodyCount);
+		b2Body* seed = bA->m_type != b2_staticBody ? bA : bB;
+		seed->m_flags |= b2Body::e_islandFlag;
+		queue.push_back(seed);
+		for (size_t qi=0; qi<queue.size(); ++qi)
 		{
-			b2Body* body = bodies[i];
-			if (body->m_type == b2_dynamicBody)
-			{
-				for (b2ContactEdge* ce = body->m_contactList; ce; ce = ce->next)
-				{
-					if (island.m_bodyCount == island.m_bodyCapacity)
-					{
-						break;
-					}
-
-					if (island.m_contactCount == island.m_contactCapacity)
-					{
-						break;
-					}
-
-					b2Contact* contact = ce->contact;
-
-					// Has this contact already been added to the island?
-					if (contact->m_flags & b2Contact::e_islandFlag)
-					{
-						continue;
-					}
-
-					// Only add static, kinematic, or bullet bodies.
-					b2Body* other = ce->other;
-					if (other->m_type == b2_dynamicBody &&
-						body->IsBullet() == false && other->IsBullet() == false)
-					{
-						continue;
-					}
-
-					// Skip sensors.
-					bool sensorA = contact->m_fixtureA->m_isSensor;
-					bool sensorB = contact->m_fixtureB->m_isSensor;
-					if (sensorA || sensorB)
-					{
-						continue;
-					}
-
-					// Tentatively advance the body to the TOI.
-					b2Sweep backup = other->m_sweep;
-					if ((other->m_flags & b2Body::e_islandFlag) == 0)
-					{
-						other->Advance(minAlpha);
-					}
-
-					// Update the contact points
-					contact->Update(m_contactManager.m_contactListener);
-
-					// Was the contact disabled by the user?
-					if (contact->IsEnabled() == false)
-					{
-						other->m_sweep = backup;
-						other->SynchronizeTransform();
-						continue;
-					}
-
-					// Are there contact points?
-					if (contact->IsTouching() == false)
-					{
-						other->m_sweep = backup;
-						other->SynchronizeTransform();
-						continue;
-					}
-
-					// Add the contact to the island
-					contact->m_flags |= b2Contact::e_islandFlag;
-					island.Add(contact);
-
-					// Has the other body already been added to the island?
-					if (other->m_flags & b2Body::e_islandFlag)
-					{
-						continue;
-					}
-					
-					// Add the other body to the island.
-					other->m_flags |= b2Body::e_islandFlag;
-
-					if (other->m_type != b2_staticBody)
-					{
-						other->SetAwake(true);
-					}
-
-					island.Add(other);
+			b2Body* body=queue[qi];
+			island.Add(body);
+			body->m_flags |= b2Body::e_awakeFlag;
+			if (body->m_type == b2_staticBody) continue;
+			auto enqueue = [&](b2Body* other) {
+				if (other->m_flags & b2Body::e_islandFlag) return;
+				other->m_flags |= b2Body::e_islandFlag;
+				if (other->m_type != b2_staticBody) {
+					other->Advance(minAlpha);
+					advancedBodies.push_back(other);
+					other->SetAwake(true);
 				}
+				queue.push_back(other);
+			};
+			for (b2ContactEdge* ce=body->m_contactList; ce; ce=ce->next) {
+				if (island.m_contactCount == island.m_contactCapacity) break;
+				b2Contact* c=ce->contact;
+				if ((c->m_flags & b2Contact::e_islandFlag) || !c->IsEnabled() || !c->IsTouching() || c->m_fixtureA->m_isSensor || c->m_fixtureB->m_isSensor) continue;
+				c->m_flags |= b2Contact::e_islandFlag;
+				island.Add(c); enqueue(ce->other);
 			}
+			for (b2JointEdge* je=body->m_jointList; je; je=je->next) {
+				if (island.m_jointCount == island.m_jointCapacity) break;
+				if (je->joint->m_islandFlag) continue;
+				je->joint->m_islandFlag=true;
+				island.Add(je->joint); enqueue(je->other);
+			}
+		}
+		// Bodies referenced by constraints may already carry a discrete-island
+		// flag and thus not belong to this TOI island. They still need solver
+		// state because native contacts and joints reference bodies directly.
+		int32 activeCount = island.m_bodyCount;
+		auto addShadow = [&](b2Body* body) {
+			for (int32 i=0; i<island.m_bodyCount; ++i) if (island.m_bodies[i] == body) return;
+			island.Add(body);
+		};
+		for (int32 i=0; i<island.m_contactCount; ++i) {
+			addShadow(island.m_contacts[i]->GetFixtureA()->GetBody());
+			addShadow(island.m_contacts[i]->GetFixtureB()->GetBody());
+		}
+		for (int32 i=0; i<island.m_jointCount; ++i) {
+			addShadow(island.m_joints[i]->GetBodyA());
+			addShadow(island.m_joints[i]->GetBodyB());
 		}
 
 		b2TimeStep subStep;
 		subStep.dt = (1.0f - minAlpha) * step.dt;
 		subStep.inv_dt = 1.0f / subStep.dt;
-		subStep.dtRatio = 1.0f;
-		subStep.positionIterations = 20;
+		subStep.dtRatio = 0.0f;
+		subStep.positionIterations = step.positionIterations;
 		subStep.velocityIterations = step.velocityIterations;
 		subStep.warmStarting = false;
-		island.SolveTOI(subStep, bA->m_islandIndex, bB->m_islandIndex);
+		island.SolveTOI(subStep, bA->m_islandIndex, bB->m_islandIndex, activeCount);
 
 		// Reset island flags and synchronize broad-phase proxies.
-		for (int32 i = 0; i < island.m_bodyCount; ++i)
+		for (int32 i = 0; i < activeCount; ++i)
 		{
 			b2Body* body = island.m_bodies[i];
 			body->m_flags &= ~b2Body::e_islandFlag;
@@ -890,6 +852,9 @@ void b2World::SolveTOI(const b2TimeStep& step)
 			}
 		}
 
+		for (int32 i=0; i<island.m_contactCount; ++i) island.m_contacts[i]->m_flags &= ~(b2Contact::e_toiFlag | b2Contact::e_islandFlag);
+		for (int32 i=0; i<island.m_jointCount; ++i) island.m_joints[i]->m_islandFlag=false;
+
 		// Commit fixture proxy movements to the broad-phase so that new contacts are created.
 		// Also, some contacts can be destroyed.
 		m_contactManager.FindNewContacts();
@@ -899,6 +864,10 @@ void b2World::SolveTOI(const b2TimeStep& step)
 			m_stepComplete = false;
 			break;
 		}
+	}
+	for (b2Body* body : advancedBodies) {
+		body->m_sweep.alpha0 = 0.0f;
+		body->m_flags &= ~b2Body::e_islandFlag;
 	}
 }
 

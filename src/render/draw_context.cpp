@@ -1,8 +1,12 @@
 #include "draw_context.h"
 #include "draw_list.h"
+#include "print_array_buffer.h"
+#include "distance_attributes.h"
 #include "../core/engine_context.h"
 #include "../core/system_config.h"
+#include "../core/retail_math.h"
 #include "renderer.h"
+#include "plural_format.h"
 #include "../core/save_data.h"
 #include "../core/strict_calls.h"
 #include "../bindings/colour_bindings.h"
@@ -20,6 +24,7 @@
 #include <string>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <optional>
 
@@ -46,21 +51,16 @@ static std::optional<std::string> ResolveDrawTexturePath(const char* a_path, int
     return fullPath;
 }
 
-static double RetailFloatOrIntAsDouble(gmThread* a_thread, int a_index) {
+static float RetailFloatOrInt(gmThread* a_thread, int a_index) {
     const gmVariable& value = a_thread->Param(a_index);
     return value.m_type == GM_FLOAT
-        ? static_cast<double>(value.m_value.m_float)
-        : static_cast<double>(value.m_value.m_int);
-}
-
-static float RetailSmoothLevelFromArgs(double a_first, double a_second) {
-    return static_cast<float>(a_second + std::fabs(a_first)) * 0.5f;
+        ? value.m_value.m_float : static_cast<float>(value.m_value.m_int);
 }
 
 int GM_CDECL DC_gmf_pushAttributes(gmThread* a_thread) {
     return DC_RecordOrRun(a_thread, [] {
         DrawContext& ctx = GetDrawContext();
-        ctx.attrStack.push_back({ctx.depthTest, ctx.depthWrite, ctx.colourMask,
+        ctx.attrStack.push_back({ctx.depthTest, ctx.depthWrite, ctx.colourMask, ctx.depthCompareIndex,
                                   ctx.stencilFunc, ctx.stencilRef,
                                   ctx.stencilSfail, ctx.stencilDpfail, ctx.stencilDppass,
                                   ctx.culling});
@@ -75,6 +75,7 @@ int GM_CDECL DC_gmf_popAttributes(gmThread* a_thread) {
         ctx.attrStack.pop_back();
 
         ctx.depthTest = a.depthTest;
+        ctx.depthCompareIndex = a.depthCompareIndex;
         ctx.depthWrite = a.depthWrite;
         ctx.colourMask = a.colourMask;
         ctx.stencilFunc = a.stencilFunc;
@@ -85,7 +86,7 @@ int GM_CDECL DC_gmf_popAttributes(gmThread* a_thread) {
         ctx.culling = a.culling;
 
         Renderer* renderer = GetEngineContext().renderer;
-        renderer->SetDepthTest(ctx.depthTest);
+        renderer->SetDepthTestCompareIndex(ctx.depthCompareIndex);
         renderer->SetDepthWrite(ctx.depthWrite);
         renderer->SetColourMask(ctx.colourMask);
         renderer->SetStencilFunc(ctx.stencilFunc, ctx.stencilRef);
@@ -95,25 +96,30 @@ int GM_CDECL DC_gmf_popAttributes(gmThread* a_thread) {
 }
 
 int GM_CDECL DC_gmf_setAttrDepthTest(gmThread* a_thread) {
-    GM_INT_PARAM(enabled, 0, 0);
+    const int enabled = a_thread->GetNumParams() ? a_thread->Param(0).m_value.m_int : 0;
     return DC_RecordOrRun(a_thread, [enabled] {
         DrawContext& ctx = GetDrawContext();
         ctx.depthTest = (enabled != 0);
-        GetEngineContext().renderer->SetDepthTest(ctx.depthTest);
+        ctx.depthCompareIndex = ctx.depthTest ? 2 : 7;
+        Renderer* renderer = GetEngineContext().renderer;
+        renderer->SetDepthTestCompareIndex(ctx.depthCompareIndex);
+        renderer->SetDepthWrite(ctx.depthWrite);
     });
 }
 
 int GM_CDECL DC_gmf_setAttrDepthWrite(gmThread* a_thread) {
-    GM_INT_PARAM(enabled, 0, 1);
+    const int enabled = a_thread->GetNumParams() ? a_thread->Param(0).m_value.m_int : 1;
     return DC_RecordOrRun(a_thread, [enabled] {
         DrawContext& ctx = GetDrawContext();
         ctx.depthWrite = (enabled != 0);
-        GetEngineContext().renderer->SetDepthWrite(ctx.depthWrite);
+        Renderer* renderer = GetEngineContext().renderer;
+        renderer->SetDepthTestCompareIndex(ctx.depthCompareIndex);
+        renderer->SetDepthWrite(ctx.depthWrite);
     });
 }
 
 int GM_CDECL DC_gmf_setAttrCulling(gmThread* a_thread) {
-    GM_INT_PARAM(mode, 0, 0);
+    const int mode = a_thread->GetNumParams() ? a_thread->Param(0).m_value.m_int : 0;
     return DC_RecordOrRun(a_thread, [mode] {
         DrawContext& ctx = GetDrawContext();
         ctx.culling = mode;
@@ -121,23 +127,32 @@ int GM_CDECL DC_gmf_setAttrCulling(gmThread* a_thread) {
     });
 }
 
+static unsigned int RetailDrawOrderKey(const gmVariable& value, bool transparent) {
+    float z;
+    static_assert(sizeof(z) == sizeof(value.m_value.m_int));
+    std::memcpy(&z, &value.m_value.m_int, sizeof(z));
+    const int32_t converted = RetailMath::Fctiwz(z * 33.333335876464844f);
+    const uint32_t bits = transparent ? static_cast<uint32_t>(converted) + 0xff00u
+                                      : 0xffu - static_cast<uint32_t>(converted);
+    int32_t signedValue;
+    std::memcpy(&signedValue, &bits, sizeof(signedValue));
+    const uint32_t clamped = static_cast<uint32_t>(std::clamp(signedValue, 0, 0xffff));
+    return (transparent ? 0x30000000u : 0x20000000u) | (clamped & 0xfffu);
+}
+
 int GM_CDECL DC_gmf_setOrderTransparent(gmThread* a_thread) {
     DrawListData* list = RecordingTarget(a_thread);
     if (!list) return GM_EXCEPTION;
-    GM_CHECK_NUM_PARAMS(1);
-    GM_FLOAT_OR_INT_PARAM(z, 0, 0.0f);
-    const int quantized = std::clamp((int)(z * 33.333335876464844f) + 0xff00, 0, 0xffff);
-    list->orderKey = 0x30000000u | (unsigned int)quantized;
+    if (a_thread->GetNumParams() < 1) return GM_EXCEPTION;
+    list->orderKey = RetailDrawOrderKey(a_thread->Param(0), true);
     return GM_OK;
 }
 
 int GM_CDECL DC_gmf_setOrderAlphaTest(gmThread* a_thread) {
     DrawListData* list = RecordingTarget(a_thread);
     if (!list) return GM_EXCEPTION;
-    GM_CHECK_NUM_PARAMS(1);
-    GM_FLOAT_OR_INT_PARAM(z, 0, 0.0f);
-    const int quantized = std::clamp(0xff - (int)(z * 33.333335876464844f), 0, 0xffff);
-    list->orderKey = 0x20000000u | (unsigned int)quantized;
+    if (a_thread->GetNumParams() < 1) return GM_EXCEPTION;
+    list->orderKey = RetailDrawOrderKey(a_thread->Param(0), false);
     return GM_OK;
 }
 
@@ -150,21 +165,23 @@ int GM_CDECL DC_gmf_setOrderLast(gmThread* a_thread) {
 
 int GM_CDECL DC_gmf_setDistanceTextureRenderAttributes(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(2);
-    const double nearValue = RetailFloatOrIntAsDouble(a_thread, 0);
-    const double farValue = RetailFloatOrIntAsDouble(a_thread, 1);
-    const double retailFirst = -nearValue;
-    const float discardLevel = retailFirst < 0.0 ? 0.25f : 0.5f;
-    const float smoothLevel = RetailSmoothLevelFromArgs(retailFirst, farValue);
+    const float nearValue = RetailFloatOrInt(a_thread, 0);
+    const float farValue = RetailFloatOrInt(a_thread, 1);
+    const auto attributes = RetailDistanceRenderAttributes(-nearValue, farValue);
+    const float discardLevel = attributes.discardLevel;
+    const float smoothLevel = attributes.smoothLevel;
     return DC_RecordOrRun(a_thread, [discardLevel, smoothLevel] {
         DrawContext& ctx = GetDrawContext();
         ctx.distanceTextureEnabled = true;
         ctx.distanceTextureDiscardLevel = discardLevel;
         ctx.distanceTextureSmoothLevel = smoothLevel;
+        ctx.fontEdge = discardLevel;
+        ctx.fontWidth = smoothLevel;
     });
 }
 
 int GM_CDECL DC_gmf_setColourMask(gmThread* a_thread) {
-    GM_INT_PARAM(enabled, 0, 1);
+    const int enabled = a_thread->GetNumParams() ? a_thread->Param(0).m_value.m_int : 1;
     return DC_RecordOrRun(a_thread, [enabled] {
         DrawContext& ctx = GetDrawContext();
         ctx.colourMask = (enabled != 0);
@@ -175,20 +192,26 @@ int GM_CDECL DC_gmf_setColourMask(gmThread* a_thread) {
 int GM_CDECL DC_gmf_setAttrStencil(gmThread* a_thread) {
     int n = a_thread->GetNumParams();
     GM_CHECK_NUM_PARAMS(3);
-    GM_INT_PARAM(func, 0, 8 /* VIDEOPARAMS_DISABLE */);
-    int sfail = 100, dpfail = 100, dppass, ref;
-    if (n >= 5) {
-        GM_INT_PARAM(sfail_, 1, 100); GM_INT_PARAM(dpfail_, 2, 100);
-        GM_INT_PARAM(dppass_, 3, 100); GM_INT_PARAM(ref_, 4, 0);
-        sfail = sfail_; dpfail = dpfail_; dppass = dppass_; ref = ref_;
+    // Retail copies each GM argument's payload word directly into opcode
+    // 0x22; it does not validate the type tag or convert floats to ints.
+    // Read the union payload so malformed-but-accepted script calls retain
+    // the same native behavior.
+    const int func = a_thread->Param(0).m_value.m_int;
+    int sfail = 1, dpfail = 1, dppass, ref;
+    if (n == 5) {
+        sfail = a_thread->Param(1).m_value.m_int;
+        dpfail = a_thread->Param(2).m_value.m_int;
+        dppass = a_thread->Param(3).m_value.m_int;
+        ref = a_thread->Param(4).m_value.m_int;
     } else if (n == 3) {
-        // Single op argument -> all three op fields (see header comment).
-        GM_INT_PARAM(op_, 1, 100); GM_INT_PARAM(ref_, 2, 0);
-        sfail = dpfail = dppass = op_; ref = ref_;
+        // One op value is copied into all three operation fields.
+        sfail = dpfail = dppass = a_thread->Param(1).m_value.m_int;
+        ref = a_thread->Param(2).m_value.m_int;
     } else {
         // Retail returns -1 for any count other than 3 or 5.
         return GM_EXCEPTION;
     }
+    AccountKnownDrawListWork(a_thread, 24);
     return DC_RecordOrRun(a_thread, [func, sfail, dpfail, dppass, ref] {
         DrawContext& ctx = GetDrawContext();
         ctx.stencilFunc = func; ctx.stencilRef = ref;
@@ -201,9 +224,8 @@ int GM_CDECL DC_gmf_setAttrStencil(gmThread* a_thread) {
 
 int GM_CDECL DC_gmf_setAttrDefaultStencil(gmThread* a_thread) {
     return DC_RecordOrRun(a_thread, [] {
-        DrawContext& ctx = GetDrawContext();
-        ctx.stencilFunc = 8; ctx.stencilRef = 0;
-        ctx.stencilSfail = ctx.stencilDpfail = ctx.stencilDppass = 100;
+        // Retail opcode 0x23 resets the GPU stencil state without changing
+        // the descriptor saved by a later pushAttributes call.
         GetEngineContext().renderer->SetDefaultStencil();
     });
 }
@@ -230,6 +252,7 @@ int GM_CDECL gmf_DC_setColour_drawList(gmThread* a_thread) {
     } else {
         return GM_EXCEPTION;
     }
+    AccountKnownDrawListWork(a_thread, 16);
     return DC_RecordOrRun(a_thread, [r, g, b, alpha] {
         GetEngineContext().renderer->SetColour(r, g, b, alpha);
     });
@@ -294,14 +317,17 @@ int GM_CDECL gmf_DC_setColourRef(gmThread* a_thread) {
 
 int GM_CDECL DC_gmf_setFontRenderAttributes(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(2);
-    const double edge = RetailFloatOrIntAsDouble(a_thread, 0);
-    const double width = RetailFloatOrIntAsDouble(a_thread, 1);
-    const float storedEdge = edge < 0.0 ? 0.25f : 0.5f;
-    const float storedWidth = RetailSmoothLevelFromArgs(edge, width);
+    const float edge = RetailFloatOrInt(a_thread, 0);
+    const float width = RetailFloatOrInt(a_thread, 1);
+    const auto attributes = RetailDistanceRenderAttributes(edge, width);
+    const float storedEdge = attributes.discardLevel;
+    const float storedWidth = attributes.smoothLevel;
     return DC_RecordOrRun(a_thread, [storedEdge, storedWidth] {
         DrawContext& ctx = GetDrawContext();
         ctx.fontEdge = storedEdge;
         ctx.fontWidth = storedWidth;
+        ctx.distanceTextureDiscardLevel = storedEdge;
+        ctx.distanceTextureSmoothLevel = storedWidth;
     });
 }
 
@@ -339,20 +365,7 @@ std::string ResolveFormatArg(gmMachine* a_machine, const gmVariable& a_arg) {
 }
 
 std::string SubstituteFormatArgs(const std::string& a_fmt, const std::vector<std::string>& a_args) {
-    std::string out;
-    out.reserve(a_fmt.size());
-    for (size_t i = 0; i < a_fmt.size(); ++i) {
-        if (a_fmt[i] == '%' && i + 1 < a_fmt.size() && a_fmt[i + 1] >= '1' && a_fmt[i + 1] <= '9') {
-            size_t argIdx = (size_t)(a_fmt[i + 1] - '1');
-            if (argIdx < a_args.size()) {
-                out += a_args[argIdx];
-                ++i;
-                continue;
-            }
-        }
-        out += a_fmt[i];
-    }
-    return out;
+    return FormatRetailArguments(a_fmt, a_args);
 }
 
 void AKindFix(std::string& a_text) {
@@ -364,6 +377,65 @@ void AKindFix(std::string& a_text) {
         a_text.replace(at, sizeof(kOldName) - 1, kNewName);
         at += sizeof(kNewName) - 1;
     }
+}
+
+bool ResolveChoiceFormatValue(gmMachine* machine, const gmVariable& value,
+                              bool translate, std::string& output, int depth) {
+    if (depth > 128) return false;
+    if (value.m_type == GM_STRING) {
+        auto* text = static_cast<gmStringObject*>(machine->GetObject(value.m_value.m_ref));
+        if (!text) return false;
+        output = text->GetString();
+        if (translate && GetEngineContext().localization)
+            output = GetEngineContext().localization->Translate(output);
+        LimitRetailChoiceSource(output);
+        return true;
+    }
+    if (value.m_type == GM_INT) {
+        output = std::to_string(value.m_value.m_int);
+        return true;
+    }
+    if (value.m_type != GM_TABLE) return false;
+    auto* table = static_cast<gmTableObject*>(machine->GetObject(value.m_value.m_ref));
+    if (!table) return false;
+    const gmVariable untranslated = table->Get(machine, "untranslated");
+    if (table->Count() == 1 && untranslated.m_type == GM_STRING)
+        return ResolveChoiceFormatValue(machine, untranslated, false, output, depth + 1);
+    const gmVariable first = table->Get((gmint)0);
+    if (first.m_type == GM_INT) {
+        std::string format;
+        if (!ResolveChoiceFormatValue(machine, table->Get((gmint)1), translate, format, depth + 1))
+            return false;
+        output = FormatRetailIntegerChoice(first.m_value.m_int, format);
+        return true;
+    }
+    std::string format;
+    if (!ResolveChoiceFormatValue(machine, first, translate, format, depth + 1)) return false;
+    std::vector<std::string> args;
+    std::vector<bool> available;
+    for (int i = 1; i < table->Count(); ++i) {
+        std::string arg;
+        const bool resolved = ResolveChoiceFormatValue(machine, table->Get((gmint)i),
+                                                       translate, arg, depth + 1);
+        args.push_back(std::move(arg));
+        available.push_back(resolved);
+    }
+    bool unresolved = false;
+    output = FormatRetailArguments(format, args, &available, &unresolved);
+    return !unresolved;
+}
+
+// Retail's table resolver treats an integer at index zero as the selector
+// for the range-formatted text at index one.
+bool ResolveIntegerChoice(gmMachine* machine, gmTableObject* table,
+                          bool translate, std::string& output) {
+    const gmVariable value = table->Get((gmint)0);
+    if (value.m_type != GM_INT) return false;
+    std::string format;
+    if (!ResolveChoiceFormatValue(machine, table->Get((gmint)1), translate, format, 0))
+        return false;
+    output = FormatRetailIntegerChoice(value.m_value.m_int, format);
+    return true;
 }
 
 std::vector<std::string> WrapText(const BitmapFont& a_font, const std::string& a_text, float a_scale, float a_wrapWidth) {
@@ -399,6 +471,7 @@ int PrintImpl(gmThread* a_thread, bool a_translate) {
 
     int textIdx = idx++;
     std::string text;
+    bool textAlreadyResolved = false;
     const gmVariable& textParam = a_thread->Param(textIdx);
     if (textParam.m_type == GM_STRING) {
         gmStringObject* object = static_cast<gmStringObject*>(
@@ -410,10 +483,12 @@ int PrintImpl(gmThread* a_thread, bool a_translate) {
             GM_EXCEPTION_MSG("print: invalid text table");
             return GM_EXCEPTION;
         }
+        textAlreadyResolved = ResolveIntegerChoice(a_thread->GetMachine(), textTable,
+                                                   a_translate, text);
         gmVariable inner = textTable->Get(a_thread->GetMachine(), "untranslated");
         bool isUntranslatedWrapper = (inner.m_type == GM_STRING);
-        if (!isUntranslatedWrapper) inner = textTable->Get((gmint)0);
-        if (inner.m_type == GM_STRING) {
+        if (!isUntranslatedWrapper && !textAlreadyResolved) inner = textTable->Get((gmint)0);
+        if (!textAlreadyResolved && inner.m_type == GM_STRING) {
             gmStringObject* object = static_cast<gmStringObject*>(
                 a_thread->GetMachine()->GetObject(inner.m_value.m_ref));
             if (object) text = object->GetString();
@@ -423,7 +498,7 @@ int PrintImpl(gmThread* a_thread, bool a_translate) {
         // form carries args this way (an {untranslated=str} wrapper is
         // always a single resolved value, never a format string), and
         // only when there's actually a %N in the text to fill.
-        if (!isUntranslatedWrapper && text.find('%') != std::string::npos) {
+        if (!textAlreadyResolved && !isUntranslatedWrapper && text.find('%') != std::string::npos) {
             std::vector<std::string> args;
             for (gmint i = 1; ; ++i) {
                 gmVariable argVar = textTable->Get(i);
@@ -467,7 +542,7 @@ int PrintImpl(gmThread* a_thread, bool a_translate) {
     bool hasWrapWidth = hasBounds;
     if (hasBounds) {
         wrapWidth = rightBound - leftOrX;
-        if (align == 2) x = (leftOrX + rightBound) * 0.5f;      // TEXTALIGN_CENTER
+        if (align == 2) x = std::fma(0.5f, wrapWidth, leftOrX); // TEXTALIGN_CENTER
         else if (align == 1) x = rightBound;                     // TEXTALIGN_RIGHT
         // TEXTALIGN_LEFT (0) or unrecognised: x stays leftOrX, already correct.
     }
@@ -485,12 +560,13 @@ int PrintImpl(gmThread* a_thread, bool a_translate) {
     // a recorded print() must see whatever transform is ambient when it's
     // actually replayed, not whatever it was when the list was built.
 
-    constexpr float kLineSpacing = 1.0f;
+    // Retail text helper 0x40650 advances wrapped lines by this constant.
+    constexpr float kLineSpacing = 1.13f;
     float heightConsumed = 0.0f;
 
     EngineContext& engineCtx = GetEngineContext();
     if (engineCtx.currentFont) {
-        std::string drawn = (a_translate && engineCtx.localization)
+        std::string drawn = (a_translate && !textAlreadyResolved && engineCtx.localization)
             ? engineCtx.localization->Translate(text)
             : std::string(text);
         AKindFix(drawn);
@@ -500,7 +576,13 @@ int PrintImpl(gmThread* a_thread, bool a_translate) {
         std::vector<std::string> lines = WrapText(
             *engineCtx.currentFont, drawn,
             scale, hasWrapWidth && wrapWidth > 0.0f ? wrapWidth : -1.0f);
-        heightConsumed = (float)lines.size() * scale * kLineSpacing;
+        const bool explicitBreak = drawn.find('\n') != std::string::npos ||
+            drawn.find('^') != std::string::npos ||
+            drawn.find("<BR>") != std::string::npos ||
+            drawn.find("<br>") != std::string::npos;
+        const bool multiline = lines.size() > 1 || explicitBreak;
+        heightConsumed = lines.size() > 1 || explicitBreak
+            ? static_cast<float>(lines.size()) * scale * kLineSpacing : scale;
 
         // The actual glyph draws -- deferred if this print() was called on
         // a real drawList instance (see DC_RecordOrRun), so a cached
@@ -509,7 +591,7 @@ int PrintImpl(gmThread* a_thread, bool a_translate) {
         BitmapFont* font = engineCtx.currentFont;
         Renderer* renderer = engineCtx.renderer;
         if (shouldDrawText) {
-            DC_RecordOrRun(a_thread, [font, renderer, lines, x, y, localZ, scale, align] {
+            DC_RecordOrRun(a_thread, [font, renderer, lines, x, y, localZ, scale, align, multiline] {
                 DrawContext& ctx2 = GetDrawContext();
                 const DrawContext::Mat& top = ctx2.Top();
                 float z = top.z + localZ;
@@ -527,8 +609,16 @@ int PrintImpl(gmThread* a_thread, bool a_translate) {
                                  r ? r->GetCameraX() : 0.0f, r ? r->GetCameraY() : 0.0f);
                 }
                 float lineY = y;
-                for (const std::string& line : lines) {
-                    font->DrawText(*renderer, line, x, lineY, scale, align, ctx2.fontEdge, ctx2.fontWidth,
+                for (size_t i = 0; i < lines.size(); ++i) {
+                    const std::string& line = lines[i];
+                    // The retail parser appends one space to the whole input.
+                    const bool lastLine = i + 1 == lines.size();
+                    const float lineWidth = font->MeasureRetailPrintWidth(line, scale, lastLine,
+                                                                          lastLine && multiline);
+                    float lineX = x;
+                    if (align == 2) lineX = std::fma(-0.5f, lineWidth, lineX);
+                    else if (align == 1) lineX -= lineWidth;
+                    font->DrawText(*renderer, line, lineX, lineY, scale, 0, ctx2.fontEdge, ctx2.fontWidth,
                                     top.a, top.b, top.c, top.d, top.e, top.f, z);
                     lineY -= scale * kLineSpacing; // LOCAL space: each subsequent line sits lower before rotation is applied
                 }
@@ -536,15 +626,14 @@ int PrintImpl(gmThread* a_thread, bool a_translate) {
         }
 
         float maxHalfWidth = 0.0f;
-        for (const std::string& line : lines) {
-            maxHalfWidth = std::max(maxHalfWidth, font->MeasureWidth(line, scale) * 0.5f);
+        for (size_t i = 0; i < lines.size(); ++i) {
+            maxHalfWidth = std::max(maxHalfWidth,
+                font->MeasureRetailPrintWidth(lines[i], scale, i + 1 == lines.size(),
+                                              i + 1 == lines.size() && multiline) * 0.5f);
         }
 
-        // PRINTINFO out-param: approximate bounding box (top/bottom/left/
-        // right) spanning every drawn line -- real callers use it purely
-        // for layout math (e.g. `this.titleHeight += pInfo.top - pInfo.bottom;`),
-        // not pixel-exact bounds, so a scale-derived box is enough. See
-        // printinfo_bindings.h.
+        // Retail line helper 0x3f4b8 uses an ascent of one scale unit and
+        // a descent of 0.1. Unwrapped width includes the parser's trailing space glyph.
         if (printInfo.m_type == GM_TABLE) {
             gmTableObject* table = (gmTableObject*)a_thread->GetMachine()->GetObject(printInfo.m_value.m_ref);
             float halfWidth = maxHalfWidth;
@@ -552,12 +641,9 @@ int PrintImpl(gmThread* a_thread, bool a_translate) {
             if (align == 2 /* TEXTALIGN_CENTER, see constants_bindings.cpp */) { left = x - halfWidth; right = x + halfWidth; }
             else if (align == 1 /* TEXTALIGN_RIGHT */) { left = x - halfWidth * 2.0f; right = x; }
             else { left = x; right = x + halfWidth * 2.0f; }
-            // Equivalent to the old code's `lineY + scale*kLineSpacing -
-            // scale*0.5f` read right after the draw loop exited (lineY there
-            // == y - lines.size()*spacing) -- computed directly here since
-            // that loop is now deferred (see the DC_RecordOrRun call above).
-            float bottomOfLastLine = y - (float)(lines.size() - 1) * scale * kLineSpacing - scale * 0.5f;
-            table->Set(a_thread->GetMachine(), "top", gmVariable(y + scale * 0.5f));
+            float bottomOfLastLine = lines.empty() ? y :
+                y - (float)(lines.size() - 1) * scale * kLineSpacing - scale * 0.1f;
+            table->Set(a_thread->GetMachine(), "top", gmVariable(lines.empty() ? y : y + scale));
             table->Set(a_thread->GetMachine(), "bottom", gmVariable(bottomOfLastLine));
             table->Set(a_thread->GetMachine(), "left", gmVariable(left));
             table->Set(a_thread->GetMachine(), "right", gmVariable(right));
@@ -603,10 +689,17 @@ int PrintArrayImpl(gmThread* a_thread) {
 
     std::string text;
     EngineContext& engineCtx = GetEngineContext();
-    for (gmint i = 0; ; ++i) {
-        gmVariable elem = arrTable->Get(i);
-        if (elem.m_type == GM_NULL) break;
+    // The retail wrapper walks the table's occupied nodes, including sparse
+    // and non-integer keys, in GameMonkey's table iteration order.
+    gmTableIterator iterator;
+    std::string previousItem;
+    bool havePreviousItem = false;
+    for (gmTableNode* node = arrTable->GetFirst(iterator); node;
+         node = arrTable->GetNext(iterator)) {
+        const gmVariable& elem = node->m_value;
         std::string item;
+        bool reusedPreviousItem = false;
+        bool itemAlreadyResolved = false;
         if (elem.m_type == GM_STRING) {
             gmStringObject* object = static_cast<gmStringObject*>(
                 a_thread->GetMachine()->GetObject(elem.m_value.m_ref));
@@ -616,15 +709,17 @@ int PrintArrayImpl(gmThread* a_thread) {
             gmTableObject* itemTable = static_cast<gmTableObject*>(
                 a_thread->GetMachine()->GetObject(elem.m_value.m_ref));
             if (itemTable) {
+                itemAlreadyResolved = ResolveIntegerChoice(a_thread->GetMachine(), itemTable,
+                                                           true, item);
                 gmVariable value = itemTable->Get(a_thread->GetMachine(), "untranslated");
                 const bool untranslated = value.m_type == GM_STRING;
-                if (!untranslated) value = itemTable->Get((gmint)0);
-                if (value.m_type == GM_STRING) {
+                if (!untranslated && !itemAlreadyResolved) value = itemTable->Get((gmint)0);
+                if (!itemAlreadyResolved && value.m_type == GM_STRING) {
                     gmStringObject* object = static_cast<gmStringObject*>(
                         a_thread->GetMachine()->GetObject(value.m_value.m_ref));
                     if (object) item = object->GetString();
                 }
-                if (!untranslated && item.find('%') != std::string::npos) {
+                if (!itemAlreadyResolved && !untranslated && item.find('%') != std::string::npos) {
                     std::vector<std::string> args;
                     for (gmint arg = 1; ; ++arg) {
                         gmVariable argValue = itemTable->Get(arg);
@@ -634,16 +729,23 @@ int PrintArrayImpl(gmThread* a_thread) {
                     if (!args.empty()) item = SubstituteFormatArgs(item, args);
                 }
             }
+        } else if (elem.m_type == GM_FLOAT && havePreviousItem) {
+            // Retail's value-to-text helper leaves its scratch buffer untouched
+            // for floats. Within this call, it still holds the previous item.
+            item = previousItem;
+            reusedPreviousItem = true;
         } else if (elem.m_type == GM_INT || elem.m_type == GM_FLOAT) {
             char buffer[64];
             item = elem.AsString(a_thread->GetMachine(), buffer, sizeof(buffer));
         }
-        if (engineCtx.localization) item = engineCtx.localization->Translate(item);
-        AKindFix(item);
-        text += item;
-        // Retail's printArray appends a space after each formatted item,
-        // then sends the combined buffer through the normal text drawer.
-        text.push_back(' ');
+        if (!reusedPreviousItem) {
+            if (!itemAlreadyResolved && engineCtx.localization) item = engineCtx.localization->Translate(item);
+            AKindFix(item);
+        }
+        previousItem = item;
+        havePreviousItem = true;
+        // Retail appends whole UTF-8 characters and a space within a fixed buffer.
+        AppendPrintArrayItem(text, item);
     }
 
     std::vector<std::string> lines;
@@ -654,12 +756,30 @@ int PrintArrayImpl(gmThread* a_thread) {
 
     float x = leftOrX;
     if (hasBounds) {
-        if (align == 2) x = (leftOrX + rightBound) * 0.5f;
+        if (align == 2) x = std::fma(0.5f, rightBound - leftOrX, leftOrX);
         else if (align == 1) x = rightBound;
     }
 
-    constexpr float kLineSpacing = 1.0f;
-    float heightConsumed = (float)lines.size() * scale * kLineSpacing;
+    constexpr float kLineSpacing = 1.13f;
+    const bool explicitBreak = text.find('\n') != std::string::npos ||
+        text.find('^') != std::string::npos || text.find("<BR>") != std::string::npos ||
+        text.find("<br>") != std::string::npos;
+    const bool multiline = lines.size() > 1 || explicitBreak;
+    // Both wrappers return the value from the same native layout helper.
+    float heightConsumed = multiline
+        ? static_cast<float>(lines.size()) * scale * kLineSpacing : scale;
+
+    if (printInfo.m_type == GM_TABLE && lines.empty()) {
+        gmTableObject* table = static_cast<gmTableObject*>(
+            a_thread->GetMachine()->GetObject(printInfo.m_value.m_ref));
+        table->Set(a_thread->GetMachine(), "top", gmVariable(y));
+        table->Set(a_thread->GetMachine(), "bottom", gmVariable(y));
+        // Retail initializes left from the right endpoint and right from
+        // the left endpoint before any lines expand these bounds.
+        table->Set(a_thread->GetMachine(), "left", gmVariable(hasBounds ? rightBound : leftOrX));
+        table->Set(a_thread->GetMachine(), "right", gmVariable(leftOrX));
+        table->Set(a_thread->GetMachine(), "numLines", gmVariable((gmint)0));
+    }
 
     if (engineCtx.currentFont && !lines.empty()) {
         BitmapFont* font = engineCtx.currentFont;
@@ -672,7 +792,7 @@ int PrintArrayImpl(gmThread* a_thread) {
             if (drawFlag.m_type == GM_INT && drawFlag.m_value.m_int == 0) shouldDrawText = false;
             if (drawFlag.m_type == GM_FLOAT && drawFlag.m_value.m_float == 0.0f) shouldDrawText = false;
         }
-        if (shouldDrawText) DC_RecordOrRun(a_thread, [font, renderer, lines, x, y, localZ, scale, align] {
+        if (shouldDrawText) DC_RecordOrRun(a_thread, [font, renderer, lines, x, y, localZ, scale, align, multiline] {
             DrawContext& ctx2 = GetDrawContext();
             const DrawContext::Mat& top = ctx2.Top();
             float z = top.z + localZ;
@@ -690,8 +810,15 @@ int PrintArrayImpl(gmThread* a_thread) {
                              r ? r->GetCameraX() : 0.0f, r ? r->GetCameraY() : 0.0f);
             }
             float lineY = y;
-            for (const std::string& line : lines) {
-                font->DrawText(*renderer, line, x, lineY, scale, align, ctx2.fontEdge, ctx2.fontWidth,
+            for (size_t i = 0; i < lines.size(); ++i) {
+                const std::string& line = lines[i];
+                float lineX = x;
+                const bool lastLine = i + 1 == lines.size();
+                const float lineWidth = font->MeasureRetailPrintWidth(line, scale, lastLine,
+                                                                      lastLine && multiline);
+                if (align == 2) lineX = std::fma(-0.5f, lineWidth, lineX);
+                else if (align == 1) lineX -= lineWidth;
+                font->DrawText(*renderer, line, lineX, lineY, scale, 0, ctx2.fontEdge, ctx2.fontWidth,
                                 top.a, top.b, top.c, top.d, top.e, top.f, z);
                 lineY -= scale * kLineSpacing;
             }
@@ -699,16 +826,19 @@ int PrintArrayImpl(gmThread* a_thread) {
 
         if (printInfo.m_type == GM_TABLE) {
             float maxHalfWidth = 0.0f;
-            for (const std::string& line : lines) {
-                maxHalfWidth = std::max(maxHalfWidth, font->MeasureWidth(line, scale) * 0.5f);
+            for (size_t i = 0; i < lines.size(); ++i) {
+                maxHalfWidth = std::max(maxHalfWidth,
+                    font->MeasureRetailPrintWidth(lines[i], scale, i + 1 == lines.size(),
+                                                  i + 1 == lines.size() && multiline) * 0.5f);
             }
             gmTableObject* table = (gmTableObject*)a_thread->GetMachine()->GetObject(printInfo.m_value.m_ref);
             float left = x, right = x;
             if (align == 2) { left = x - maxHalfWidth; right = x + maxHalfWidth; }
             else if (align == 1) { left = x - maxHalfWidth * 2.0f; right = x; }
             else { left = x; right = x + maxHalfWidth * 2.0f; }
-            float bottomOfLastLine = y - (float)(lines.size() - 1) * scale * kLineSpacing - scale * 0.5f;
-            table->Set(a_thread->GetMachine(), "top", gmVariable(y + scale * 0.5f));
+            // Both print wrappers use the same native line-layout helper.
+            float bottomOfLastLine = y - (float)(lines.size() - 1) * scale * kLineSpacing - scale * 0.1f;
+            table->Set(a_thread->GetMachine(), "top", gmVariable(y + scale));
             table->Set(a_thread->GetMachine(), "bottom", gmVariable(bottomOfLastLine));
             table->Set(a_thread->GetMachine(), "left", gmVariable(left));
             table->Set(a_thread->GetMachine(), "right", gmVariable(right));
@@ -729,9 +859,12 @@ int GM_CDECL DC_gmf_printArray(gmThread* a_thread) { return PrintArrayImpl(a_thr
 int GM_CDECL DC_gmf_setupWorldView(gmThread* a_thread) {
     const int count = a_thread->GetNumParams();
     if (count < 0 || count > 1) return GM_EXCEPTION;
+    AccountKnownDrawListWork(a_thread, 64, 16);
+    AccountKnownDrawListWork(a_thread, 64, 16);
     const bool cameraRotationEnabled = count == 1 &&
         a_thread->Param(0).m_value.m_int != 0;
     return DC_RecordOrRun(a_thread, [cameraRotationEnabled] {
+        GetDrawContext().Top() = DrawContext::Mat{};
         GetEngineContext().renderer->SetWorldView(cameraRotationEnabled);
     });
 }
@@ -745,24 +878,39 @@ int GM_CDECL DC_gmf_setupWorldOrthoView(gmThread* a_thread) {
 int GM_CDECL DC_gmf_setupOrthoView(gmThread* a_thread) {
     const int n = GM_NUM_PARAMS;
     if (n != 0 && n != 4) return GM_EXCEPTION;
+    AccountKnownDrawListWork(a_thread, 64, 16);
+    AccountKnownDrawListWork(a_thread, 64, 16);
     if (n == 0) {
         return DC_RecordOrRun(a_thread, [] {
+            GetDrawContext().Top() = DrawContext::Mat{};
             GetEngineContext().renderer->SetViewMode(Renderer::ViewMode::UnitOrtho);
         });
     }
-    const float l = a_thread->ParamFloatOrInt(0, 0.0f);
-    const float r = a_thread->ParamFloatOrInt(1, 1.0f);
-    const float b = a_thread->ParamFloatOrInt(2, 0.0f);
-    const float t = a_thread->ParamFloatOrInt(3, 1.0f);
+    // Retail reads these payloads as floats only for the float tag. Every
+    // other tag is read through the integer payload and converted to float.
+    auto retailBound = [a_thread](int index) {
+        const gmVariable& value = a_thread->Param(index);
+        return value.m_type == GM_FLOAT
+            ? value.m_value.m_float : static_cast<float>(value.m_value.m_int);
+    };
+    const float l = retailBound(0);
+    const float r = retailBound(1);
+    const float b = retailBound(2);
+    const float t = retailBound(3);
     return DC_RecordOrRun(a_thread, [l, r, b, t] {
+        GetDrawContext().Top() = DrawContext::Mat{};
         GetEngineContext().renderer->SetCustomOrtho(l, r, b, t);
     });
 }
 int GM_CDECL DC_gmf_setupAspectRatioOrthoView(gmThread* a_thread) {
+    // Retail records two 16-byte-aligned matrices for this view.
+    AccountKnownDrawListWork(a_thread, 64, 16);
+    AccountKnownDrawListWork(a_thread, 64, 16);
     const auto& engine = GetEngineContext();
     const float aspect = !SystemConfig::Get().letterbox && engine.renderer
         ? engine.renderer->GetAspect() : engine.video.aspectRatio;
     return DC_RecordOrRun(a_thread, [aspect] {
+        GetDrawContext().Top() = DrawContext::Mat{};
         GetEngineContext().renderer->SetAspectRatioOrtho(aspect);
     });
 }
@@ -770,7 +918,7 @@ int GM_CDECL DC_gmf_setupAspectRatioOrthoView(gmThread* a_thread) {
 int GM_CDECL gmf_DC_pushMatrix(gmThread* a_thread) {
     return DC_RecordOrRun(a_thread, [] {
         DrawContext& ctx = GetDrawContext();
-        ctx.stack.push_back(ctx.Top());
+        if (ctx.stack.size() < 100) ctx.stack.push_back(ctx.Top());
     });
 }
 
@@ -783,11 +931,16 @@ int GM_CDECL gmf_DC_popMatrix(gmThread* a_thread) {
 
 int GM_CDECL gmf_DC_translate(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
+    if (a_thread->GetNumParams() > 3) return GM_EXCEPTION;
     float x = 0.0f, y = 0.0f, z = 0.0f;
     gmVariable p0 = a_thread->Param(0);
-    if (p0.m_type == g_vector2DType) {
+    if (a_thread->GetNumParams() == 3) {
+        x = RetailFloatOrInt(a_thread, 0);
+        y = RetailFloatOrInt(a_thread, 1);
+        z = RetailFloatOrInt(a_thread, 2);
+    } else if (p0.m_type == g_vector2DType) {
         GetVector2D(*a_thread->GetMachine(), p0, x, y);
-        if (a_thread->GetNumParams() >= 2) z = a_thread->ParamFloatOrInt(1, 0.0f);
+        if (a_thread->GetNumParams() >= 2) z = RetailFloatOrInt(a_thread, 1);
         // GE3_TEXT_DIAG=1 -- RECORD-time translate values. Compare against
         // the [text] lines' replay-time world positions: if a translate is
         // recorded as (0,0) the body really was at the origin when draw()
@@ -799,21 +952,18 @@ int GM_CDECL gmf_DC_translate(gmThread* a_thread) {
         if (getenv("GE3_TEXT_DIAG")) {
             std::fprintf(stderr, "[xlate-rec] (%.2f,%.2f) z=%.2f\n", x, y, z);
         }
-    } else if (p0.m_type == GM_NULL) {
-        // GE3_TEXT_DIAG=1 -- a null vector reaching translate keeps z but
-        // zeroes x/y, which is exactly the "(0,0) with correct z" signature
-        // seen on every tutorial text draw. Almost always means the caller
-        // did `translate(this.mainpb.getPos(), z)` with a NULL mainpb.
+    } else if (p0.m_type == GM_NULL && a_thread->GetNumParams() == 1) {
+        // The native one-argument path dereferences a vector payload. Keep
+        // the desktop safe when that payload is null.
         if (getenv("GE3_TEXT_DIAG")) {
-            std::fprintf(stderr, "[xlate-null] null vector, z kept\n");
+            std::fprintf(stderr, "[xlate-null] null vector\n");
         }
-        if (a_thread->GetNumParams() >= 2) z = a_thread->ParamFloatOrInt(1, 0.0f);
     } else {
         GM_CHECK_NUM_PARAMS(2);
-        x = a_thread->ParamFloatOrInt(0, 0.0f);
-        y = a_thread->ParamFloatOrInt(1, 0.0f);
-        if (a_thread->GetNumParams() >= 3) z = a_thread->ParamFloatOrInt(2, 0.0f);
+        x = RetailFloatOrInt(a_thread, 0);
+        y = RetailFloatOrInt(a_thread, 1);
     }
+    AccountKnownDrawListWork(a_thread, 16, 16);
     return DC_RecordOrRun(a_thread, [x, y, z] {
         DrawContext& ctx = GetDrawContext();
         DrawContext::Mat t;
@@ -832,15 +982,19 @@ int GM_CDECL gmf_DC_translate(gmThread* a_thread) {
 
 int GM_CDECL gmf_DC_rotate(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
-    gmVariable p0 = a_thread->Param(0);
-    float angle = 0.0f;
-    if (p0.m_type == GM_FLOAT) angle = p0.m_value.m_float;
-    else if (p0.m_type == GM_INT) angle = (float)p0.m_value.m_int;
+    const gmVariable& p0 = a_thread->Param(0);
+    double angleValue;
+    if (p0.m_type == GM_FLOAT) angleValue = p0.m_value.m_float;
+    else if (p0.m_type == GM_INT) angleValue = p0.m_value.m_int;
     else if (p0.m_type == g_vector2DType) {
         float vx = 0.0f, vy = 0.0f;
-        GetVector2D(*a_thread->GetMachine(), p0, vx, vy);
-        if (vx != 0.0f || vy != 0.0f) angle = std::atan2(vy, vx);
-    }
+        if (!GetVector2D(*a_thread->GetMachine(), p0, vx, vy)) return GM_EXCEPTION;
+        angleValue = std::atan2(static_cast<double>(vy), static_cast<double>(vx));
+        if (a_thread->GetNumParams() >= 2)
+            angleValue = static_cast<float>(angleValue + RetailFloatOrInt(a_thread, 1));
+    } else return GM_EXCEPTION;
+    if (angleValue == 0.0) return GM_OK;
+    const float angle = static_cast<float>(angleValue);
     return DC_RecordOrRun(a_thread, [angle] {
         DrawContext& ctx = GetDrawContext();
         float s = std::sin(angle), c = std::cos(angle);
@@ -852,9 +1006,15 @@ int GM_CDECL gmf_DC_rotate(gmThread* a_thread) {
 
 int GM_CDECL gmf_DC_scale(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
-    float sx = a_thread->ParamFloatOrInt(0, 1.0f);
+    const float sx = RetailFloatOrInt(a_thread, 0);
     float sy = sx;
-    if (a_thread->GetNumParams() >= 2) sy = a_thread->ParamFloatOrInt(1, 1.0f);
+    if (a_thread->GetNumParams() >= 2) sy = RetailFloatOrInt(a_thread, 1);
+    // The retail one-argument wrapper omits opcode 0x15 when its value is
+    // exactly 1.0f. Preserve that no-op instead of multiplying the live
+    // matrix, which can change signed zero or propagate NaNs through 0*x.
+    if (a_thread->GetNumParams() == 1 && sx == 1.0f) return GM_OK;
+    if (a_thread->GetNumParams() >= 2)
+        AccountKnownDrawListWork(a_thread, 8, 16);
     return DC_RecordOrRun(a_thread, [sx, sy] {
         DrawContext& ctx = GetDrawContext();
         DrawContext::Mat s;
@@ -901,11 +1061,16 @@ int GM_CDECL DC_gmf_setTexture(gmThread* a_thread) {
     EngineContext& ctx = GetEngineContext();
     unsigned int handle = 0;
     std::shared_ptr<void> resourceLease;
-    auto resolved = ctx.fileHelper ? ctx.fileHelper->Resolve(path) : std::nullopt;
+    // The retail setTexture helper always loads from area 1 through the
+    // shared texture loader, including its PS3_ override selection.
+    auto resolved = ResolveDrawTexturePath(path, 1);
     if (resolved && ctx.renderer) {
         handle = ctx.renderer->LoadTexture(*resolved, std::string("1:") + path);
-        resourceLease = MakeTextureResourceLease(handle, 1, path);
+        if (handle) resourceLease = MakeTextureResourceLease(handle, 1, path);
     }
+    // The shared retail texture loader returns Video's fallback texture on
+    // a lookup or decode failure, rather than an unbound texture.
+    if (!handle) handle = ctx.video.badTextureFallbackHandle;
     return DC_RecordOrRun(a_thread, [handle, resourceLease = std::move(resourceLease)] {
         GetDrawContext().currentTextureHandle = handle;
     });
@@ -931,8 +1096,8 @@ int GM_CDECL DC_gmf_drawModTexture(gmThread* a_thread) {
         target->commandBuffer->retainedObjects.push_back(object);
     }
 
-    // The command is intentionally empty: the retail opcode is ignored by
-    // the dispatcher. Recording it preserves its place among list entries.
+    // Retail's command interpreter at 0x44d4c has no action for opcode 10.
+    // The recorded command still retains its referenced object.
     target->commandBuffer->commands.emplace_back([] {});
     return GM_OK;
 }
@@ -954,6 +1119,8 @@ int GM_CDECL DC_gmf_setTextureSubImg(gmThread* a_thread) {
         palette = ResolvePaletteDataLease(*a_thread->GetMachine(), a_thread->Param(1));
     }
     return DC_RecordOrRun(a_thread, [handle, palette, resourceLease] {
+        // Opcode 15 changes the texture's palette reference; it does not
+        // change the draw list's currently bound texture.
         BindTextureSubTexture(handle, palette);
         const bool indexedPaletteApplied = handle != 0 && palette &&
             GetEngineContext().renderer->SetTexturePalette(handle, palette->rgba.data(), palette->rgba.size());
@@ -964,7 +1131,6 @@ int GM_CDECL DC_gmf_setTextureSubImg(gmThread* a_thread) {
                 handle, palette->fillR, palette->fillG, palette->fillB,
                 palette->outlineR, palette->outlineG, palette->outlineB);
         }
-        GetDrawContext().currentTextureHandle = handle;
     });
 }
 
@@ -976,28 +1142,28 @@ int GM_CDECL DC_gmf_drawTextureByHandle(gmThread* a_thread) {
     const int count = a_thread->GetNumParams();
     if (count != 9 && count != 10 && count != 11 && count != 13)
         return GM_EXCEPTION;
-    GM_FLOAT_OR_INT_PARAM(x0, 0, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(y0, 1, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(x1, 2, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(y1, 3, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(x2, 4, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(y2, 5, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(x3, 6, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(y3, 7, 0.0f);
+    const float x0 = RetailFloatOrInt(a_thread, 0);
+    const float y0 = RetailFloatOrInt(a_thread, 1);
+    const float x1 = RetailFloatOrInt(a_thread, 2);
+    const float y1 = RetailFloatOrInt(a_thread, 3);
+    const float x2 = RetailFloatOrInt(a_thread, 4);
+    const float y2 = RetailFloatOrInt(a_thread, 5);
+    const float x3 = RetailFloatOrInt(a_thread, 6);
+    const float y3 = RetailFloatOrInt(a_thread, 7);
     float extraZ = 0.0f;
     float uvScaleU = 1.0f;
     float uvScaleV = 1.0f;
     int handleParamIdx = 8;
     int extraObjectParamIdx = -1;
     if (count == 10 || count == 11 || count == 13) {
-        extraZ = a_thread->ParamFloatOrInt(8, 0.0f);
+        extraZ = RetailFloatOrInt(a_thread, 8);
         handleParamIdx = 9;
     }
     if (count == 11) {
         extraObjectParamIdx = 10;
     } else if (count == 13) {
-        uvScaleU = a_thread->ParamFloatOrInt(9, 1.0f);
-        uvScaleV = a_thread->ParamFloatOrInt(10, 1.0f);
+        uvScaleU = RetailFloatOrInt(a_thread, 9);
+        uvScaleV = RetailFloatOrInt(a_thread, 10);
         handleParamIdx = 11;
         extraObjectParamIdx = 12;
     }
@@ -1077,17 +1243,17 @@ int GM_CDECL DC_gmf_drawTextureByHandle(gmThread* a_thread) {
 
 int GM_CDECL DC_gmf_drawTexture(gmThread* a_thread) {
     const int paramCount = a_thread->GetNumParams();
-    if (paramCount != 9 && paramCount != 10 && paramCount != 11 &&
+    if (paramCount != 10 && paramCount != 11 &&
         paramCount != 12 && paramCount != 14)
         return GM_EXCEPTION;
-    GM_FLOAT_OR_INT_PARAM(x0, 0, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(y0, 1, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(x1, 2, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(y1, 3, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(x2, 4, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(y2, 5, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(x3, 6, 0.0f);
-    GM_FLOAT_OR_INT_PARAM(y3, 7, 0.0f);
+    const float x0 = RetailFloatOrInt(a_thread, 0);
+    const float y0 = RetailFloatOrInt(a_thread, 1);
+    const float x1 = RetailFloatOrInt(a_thread, 2);
+    const float y1 = RetailFloatOrInt(a_thread, 3);
+    const float x2 = RetailFloatOrInt(a_thread, 4);
+    const float y2 = RetailFloatOrInt(a_thread, 5);
+    const float x3 = RetailFloatOrInt(a_thread, 6);
+    const float y3 = RetailFloatOrInt(a_thread, 7);
     float extraZ = 0.0f;
     float uvScaleU = 1.0f;
     float uvScaleV = 1.0f;
@@ -1097,26 +1263,27 @@ int GM_CDECL DC_gmf_drawTexture(gmThread* a_thread) {
     if (paramCount == 10) {
         areaParamIdx = 9;
     } else if (paramCount == 11) {
-        extraZ = a_thread->ParamFloatOrInt(8, 0.0f);
+        extraZ = RetailFloatOrInt(a_thread, 8);
         pathParamIdx = 9;
         areaParamIdx = 10;
     } else if (paramCount == 12) {
-        extraZ = a_thread->ParamFloatOrInt(8, 0.0f);
+        extraZ = RetailFloatOrInt(a_thread, 8);
         pathParamIdx = 9;
         extraObjectParamIdx = 10;
         areaParamIdx = 11;
     } else if (paramCount == 14) {
-        extraZ = a_thread->ParamFloatOrInt(8, 0.0f);
-        uvScaleU = a_thread->ParamFloatOrInt(9, 1.0f);
-        uvScaleV = a_thread->ParamFloatOrInt(10, 1.0f);
+        extraZ = RetailFloatOrInt(a_thread, 8);
+        uvScaleU = RetailFloatOrInt(a_thread, 9);
+        uvScaleV = RetailFloatOrInt(a_thread, 10);
         pathParamIdx = 11;
         extraObjectParamIdx = 12;
         areaParamIdx = 13;
     }
+    if (std::getenv("GE3_TRACE_DRAWLISTS"))
+        std::fprintf(stderr, "[drawtexture-record] argc=%d z=%.9g\n",
+                     paramCount, static_cast<double>(extraZ));
     GM_STRING_PARAM(path, pathParamIdx, "");
-    int area = areaParamIdx >= 0
-        ? a_thread->Param(areaParamIdx).m_value.m_int
-        : 1; // Compatibility form defaults to FILEHELPER_AREA_GAMEDATA.
+    int area = a_thread->Param(areaParamIdx).m_value.m_int;
 
     unsigned int handle = 0;
     EngineContext& ctx = GetEngineContext();
@@ -1125,6 +1292,9 @@ int GM_CDECL DC_gmf_drawTexture(gmThread* a_thread) {
         const std::string cacheKey = std::to_string(area) + ":" + path;
         handle = ctx.renderer->LoadTexture(*resolved, cacheKey);
     }
+    // Video_submitTextureGeometry uses the shared retail texture cache,
+    // whose failed load returns Video's fallback texture.
+    if (!handle) handle = ctx.video.badTextureFallbackHandle;
     const int textureShaderType = ctx.renderer->GetTextureShaderType(handle);
     const unsigned int shapePrimitiveMode = extraObjectParamIdx >= 0
         ? GetShapePrimitiveMode(*a_thread->GetMachine(),

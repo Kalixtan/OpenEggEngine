@@ -14,7 +14,7 @@ struct EnvelopeData {
     std::vector<EnvelopePoint> points;
     float currentTime = 0.0f;
     bool looping = false;
-    float curve = 0.0f; // setCurve's value, stored but not consumed (no real usage reads it back)
+    float curve = 1.0f; // Retail initializes the interpolation exponent to 1.
 };
 
 EnvelopeData* ThisEnvelope(gmThread* a_thread) {
@@ -81,7 +81,13 @@ int GM_CDECL gmf_appendPoint(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(2);
     GM_FLOAT_OR_INT_PARAM(t, 0, 0.0f);
     GM_FLOAT_OR_INT_PARAM(v, 1, 0.0f);
-    e->points.push_back({t, v});
+    // Retail appendPoint takes a duration from the last point, then inserts
+    // the resulting absolute time into the sorted point list.
+    const float absoluteTime = MaxTime(*e) + t;
+    EnvelopePoint p{absoluteTime, v};
+    auto it = std::upper_bound(e->points.begin(), e->points.end(), p,
+                                [](const EnvelopePoint& a, const EnvelopePoint& b) { return a.time < b.time; });
+    e->points.insert(it, p);
     return GM_OK;
 }
 // Same (time, value) shape -- inserted in sorted time order rather than
@@ -129,8 +135,12 @@ int GM_CDECL gmf_reset(gmThread* a_thread) {
 int GM_CDECL gmf_getValue(gmThread* a_thread) {
     EnvelopeData* e = ThisEnvelope(a_thread); if (!e) return GM_EXCEPTION;
     if (e->points.empty()) { a_thread->PushFloat(0.0f); return GM_OK; }
-    if (e->points.size() == 1 || e->currentTime <= e->points.front().time) {
+    if (e->points.size() == 1) {
         a_thread->PushFloat(e->points.front().value);
+        return GM_OK;
+    }
+    if (e->currentTime < e->points.front().time) {
+        a_thread->PushFloat(0.0f);
         return GM_OK;
     }
     if (e->currentTime >= e->points.back().time) {
@@ -141,9 +151,13 @@ int GM_CDECL gmf_getValue(gmThread* a_thread) {
         const EnvelopePoint& a = e->points[i - 1];
         const EnvelopePoint& b = e->points[i];
         if (e->currentTime <= b.time) {
-            float span = b.time - a.time;
-            float t = (span > 0.0f) ? (e->currentTime - a.time) / span : 0.0f;
-            a_thread->PushFloat(a.value + (b.value - a.value) * t);
+            const double span = static_cast<double>(b.time) - a.time;
+            double t = span > 0.0
+                ? (static_cast<double>(e->currentTime) - a.time) / span : 0.0;
+            t = std::clamp(t, 0.0, 1.0);
+            const double curvedT = std::pow(t, static_cast<double>(e->curve));
+            a_thread->PushFloat(static_cast<float>(
+                static_cast<double>(b.value - a.value) * curvedT + a.value));
             return GM_OK;
         }
     }

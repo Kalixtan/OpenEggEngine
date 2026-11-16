@@ -5,9 +5,11 @@
 #include <string>
 #include <set>
 #include "player_renderer.h"
+#include "player_aura_math.h"
 #include "ground_math.h"
 #include "../core/engine_context.h"
 #include "../bindings/entity_bindings.h"
+#include "../bindings/entity_handle.h"
 #include "../bindings/physics_body_bindings.h"
 #include "../bindings/colour_bindings.h"
 #include "../bindings/vector2d_bindings.h"
@@ -57,6 +59,33 @@ private:
 
 float GetFloatField(gmMachine& a_m, gmTableObject* a_t, const char* a_key, float a_default);
 double GetDoubleField(gmMachine& a_m, gmTableObject* a_t, const char* a_key, double a_default);
+
+gmTableObject* GetPlayerEntityTable(gmMachine& a_machine,
+                                    gmTableObject* a_player) {
+    const gmVariable entity = a_player->Get(&a_machine, "Entity");
+    return EntityStorage(entity);
+}
+
+bool IsPlayerEntityHidden(gmMachine& a_machine, gmTableObject* a_player,
+                          bool a_trace) {
+    gmVariable entityVar = a_player->Get(&a_machine, "Entity");
+    gmTableObject* entity = EntityStorage(entityVar);
+    const gmVariable invisible = entity
+        ? entity->Get(&a_machine, "__invisible") : gmVariable::s_null;
+    const bool hidden = invisible.m_type == GM_INT && invisible.m_value.m_int != 0;
+    if (a_trace && std::getenv("GE3_TRACE_PLAYER")) {
+        static int visibilityFrame = 0;
+        ++visibilityFrame;
+        if (visibilityFrame <= 80 || visibilityFrame % 120 == 0) {
+            std::fprintf(stderr,
+                "[player-visibility] frame=%d entityType=%d storage=%d "
+                "invisibleType=%d hidden=%d\n",
+                visibilityFrame, static_cast<int>(entityVar.m_type), entity ? 1 : 0,
+                static_cast<int>(invisible.m_type), hidden ? 1 : 0);
+        }
+    }
+    return hidden;
+}
 
 // Verification: retail helper 0x34864c loads vec2.y first, computes y*y,
 // then executes fmadds(x, x, ySquared) and fsqrts. Keep this separate from
@@ -713,15 +742,10 @@ int GetPlayerRunDrawStyle(gmMachine& a_machine, gmTableObject* a_player) {
 float GetPlayerDrawScale(gmMachine& a_machine, gmTableObject* a_player) {
     float scale = GetFloatField(a_machine, a_player, "__nativePlayerDrawScale", 1.0f);
     if (scale != 1.0f) return scale;
-    // Entity and its behavior table share native fields in retail. The local
-    // Entity binding mirrors writes, but accept either side during startup.
-    gmVariable entityVar = a_player->Get(&a_machine, "Entity");
-    if (entityVar.m_type == GM_TABLE) {
-        gmTableObject* entity = static_cast<gmTableObject*>(
-            a_machine.GetObject(entityVar.m_value.m_ref));
-        if (entity) scale = GetFloatField(a_machine, entity,
-                                          "__nativePlayerDrawScale", scale);
-    }
+    // Player.Entity is an ENTITYBASE handle; resolve its behavior table.
+    gmTableObject* entity = GetPlayerEntityTable(a_machine, a_player);
+    if (entity) scale = GetFloatField(a_machine, entity,
+                                      "__nativePlayerDrawScale", scale);
     return scale;
 }
 
@@ -730,10 +754,7 @@ bool IsPlayerDrawScaleTransitionActive(gmMachine& a_machine,
     int active = static_cast<int>(GetFloatField(
         a_machine, a_player, "__nativePlayerDrawScaleTransition", 0.0f));
     if (active != 0) return true;
-    gmVariable entityVar = a_player->Get(&a_machine, "Entity");
-    if (entityVar.m_type != GM_TABLE) return false;
-    gmTableObject* entity = static_cast<gmTableObject*>(
-        a_machine.GetObject(entityVar.m_value.m_ref));
+    gmTableObject* entity = GetPlayerEntityTable(a_machine, a_player);
     return entity && static_cast<int>(GetFloatField(
         a_machine, entity, "__nativePlayerDrawScaleTransition", 0.0f)) != 0;
 }
@@ -808,12 +829,8 @@ void TickPlayerNativeRenderer(float a_deltaMs) {
     const float scale = static_cast<float>(
         static_cast<double>(GetPlayerDrawScale(*ctx.machine, player)) * multiplier);
     player->Set(ctx.machine, "__nativePlayerDrawScale", gmVariable(scale));
-    gmVariable entityVar = player->Get(ctx.machine, "Entity");
-    if (entityVar.m_type == GM_TABLE) {
-        gmTableObject* entity = static_cast<gmTableObject*>(
-            ctx.machine->GetObject(entityVar.m_value.m_ref));
-        if (entity) entity->Set(ctx.machine, "__nativePlayerDrawScale", gmVariable(scale));
-    }
+    if (gmTableObject* entity = GetPlayerEntityTable(*ctx.machine, player))
+        entity->Set(ctx.machine, "__nativePlayerDrawScale", gmVariable(scale));
 }
 
 void DrawPlayerNative() {
@@ -826,14 +843,7 @@ void DrawPlayerNative() {
     if (playerVar.m_type != GM_TABLE) return; // no player yet (menu, between levels)
     gmTableObject* player = (gmTableObject*)machine->GetObject(playerVar.m_value.m_ref);
 
-    {
-        gmVariable entityVar = player->Get(machine, "Entity");
-        if (entityVar.m_type == GM_TABLE) {
-            gmTableObject* entity = (gmTableObject*)machine->GetObject(entityVar.m_value.m_ref);
-            gmVariable invisible = entity->Get(machine, "__invisible");
-            if (invisible.m_type == GM_INT && invisible.m_value.m_int != 0) return;
-        }
-    }
+    if (IsPlayerEntityHidden(*machine, player, false)) return;
 
     gmVariable mainpbVar = player->Get(machine, "mainpb");
     b2Body* body = GetB2BodyFromVar(*machine, mainpbVar);
@@ -847,7 +857,7 @@ void DrawPlayerNative() {
         ++traceFrame;
         if (traceFrame <= 80 || traceFrame % 120 == 0) {
             const b2Vec2 p = body->GetPosition();
-            const b2Vec2 v = 0.001f * body->GetLinearVelocity();
+            const b2Vec2 v = body->GetLinearVelocity();
             gmVariable stateVar = player->Get(machine, "state");
             int state = -1;
             if (stateVar.m_type == GM_TABLE) {
@@ -893,8 +903,8 @@ void DrawPlayerNative() {
     }
 
     b2Vec2 pos = body->GetPosition();
-    // Script-visible velocities are world units per millisecond.
-    b2Vec2 vel = 0.001f * body->GetLinearVelocity();
+    // Physics and scripts both use world units per millisecond.
+    b2Vec2 vel = body->GetLinearVelocity();
     float speed = RetailPlayerVectorLength(vel.x, vel.y);
 
     // Retail caches a fallback direction at native this+0x1f0. It refreshes
@@ -939,10 +949,8 @@ void DrawPlayerNative() {
     // even the particle submission. This does not execute the native Cg code.
     RecordPlayerDefaultTransState();
 
-    // Retail submits particles before applying the native object draw-scale
-    // cutoff. cppDie/cppRebirth and the fixed-tick scale callback are mapped
-    // to per-player native state above; particles remain visible even after
-    // the body scale reaches the native 0.011 cutoff.
+    // Retail submits particles before comparing its scale field with 0.011.
+    // The constant at 0x1a15b0 is loaded as a double, not a float.
     DrawPlayerParticles(*machine, player, *renderer);
     const float kNativeDrawScale = GetPlayerDrawScale(*machine, player);
     if (kNativeDrawScale <= 0.011f) return;
@@ -955,8 +963,8 @@ void DrawPlayerNative() {
     ringSlot = (ringSlot + 1) & 3;
     player->Set(machine, "__nativePlayerShapeRingIndex", gmVariable(ringSlot));
 
-    // Match the retail 0x1a18d4 state-save point: the particle pass is already
-    // recorded, and the <= 0.011 scale path exits without emitting 0x1b.
+    // Keep the render-state scope after the provisional script scale gate so
+    // early exits do not leave a partial player state recorded.
     std::unique_ptr<NativePlayerRenderStateScope> immediateRenderStateScope;
     std::shared_ptr<DeferredPlayerRenderState> deferredRenderState;
     if (g_playerCommandRecorder) {
@@ -990,10 +998,8 @@ void DrawPlayerNative() {
     b2Vec2 leanOfs = (radius * -0.057f * nativeStretch) * dir;
 
     // ---- aura (outline) ----------------------------------------------
-    // PARTIAL native port: radius, amplitude, arc increments, and the
-    // recovered per-vertex deformation factors below come from PPC. Exact
-        // The retained triangle-fan buffer is refreshed on the player and
-        // submitted with the recorded player-position/lean transform.
+    // Aura geometry follows the recovered PPC constants and deformation
+    // formulas. Pixel parity and the native scale-field mapping remain open.
     {
         constexpr int kQQ = 6, kN = 8;
         // Native PPC at 0x1a1d5c..0x1a1da8 derives a runPerc-dependent
@@ -1020,7 +1026,7 @@ void DrawPlayerNative() {
         // and boundary behavior instead of host min/max semantics.
         const float speedPerc = RetailPlayerClamp(speed / maxSpeedX,
                                                   0.0f, 1.0f);
-        float stretchAmt = auraR * 0.3f * speedPerc + nativeStretch * 0.061f;
+        float stretchAmt = PlayerAuraStretch(auraR, speedPerc, nativeStretch);
         b2Vec2 stretchTargetPos = (auraR * 2.7f) * stretchDir; // auraR + auraR*1.7
         // Retail scales both angular stick deformation terms by the same
         // non-running blend used by its runPerc state.
@@ -1152,6 +1158,8 @@ void DrawPlayerNative() {
     // inherits this color, and unsupported style values still record it.
     SetColourByName(*renderer, AuraColourName(*machine, player));
 
+    // Retail's first branch is `style < 1`, but its body has a second guard
+    // `style > -1`; negative selectors therefore emit neither style.
     if (runDrawStyle == 0) {
         const float runBlend = 1.0f - runPerc;
         const float span = std::fma(runBlend,
@@ -1250,6 +1258,16 @@ void DrawPlayerNative() {
 }
 
 DrawListSubmission CaptureNativePlayerDrawSubmission() {
+    EngineContext& ctx = GetEngineContext();
+    if (ctx.machine) {
+        gmVariable playerVar = FindPlayerEntity(*ctx.machine);
+        gmTableObject* player = playerVar.m_type == GM_TABLE
+            ? static_cast<gmTableObject*>(ctx.machine->GetObject(playerVar.m_value.m_ref))
+            : nullptr;
+        if (player && IsPlayerEntityHidden(*ctx.machine, player, true))
+            return DrawListSubmission{};
+    }
+
     DrawListData playerList;
     playerList.orderKey = 0x200000ffu;
     {

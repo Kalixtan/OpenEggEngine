@@ -28,5 +28,9 @@ float GetMasterVolumeNative();
 // wrappers. The frame mixer reads this same state for desktop output.
 int CreateVoiceNative(const std::string& a_path, float a_pan, float a_volume,
                       int a_note = 96);
+int CreateVoiceNativeWithGate(const std::string& a_path, float a_pan,
+                              float a_volume, int a_note, int a_gateMs,
+                              int a_priority);
+void SetVoiceVolumeNative(int a_voice, float a_volume);
 
 int GM_CDECL PlaySoundNative(gmThread* a_thread);

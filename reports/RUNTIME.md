@@ -1,20 +1,22 @@
 # Test report
 
-Generated: 2026-10-26 15:32 UTC  
-Suite: runtime  
-Engine: `OpenEgg`  
-Result: **30/30 checks passed (100%); 0 known gaps**
+Generated: 2026-12-12 17:47 UTC
+Suite: runtime
+Engine: `OpenEgg`
+Result: **36/36 checks passed (100%); 0 known gaps**
 
 Scores count passing test cases. They do not measure total engine completeness. One integration case may count for several functions.
 
 | System | Section | Passed | Total | Rate |
 | --- | --- | ---: | ---: | ---: |
-| Runtime | Input and Video | 30 | 30 | 100% |
+| Runtime | Input and Video | 36 | 36 | 100% |
 
 ## Functions
 
 | Function | Passed | Cases | Score | Status |
 | --- | ---: | ---: | ---: | --- |
+| `Entity.getPhysicsData` | 1 | 1 | 100% | PASS |
+| `EntityManager.createEntity` | 1 | 1 | 100% | PASS |
 | `Input.disableBackPanel` | 1 | 1 | 100% | PASS |
 | `Input.disableShaking` | 1 | 1 | 100% | PASS |
 | `Input.disableUntilAllKeysUp` | 1 | 1 | 100% | PASS |
@@ -65,6 +67,12 @@ Scores count passing test cases. They do not measure total engine completeness. 
 | `Input.setTypeDelay` | 1 | 1 | 100% | PASS |
 | `Input.setTypeRate` | 1 | 1 | 100% | PASS |
 | `Input.suppressSharing` | 1 | 1 | 100% | PASS |
+| `PhysicsBody.getCategoriesToCollideWith` | 1 | 1 | 100% | PASS |
+| `PhysicsBody.setCategoriesToCollideWith` | 1 | 1 | 100% | PASS |
+| `PhysicsData.createBody` | 2 | 2 | 100% | PASS |
+| `PhysicsData.getBody` | 1 | 1 | 100% | PASS |
+| `PhysicsData.getBodyPos` | 1 | 1 | 100% | PASS |
+| `PhysicsData.setBodyPos` | 1 | 1 | 100% | PASS |
 | `Video.addToDrawMap` | 1 | 1 | 100% | PASS |
 | `Video.appendToPostProcessDList` | 1 | 1 | 100% | PASS |
 | `Video.artTestUnloadTexturesFromFile` | 1 | 1 | 100% | PASS |
@@ -116,7 +124,7 @@ Scores count passing test cases. They do not measure total engine completeness. 
 | `Video.getScreenWidth` | 1 | 1 | 100% | PASS |
 | `Video.getTextShadowSize` | 1 | 1 | 100% | PASS |
 | `Video.getTextWidth` | 1 | 1 | 100% | PASS |
-| `Video.getTexture` | 0 | 0 | — | untested |
+| `Video.getTexture` | 4 | 4 | 100% | PASS |
 | `Video.getTextureExtX` | 0 | 0 | — | untested |
 | `Video.getTextureExtY` | 0 | 0 | — | untested |
 | `Video.getTextureMemFree` | 1 | 1 | 100% | PASS |
@@ -159,7 +167,7 @@ Scores count passing test cases. They do not measure total engine completeness. 
 | `Video.traceFPSInfoNextFrame` | 1 | 1 | 100% | PASS |
 | `Video.unloadAllTextures` | 0 | 0 | — | untested |
 | `Video.unloadTexture` | 0 | 0 | — | untested |
-| `Video.unloadTextureByHandle` | 0 | 0 | — | untested |
+| `Video.unloadTextureByHandle` | 4 | 4 | 100% | PASS |
 | `Video.useRenderBufferInShader` | 1 | 1 | 100% | PASS |
 
 ## Checks
@@ -179,6 +187,12 @@ Scores count passing test cases. They do not measure total engine completeness. 
 | Runtime / Input and Video | Video dimensions | PASS | local check |
 | Runtime / Input and Video | Video unsupported buffers | PASS | local check |
 | Runtime / Input and Video | Video draw map add/remove | PASS | local check |
+| Runtime / Input and Video | Video unloadTextureByHandle keeps other areas separate | PASS | Ghidra wrapper defaults area to 1 and passes the supplied area to the resource manager. |
+| Runtime / Input and Video | Video unloadTextureByHandle misspelled retail call is a null no-op | PASS | The lowercase-b script spelling is absent from the retail table, so the retail VM returns null without unloading. |
+| Runtime / Input and Video | Video unloadTextureByHandle preserves held texture and rejects repeat unload | PASS | Ghidra trace removes the registry entry while the caller-held texture keeps its reference. |
+| Runtime / Input and Video | Video unloadTextureByHandle canonical spelling and explicit area | PASS | Retail native table spelling and two-argument wrapper path. |
+| Runtime / Input and Video | PhysicsData indexed body position roundtrip | PASS | Ghidra wrappers take a body index; get returns vector2D, set reads a vector2D and marks PhysicsData dirty. |
+| Runtime / Input and Video | PhysicsBody misspelled retail setter is a null no-op | PASS | Ghidra registers only the correctly spelled method; the shipped typo is a retail null call. |
 | Runtime / Input and Video | Input mouse defaults | PASS | local check |
 | Runtime / Input and Video | Input keyboard defaults | PASS | local check |
 | Runtime / Input and Video | Input device defaults | PASS | local check |

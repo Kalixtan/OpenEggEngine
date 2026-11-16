@@ -308,6 +308,14 @@ bool SystemConfig::LoadFromIni(const std::string& path) {
             bool parsed = letterbox;
             valid = ParseBool(value, parsed);
             if (valid) letterbox = parsed;
+        } else if (key == "msaa") {
+            bool parsed = msaa;
+            valid = ParseBool(value, parsed);
+            if (valid) msaa = parsed;
+        } else if (section == "system" && key == "frame_shader") {
+            frameShaderPath = value.empty() ? std::string() :
+                (std::filesystem::u8path(path).parent_path() / std::filesystem::u8path(value)).lexically_normal().u8string();
+            valid = true;
         } else if (key == "network_base_url" || (section == "network" && key == "server_url")) {
             valid = value.empty() || value.rfind("http://", 0) == 0 || value.rfind("https://", 0) == 0;
             if (valid) networkBaseUrl = value;

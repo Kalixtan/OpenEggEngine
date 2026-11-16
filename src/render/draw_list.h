@@ -26,31 +26,29 @@ gmType GetDrawListType();
 struct DrawListData {
     int width = 0;
     int height = 0;
-    // Retail native DrawList+0x10. GAME_SetIsUsingSelectionFragmentProgram
-    // toggles this flag on the Entity's owned drawList; ReplayDrawListCommands
-    // copies it into render context. Alternate-config shader dispatch remains
-    // open in the portable renderer.
-    bool useSelectionFragmentProgram = false;
+    // Lower bound until all native work-buffer allocations are accounted for.
+    size_t knownWorkBytes = 0;
+    bool workOverflowReported = false;
     // Retail draw-list constructor initializes native +0x30 to 0x200000ff.
     // Order setters replace its pass tier and quantized Z component.
     unsigned int orderKey = 0x200000ffu;
     struct CommandBuffer {
+        // Native list +0x10, shared with any recorded callDrawList references.
+        bool useSelectionFragmentProgram = false;
         std::vector<std::function<void()>> commands;
         // Strong GC roots for objects referenced by recorded native commands
         // whose retail payload stores a live raw pointer (e.g. opcode 0x0c).
         std::vector<gmObject*> retainedObjects;
-        // callDrawList retains the called list's buffer independently of its
-        // wrapper reference, matching the retail native refcount contract.
-        std::vector<std::shared_ptr<CommandBuffer>> retainedBuffers;
     };
     std::shared_ptr<CommandBuffer> commandBuffer =
         std::make_shared<CommandBuffer>();
 };
 
+void AccountKnownDrawListWork(gmThread* a_thread, size_t a_bytes, size_t a_alignment = 1);
+
 struct DrawListSubmission {
     std::shared_ptr<DrawListData::CommandBuffer> commandBuffer;
     unsigned int orderKey = 0x200000ffu;
-    bool useSelectionFragmentProgram = false;
     std::string debugLabel;
 };
 
@@ -74,7 +72,11 @@ DrawListSubmission CaptureDrawListSubmission(DrawListData* a_list,
 
 // Retail's frame renderer sorts each queued set of native draw-list pointers
 // by the unsigned order key at native DrawList+0x30 before replaying it.
-void ReplayDrawListsInOrder(std::vector<DrawListSubmission>& a_lists);
+void ReplayDrawListsInOrder(std::vector<DrawListSubmission>& a_lists, bool a_sort = true);
+void BeginDrawListFrame();
+void MarkDrawListEntityBegin();
+void MarkDrawListEntityEnd();
+void ReplayDrawListFrame();
 
 void PushNewDrawList(gmThread* a_thread, int a_width, int a_height);
 

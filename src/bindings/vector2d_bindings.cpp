@@ -54,6 +54,18 @@ int GM_CDECL gmf_isZeroVector(gmThread* a_thread) {
     a_thread->PushInt((v->x == 0.0f && v->y == 0.0f) ? 1 : 0);
     return GM_OK;
 }
+int GM_CDECL gmf_realPoint_length(gmThread* a_thread) {
+    Vector2DData* point = (Vector2DData*)a_thread->ThisUserCheckType(g_realPointType);
+    if (!point) return GM_EXCEPTION;
+    a_thread->PushFloat(std::sqrt(point->x * point->x + point->y * point->y));
+    return GM_OK;
+}
+int GM_CDECL gmf_realPoint_isZeroVector(gmThread* a_thread) {
+    Vector2DData* point = (Vector2DData*)a_thread->ThisUserCheckType(g_realPointType);
+    if (!point) return GM_EXCEPTION;
+    a_thread->PushInt((point->x == 0.0f && point->y == 0.0f) ? 1 : 0);
+    return GM_OK;
+}
 int GM_CDECL gmf_getNormalized(gmThread* a_thread) {
     Vector2DData* v = ThisVec2(a_thread); if (!v) return GM_EXCEPTION;
     float len = Length(*v);
@@ -130,6 +142,11 @@ int GM_CDECL gmf_MakeRandomDir(gmThread* a_thread) {
 int GM_CDECL gmf_isvector2D(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
     a_thread->PushInt(a_thread->Param(0).m_type == g_vector2DType ? 1 : 0);
+    return GM_OK;
+}
+// Retail exposes isvector2D globally; the member call evaluates to null.
+int GM_CDECL gmf_isvector2DMember(gmThread* a_thread) {
+    a_thread->PushNull();
     return GM_OK;
 }
 int GM_CDECL gmf_normalize(gmThread* a_thread) {
@@ -252,8 +269,12 @@ gmFunctionEntry s_vector2DLib[] = {
     {"isPrettyMuchEqual", gmf_isPrettyMuchEqual, nullptr},
     {"scalarProjectOnto", gmf_scalarProjectOnto, nullptr},
     {"vectorProjectOnto", gmf_vectorProjectOnto, nullptr},
-    {"isvector2D", gmf_isvector2D, nullptr},
+    {"isvector2D", gmf_isvector2DMember, nullptr},
     {"normalize", gmf_normalize, nullptr},
+};
+gmFunctionEntry s_realPointLib[] = {
+    {"length", gmf_realPoint_length, nullptr},
+    {"isZeroVector", gmf_realPoint_isZeroVector, nullptr},
 };
 
 void GM_CDECL Vector2DGCDestruct(gmMachine* a_machine, gmUserObject* a_object) {
@@ -278,6 +299,14 @@ gmVariable MakeVector2D(gmMachine& a_machine, float a_x, float a_y) {
 gmVariable MakeRealPoint(gmMachine& a_machine, float a_x, float a_y) {
     gmUserObject* obj = a_machine.AllocUserObject(new Vector2DData{a_x, a_y}, g_realPointType);
     return gmVariable(obj);
+}
+
+bool GetRealPoint(const gmVariable& a_value, float& a_x, float& a_y) {
+    auto* point = static_cast<Vector2DData*>(a_value.GetUserSafe(g_realPointType));
+    if (!point) return false;
+    a_x = point->x;
+    a_y = point->y;
+    return true;
 }
 
 gmVariable MakeVector2DRef(gmMachine& a_machine, const gmVariable& a_owner,
@@ -310,6 +339,7 @@ void RegisterVector2DBindings(gmMachine& a_machine) {
     g_realPointType = a_machine.CreateUserType("REALPOINT");
     a_machine.RegisterUserCallbacks(g_realPointType, nullptr, Vector2DGCDestruct, Vector2DAsString);
     a_machine.RegisterTypeLibrary(g_vector2DType, s_vector2DLib, sizeof(s_vector2DLib) / sizeof(s_vector2DLib[0]));
+    a_machine.RegisterTypeLibrary(g_realPointType, s_realPointLib, sizeof(s_realPointLib) / sizeof(s_realPointLib[0]));
     a_machine.RegisterUserCallbacks(g_vector2DType, nullptr, Vector2DGCDestruct, Vector2DAsString);
 
     a_machine.RegisterTypeOperator(g_vector2DType, O_GETDOT, nullptr, OpGetDot);
@@ -321,5 +351,6 @@ void RegisterVector2DBindings(gmMachine& a_machine) {
     a_machine.RegisterTypeOperator(g_vector2DType, O_NEG, nullptr, OpNeg);
 
     a_machine.RegisterLibraryFunction("vector2D", gmf_vector2D);
+    a_machine.RegisterLibraryFunction("isvector2D", gmf_isvector2D);
     a_machine.RegisterLibraryFunction("MakeRandomDir", gmf_MakeRandomDir);
 }

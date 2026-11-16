@@ -237,6 +237,22 @@ int GM_CDECL gmf_STRINGHELPER_GetChar(gmThread* a_thread) {
     return GM_OK;
 }
 
+/**
+ * @ingroup script_api
+ * @brief `STRINGHELPER_Char`
+ * Script call: `STRINGHELPER_Char(code: any) -> string`.
+ * Returns a one-byte string made from the low byte of the argument payload.
+ */
+int GM_CDECL gmf_STRINGHELPER_Char(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    const char value = ReadRetailCharArgument(a_thread, 0);
+    const char bytes[2] = {value, '\0'};
+    // Retail passes an explicit byte count of one, so code zero remains a
+    // one-byte string rather than becoming an empty C string.
+    a_thread->PushNewString(bytes, 1);
+    return GM_OK;
+}
+
 int GM_CDECL gmf_MakeGMScriptFilename(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
     GM_STRING_PARAM(typeName, 0, "");
@@ -577,6 +593,7 @@ void RegisterStringHelperBindings(gmMachine& a_machine) {
     a_machine.RegisterLibraryFunction("MakeGMScriptFilename", gmf_MakeGMScriptFilename);
     a_machine.RegisterLibraryFunction("STRINGHELPER_GetLength", gmf_STRINGHELPER_GetLength);
     a_machine.RegisterLibraryFunction("STRINGHELPER_GetChar", gmf_STRINGHELPER_GetChar);
+    a_machine.RegisterLibraryFunction("STRINGHELPER_Char", gmf_STRINGHELPER_Char);
     a_machine.RegisterLibraryFunction("STRINGHELPER_GetLastOccurrence", gmf_STRINGHELPER_GetLastOccurrence);
     a_machine.RegisterLibraryFunction("STRINGHELPER_FormatLevelName", gmf_STRINGHELPER_FormatLevelName);
     a_machine.RegisterLibraryFunction("STRINGHELPER_Backspace", gmf_STRINGHELPER_Backspace);

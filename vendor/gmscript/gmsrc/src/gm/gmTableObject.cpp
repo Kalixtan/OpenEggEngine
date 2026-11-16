@@ -22,6 +22,7 @@ gmTableObject::gmTableObject()
   m_tableSize = 0;
   m_slotsUsed = 0;
   m_isJsonArray = false;
+  m_nativeTypeName = NULL;
 }
 
 

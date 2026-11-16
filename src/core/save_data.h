@@ -21,6 +21,9 @@ bool ReadFile(const std::string& a_relativePath, std::string& a_outContent);
 // intermediate directories (e.g. "myLevels/") as needed. True on success.
 bool WriteFile(const std::string& a_relativePath, const std::string& a_content);
 
+// Retail's SaveData string compressor: zlib 1.2.5, level 9, input size + 0x80.
+bool CompressString(const std::string& a_content, std::string& a_compressed);
+
 bool FileExists(const std::string& a_relativePath);
 
 // Byte size of a_relativePath under the save directory, or -1 if it doesn't
@@ -28,6 +31,21 @@ bool FileExists(const std::string& a_relativePath);
 long long FileSize(const std::string& a_relativePath);
 
 bool DeleteFile(const std::string& a_relativePath);
+
+// Resolve an existing save file for a PS3 delete ticket. Older desktop saves
+// may use the original relative path instead of its normalized PS3 filename.
+std::string FindDeleteTarget(const std::string& filename);
+
+// Legacy game save calls queue plain or zlib-compressed strings until
+// SAVEDATA_SaveAll. The area is retained in the request for API compatibility;
+// this desktop save adapter currently writes to the configured save directory.
+bool QueueLegacyString(const std::string& a_relativePath,
+                       const std::string& a_content,
+                       bool a_compressed,
+                       int a_area = 0);
+bool CanQueueLegacySave();
+void QueueLegacyScreenshot(const std::string& filename, std::string png, int area);
+bool FlushLegacyRequests();
 
 // Network downloads stage resources until the save operation runs.
 void RegisterTransient(const std::string& a_relativePath, const std::string& a_content);

@@ -7,6 +7,12 @@
 #include "retail_math.h"
 
 struct VideoState {
+    // Retail Video setup stores 1920x1080 in the fields returned by
+    // Video.getScreenWidth/Height. The active display mode is tracked
+    // separately, so these values do not follow the desktop window size.
+    static constexpr int RetailScreenWidth = 1920;
+    static constexpr int RetailScreenHeight = 1080;
+
     std::map<uintptr_t, int> drawMapEntities;
 
     // Payload-only desktop adapter for the records appended to retail
@@ -40,7 +46,7 @@ struct VideoState {
     // Retail's Video update callback advances the ping-pong scalar only while
     // selection pulsing is enabled; its range is configured to [0.65, 1.0],
     // contour (0.5, 0.5), and speed 2/rate (initial rate 700).
-    bool selectionPulseEnabled = false;
+    bool selectionPulseEnabled = true; // Retail initializes DAT_00424bb8 to 1.
     float selectionPulseRate = 700.0f;
     float selectionPulseScale = 2.0f / 700.0f;
     float selectionPulsePhase = 0.0f;

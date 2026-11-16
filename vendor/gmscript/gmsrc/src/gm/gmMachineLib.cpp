@@ -41,7 +41,10 @@ static int GM_CDECL gmTypeName(gmThread * a_thread) // return string, or null
 {
   if(a_thread->GetNumParams() > 0)
   {
-    const char * name = a_thread->GetMachine()->GetTypeName(a_thread->Param(0).m_type);
+    const gmVariable& value = a_thread->Param(0);
+    gmTableObject * table = value.GetTableObjectSafe();
+    const char * name = table ? table->GetNativeTypeName() : NULL;
+    if(!name) name = a_thread->GetMachine()->GetTypeName(value.m_type);
     a_thread->PushNewString(name);
   }
   return GM_OK;

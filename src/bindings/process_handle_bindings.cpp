@@ -12,6 +12,7 @@
 #include "audio_bindings.h"
 #include "physics_body_bindings.h"
 #include "script_compat_bindings.h"
+#include "entity_handle.h"
 #include "vector2d_bindings.h"
 #include "sequencer_bindings.h"
 #include <algorithm>
@@ -207,13 +208,18 @@ int GM_CDECL gmf_process_setupDrawLists(gmThread* a_thread) {
     return GM_OK;
 }
 
+gmTableObject* GroundEntityTable(const gmVariable& a_value) {
+    if (IsEntityHandle(a_value)) return EntityStorage(a_value);
+    return a_value.GetTableObjectSafe();
+}
+
 int GM_CDECL gmf_process_registerGround(gmThread* a_thread) {
     gmTableObject* self = ThisHandleTable(a_thread);
     Process* proc = self ? LookupProcess(a_thread, self) : nullptr;
     if (!proc) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(3);
-    gmTableObject* entity = nullptr;
-    if (!a_thread->ParamTable(0, entity) || !entity) return GM_EXCEPTION;
+    gmTableObject* entity = GroundEntityTable(a_thread->Param(0));
+    if (!entity) return GM_EXCEPTION;
     gmMachine& machine = *a_thread->GetMachine();
     gmVariable id = entity->Get(&machine, "__objectID");
     if (id.m_type != GM_INT) return GM_EXCEPTION;
@@ -264,8 +270,8 @@ int GM_CDECL gmf_process_unregisterGround(gmThread* a_thread) {
     Process* proc = self ? LookupProcess(a_thread, self) : nullptr;
     if (!proc) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(2);
-    gmTableObject* entity = nullptr;
-    if (!a_thread->ParamTable(0, entity) || !entity) return GM_EXCEPTION;
+    gmTableObject* entity = GroundEntityTable(a_thread->Param(0));
+    if (!entity) return GM_EXCEPTION;
     gmVariable id = entity->Get(a_thread->GetMachine(), "__objectID");
     if (id.m_type != GM_INT) return GM_EXCEPTION;
     const int entityId = id.m_value.m_int;
@@ -663,9 +669,9 @@ bool GetShaderStorageId(gmMachine& a_machine, const gmVariable& a_value, int& a_
 }
 
 gmVariable CreateDefaultPostProcessShaderHandle(gmMachine& a_machine) {
-    // The Video object's +0x8150 shader pointer is initialized to null by
-    // retail. Represent the distinct non-null SHADER wrapper while keeping
-    // that underlying shader absent; don't give it a process shader identity.
+    // Retail Video setup fills +0x8150 from its PostProcess program object.
+    // OpenEgg keeps a distinct SHADER handle here because it cannot represent
+    // the retail program pointer or its reflected parameter descriptors.
     return gmVariable(a_machine.AllocUserObject(
         new ShaderHandleData{-1, -1, true}, g_shaderType));
 }

@@ -28,6 +28,7 @@ bool ReadColourManagerReference(const void* a_reference,
 // that just wants e.g. "player_fill"'s RGB, such as the native player body
 // renderer (entity_bindings.cpp's DrawPlayerNative).
 bool GetNamedColourRGB(const std::string& a_name, float& a_r, float& a_g, float& a_b);
+bool GetLoadedSchemeColourRGB(const std::string& a_name, float& a_r, float& a_g, float& a_b);
 // Retail HSL interpolation between two currently selected named-scheme
 // colours, shared with native render passes that animate palette entries.
 bool GetInterpolatedNamedColourRGB(float a_amount, const std::string& a_from,

@@ -8,11 +8,12 @@
 
 struct GameSystemState {
     std::array<uint32_t, 624> randomState{};
-    uint32_t randomIndex = 1;
+    // Retail MT19937 twists before its first draw (index 624).
+    uint32_t randomIndex = 624;
 
     GameSystemState() {
         randomState[0] = 1;
-            for (uint32_t i = 1; i < randomState.size(); ++i) {
+        for (uint32_t i = 1; i < randomState.size(); ++i) {
             const uint32_t previous = randomState[i - 1];
             randomState[i] = 0x6c078965u * (previous ^ (previous >> 30)) + i;
         }
@@ -20,13 +21,29 @@ struct GameSystemState {
 
     uint32_t NextRandomUInt() {
         if (randomIndex >= randomState.size()) {
-            const auto oldState = randomState;
-            for (std::size_t i = 0; i < randomState.size(); ++i) {
-                const uint32_t joined = (oldState[i] & 0x80000000u) |
-                    (oldState[(i + 1) % randomState.size()] & 0x7fffffffu);
-                randomState[i] = oldState[(i + 397) % randomState.size()] ^
-                    (joined >> 1) ^ ((joined & 1u) ? 0x9908b0dfu : 0u);
+            // Retail twists the array in place. In the second loop and the
+            // final word, the offset source has already been updated.
+            constexpr std::size_t kM = 397;
+            constexpr std::size_t kN = 624;
+            constexpr uint32_t kUpper = 0x80000000u;
+            constexpr uint32_t kLower = 0x7fffffffu;
+            constexpr uint32_t kMatrix = 0x9908b0dfu;
+            for (std::size_t i = 0; i < kN - kM; ++i) {
+                const uint32_t joined = (randomState[i] & kUpper) |
+                    (randomState[i + 1] & kLower);
+                randomState[i] = randomState[i + kM] ^ (joined >> 1) ^
+                    ((joined & 1u) ? kMatrix : 0u);
             }
+            for (std::size_t i = kN - kM; i < kN - 1; ++i) {
+                const uint32_t joined = (randomState[i] & kUpper) |
+                    (randomState[i + 1] & kLower);
+                randomState[i] = randomState[i - (kN - kM)] ^ (joined >> 1) ^
+                    ((joined & 1u) ? kMatrix : 0u);
+            }
+            const uint32_t joined = (randomState[kN - 1] & kUpper) |
+                (randomState[0] & kLower);
+            randomState[kN - 1] = randomState[kM - 1] ^ (joined >> 1) ^
+                ((joined & 1u) ? kMatrix : 0u);
             randomIndex = 0;
         }
 
@@ -71,6 +88,9 @@ struct GameSystemState {
 
     bool debugStopped = false;
 
+    // Retail stores the raw-argument truth value in a global flag.
+    bool checkingInfiniteLoops = false;
+
     bool isInputEnabled = true;
 
     float simulationSpeed = 1.0f;
@@ -84,15 +104,23 @@ struct GameSystemState {
     int autoLoadArea = 0;
 
     std::chrono::steady_clock::time_point engineStartTime = std::chrono::steady_clock::now();
-    std::chrono::steady_clock::time_point playStartTime = std::chrono::steady_clock::now();
+    // Retail play time advances by the fixed simulation interval and freezes
+    // while GameSystem is paused; it is not wall-clock time.
+    float msSincePlayStart = 0.0f;
 
     float GetMsAlive() const {
         return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - engineStartTime).count();
     }
     float GetMsSincePlayStart() const {
-        return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - playStartTime).count();
+        return msSincePlayStart;
     }
-    void ResetPlayTimer() { playStartTime = std::chrono::steady_clock::now(); }
+    void ResetPlayTimer() { msSincePlayStart = 0.0f; }
+    void AdvancePlayTimer(float a_deltaMs) {
+        // Retail adds the float interval to the float counter in double, then
+        // stores the rounded float result.
+        msSincePlayStart = static_cast<float>(
+            static_cast<double>(msSincePlayStart) + a_deltaMs);
+    }
 
     gmVariable temporaryStorage = gmVariable::s_null;
 };

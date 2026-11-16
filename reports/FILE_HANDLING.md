@@ -1,6 +1,6 @@
 # Test report
 
-Generated: 2026-11-15 17:54 UTC
+Generated: 2026-12-12 17:48 UTC
 Suite: files
 Engine: `OpenEgg`
 Result: **21/21 checks passed (100%); 0 known gaps**
@@ -63,4 +63,4 @@ Scores count passing test cases. They do not measure total engine completeness. 
 | Files / Forced root | Forced data root wins | PASS | local check |
 | Files / Solo root | Solo data root isolates sources | PASS | local check |
 
-These are local headless assertions, not a retail differential run. Ghidra shows `GetFileListing` walking data overlays, but `LoadString` formats area 1 as `/app_home/<path>`. The PS3 trace found ROMs under `USRDIR/game_data/games` and then tried `USRDIR/games/<name>`. The open failed; retail returned a null buffer which its string wrapper did not guard, causing the crash. OpenEgg resolves through its overlay and returns an empty string for a missing file. `WriteString` on SaveData returns success without writing, and `EnsurePathExists` attempts mkdir but returns false. Layered PSARC precedence still needs a retail log comparison.
+These are local headless assertions, not a retail differential run. Ghidra shows `GetFileListing` walking data overlays, but `LoadString` formats area 1 as `/app_home/<path>`. The PS3 trace found ROMs under `USRDIR/game_data/games` and then tried `USRDIR/games/<name>`. The open failed; retail returned a null buffer which its string wrapper did not guard, causing the crash. OpenEgg resolves through its overlay and returns an empty string for a missing file. Retail `WriteString` allows SaveData area 0 and writes through the save writer; OpenEgg persists that file in its local save directory. `EnsurePathExists` attempts directory creation and returns zero. Layered PSARC precedence still needs a retail log comparison.

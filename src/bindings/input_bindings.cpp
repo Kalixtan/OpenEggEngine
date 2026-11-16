@@ -108,10 +108,7 @@ int IntegerValue(const gmVariable& a_value, int a_default) {
 
 int GM_CDECL gmf_openIME(gmThread* a_thread) {
     const int count = a_thread->GetNumParams();
-    if (count < 1 || count > 3) {
-        a_thread->PushInt(-1);
-        return GM_OK;
-    }
+    if (count < 1 || count > 3) return GM_EXCEPTION;
 
     gmMachine& machine = *a_thread->GetMachine();
     if (g_ime.active) Frontend().StopTextInput();
@@ -128,7 +125,12 @@ int GM_CDECL gmf_openIME(gmThread* a_thread) {
         }
     } else {
         initial = StringValue(machine, a_thread->Param(0));
-        if (count >= 2) maxCharacters = IntegerValue(a_thread->Param(1), maxCharacters);
+        if (count == 2)
+            maxCharacters = IntegerValue(a_thread->Param(1), maxCharacters);
+        else if (count == 3)
+            // Retail overload is (defaultText, titleText, maxLength).
+            // Desktop has no title UI, but the final argument still limits input.
+            maxCharacters = IntegerValue(a_thread->Param(2), maxCharacters);
     }
 
     g_ime.text = std::move(initial);
@@ -583,7 +585,9 @@ bool HandleImeKeyDown(int a_scancode) {
     }
     if (a_scancode == KeyCode::Escape) {
         g_ime.active = false;
-        g_ime.status = 5;
+        // Retail reports state 3 for a canceled OSK and state 4 for confirm;
+        // state 5 is reserved for an open/load failure.
+        g_ime.status = 3;
         if (g_frontend) Frontend().StopTextInput();
         return true;
     }

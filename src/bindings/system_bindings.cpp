@@ -88,6 +88,7 @@ bool FileHelperAreaReadFile(int a_area, const std::string& a_relPath, std::strin
     a_out = ss.str();
     return true;
 }
+
 int GM_CDECL gmf_FILEHELPER_VirtualSpaceLeft(gmThread* a_thread) {
     a_thread->PushInt(0x400);
     return GM_OK;
@@ -181,15 +182,31 @@ int GM_CDECL gmf_FILEHELPER_WriteString(gmThread* a_thread) {
     GM_STRING_PARAM(content, 1, "");
     int area = 1;
     if (a_thread->GetNumParams() > 2) { GM_INT_PARAM(a, 2, 1); area = a; }
-    (void)path;
-    (void)content;
     if (area != 0) {
         std::fprintf(stderr, "FILEHELPER[ln 457] file writing in retail is not permitted!\n");
+        a_thread->PushInt(0);
+        return GM_OK;
     }
-    a_thread->PushInt(area == 0 ? 1 : 0);
+    a_thread->PushInt(SaveData::WriteFile(path, content) ? 1 : 0);
     return GM_OK;
 }
-int GM_CDECL gmf_FILEHELPER_WriteCompressedString(gmThread* a_thread) { return gmf_FILEHELPER_WriteString(a_thread); }
+int GM_CDECL gmf_FILEHELPER_WriteCompressedString(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(2);
+    GM_STRING_PARAM(path, 0, "");
+    GM_STRING_PARAM(content, 1, "");
+    int area = 1;
+    if (a_thread->GetNumParams() > 2) { GM_INT_PARAM(a, 2, 1); area = a; }
+    if (area != 0) {
+        std::fprintf(stderr, "FILEHELPER[ln 457] file writing in retail is not permitted!\n");
+        a_thread->PushInt(0);
+        return GM_OK;
+    }
+    std::string compressed;
+    const bool saved = SaveData::CompressString(content, compressed) &&
+                       SaveData::WriteFile(path, compressed);
+    a_thread->PushInt(saved ? 1 : 0);
+    return GM_OK;
+}
 
 int GM_CDECL gmf_FILEHELPER_LoadString(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);

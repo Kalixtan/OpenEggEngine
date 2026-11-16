@@ -23,7 +23,11 @@ static GLuint CompileStage(GLenum a_stage, const char* a_src) {
 bool Shader::Compile(const char* a_vertexSrc, const char* a_fragmentSrc) {
     GLuint vs = CompileStage(GL_VERTEX_SHADER, a_vertexSrc);
     GLuint fs = CompileStage(GL_FRAGMENT_SHADER, a_fragmentSrc);
-    if (!vs || !fs) return false;
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        return false;
+    }
 
     m_program = glCreateProgram();
     glAttachShader(m_program, vs);
@@ -40,6 +44,8 @@ bool Shader::Compile(const char* a_vertexSrc, const char* a_fragmentSrc) {
         std::vector<char> log(len + 1);
         glGetProgramInfoLog(m_program, len, nullptr, log.data());
         std::fprintf(stderr, "Shader link error: %s\n", log.data());
+        glDeleteProgram(m_program);
+        m_program = 0;
         return false;
     }
     return true;

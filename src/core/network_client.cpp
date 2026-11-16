@@ -1,4 +1,5 @@
 #include "network_client.h"
+#include "gamemonkey_json.h"
 
 #include "gmCall.h"
 #include "gmFunctionObject.h"
@@ -14,18 +15,13 @@
 #include "../bindings/texture_bindings.h"
 #include "../bindings/audio_bindings.h"
 #include <rapidjson/document.h>
-#include <rapidjson/memorystream.h>
-#include <rapidjson/reader.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 #include "stb_image.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cctype>
-#include <cerrno>
 #include <chrono>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -194,83 +190,6 @@ std::string AccountRegistrationBody(const std::string& username, const std::stri
     return std::string(buffer.GetString(), buffer.GetSize());
 }
 
-class PartialJsonHandler : public rapidjson::BaseReaderHandler<rapidjson::UTF8<>, PartialJsonHandler> {
-public:
-    PartialJsonHandler(gmMachine& machine, int mode)
-        : m_machine(machine), m_mode(mode), m_root(machine.AllocTableObject()) {}
-
-    gmVariable Result() const { return gmVariable(m_root); }
-    bool Null() { return Add(gmVariable::s_null); }
-    bool Bool(bool value) { return Add(gmVariable(static_cast<gmint>(value))); }
-    bool Double(double value) { return Add(gmVariable(static_cast<float>(value))); }
-    bool String(const char* value, rapidjson::SizeType length, bool) {
-        return Add(gmVariable(m_machine.AllocStringObject(value, static_cast<int>(length))));
-    }
-    bool RawNumber(const char* value, rapidjson::SizeType length, bool) {
-        const std::string_view token(value, length);
-        if (token.find_first_of(".eE") == std::string_view::npos) {
-            int64_t integer = 0;
-            const auto parsed = std::from_chars(token.data(), token.data() + token.size(), integer);
-            if (parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size()) return false;
-            if (m_mode == 2 && integer >= 0x100000000LL)
-                return Add(gmVariable(m_machine.AllocStringObject(std::to_string(integer).c_str())));
-            return Add(gmVariable(static_cast<gmint>(integer)));
-        }
-
-        const std::string number(token);
-        char* end = nullptr;
-        errno = 0;
-        const double parsed = std::strtod(number.c_str(), &end);
-        const bool rangeOverflow = errno == ERANGE &&
-            (parsed == std::numeric_limits<double>::max() ||
-             parsed == std::numeric_limits<double>::lowest());
-        if (end != number.c_str() + number.size() || rangeOverflow || !std::isfinite(parsed)) return false;
-        return Double(parsed);
-    }
-    bool Key(const char* value, rapidjson::SizeType length, bool) {
-        if (m_stack.empty()) return false;
-        m_stack.back().key.assign(value, length);
-        return true;
-    }
-    bool StartObject() { return Start(false); }
-    bool StartArray() { return Start(true); }
-    bool EndObject(rapidjson::SizeType) { return End(); }
-    bool EndArray(rapidjson::SizeType) { return End(); }
-
-private:
-    struct Frame {
-        gmTableObject* table;
-        bool array;
-        int index = 0;
-        std::string key;
-    };
-    bool Add(const gmVariable& value) {
-        if (m_stack.empty()) return false;
-        Frame& frame = m_stack.back();
-        if (frame.array) frame.table->Set(&m_machine, frame.index++, value);
-        else frame.table->Set(&m_machine, frame.key.c_str(), value);
-        return true;
-    }
-    bool Start(bool array) {
-        gmTableObject* table = m_root;
-        if (!m_stack.empty()) {
-            table = m_machine.AllocTableObject();
-            if (!Add(gmVariable(table))) return false;
-        }
-        m_stack.push_back({table, array, 0, {}});
-        return true;
-    }
-    bool End() {
-        if (m_stack.empty()) return false;
-        m_stack.pop_back();
-        return true;
-    }
-    gmMachine& m_machine;
-    int m_mode;
-    gmTableObject* m_root;
-    std::vector<Frame> m_stack;
-};
-
 gmVariable JsonToGm(gmMachine& a_machine, const rapidjson::Value& a_value, int a_mode) {
     if (a_value.IsNull()) return gmVariable::s_null;
     if (a_value.IsBool()) return gmVariable(static_cast<gmint>(a_value.GetBool()));
@@ -307,13 +226,8 @@ gmVariable JsonToGm(gmMachine& a_machine, const rapidjson::Value& a_value, int a
 }
 
 gmVariable ParseRetailJson(gmMachine& a_machine, const std::string& a_body, int a_mode) {
-    PartialJsonHandler partial(a_machine, a_mode);
-    rapidjson::MemoryStream stream(a_body.data(), a_body.size());
-    rapidjson::Reader reader;
-    reader.Parse<rapidjson::kParseNumbersAsStringsFlag>(stream, partial);
-    // Retail keeps values already written by parser callbacks when later input
-    // fails. A root scalar has no table key, leaving this result empty.
-    return partial.Result();
+    const auto mode = a_mode == 2 ? GameMonkeyJsonMode::Leaderboard : GameMonkeyJsonMode::Network;
+    return ParseGameMonkeyJson(a_machine, a_body, mode).table;
 }
 
 #if defined(OPENEGG_HAS_CURL)

@@ -5,6 +5,7 @@
 #include "gmIncGC.h"
 #include "savedata_bindings.h"
 #include "../core/engine_context.h"
+#include "../core/gamemonkey_json.h"
 #include "../core/save_data.h"
 #include "tinyxml2.h"
 #include "rapidjson/document.h"
@@ -44,18 +45,13 @@ bool InflateRequired(std::string& a_text) {
     return false;
 }
 
-bool SaveTicketFilename(gmMachine& a_machine, const gmVariable& a_ticket, std::string& a_out) {
-    gmVariable filename = a_ticket;
-    if (a_ticket.m_type == GM_TABLE) {
-        gmTableObject* table = (gmTableObject*)a_machine.GetObject(a_ticket.m_value.m_ref);
-        if (!table) return false;
-        filename = table->Get(&a_machine, "filename");
+bool ReadSaveRequest(gmMachine& machine, const gmVariable& request, std::string& bytes) {
+    // Older desktop callers can pass a filename directly.
+    if (request.m_type == GM_STRING) {
+        auto* filename = static_cast<gmStringObject*>(machine.GetObject(request.m_value.m_ref));
+        return filename && SaveData::ReadFile(filename->GetString(), bytes);
     }
-    if (filename.m_type != GM_STRING) return false;
-    gmStringObject* string = (gmStringObject*)a_machine.GetObject(filename.m_value.m_ref);
-    if (!string) return false;
-    a_out = string->GetString();
-    return true;
+    return ReadSaveTicketBytes(request, bytes) && !bytes.empty();
 }
 
 bool IsAllDigits(const std::string& a_s) {
@@ -269,31 +265,18 @@ int GM_CDECL gmf_GameMonkeyScript_loadTableFromCompressedXMLFile(gmThread* a_thr
 int LoadTableFromXMLSaveRequest(gmThread* a_thread, bool a_compressed) {
     GM_CHECK_NUM_PARAMS(1);
     if (a_thread->GetNumParams() > 2) return GM_EXCEPTION;
-    std::string ticket;
-    if (!SaveTicketFilename(*a_thread->GetMachine(), a_thread->Param(0), ticket)) {
-        a_thread->PushNull();
-        return GM_OK;
-    }
     const bool forceStringValues = a_thread->GetNumParams() == 2 &&
                                    a_thread->Param(1).m_value.m_int != 0;
     std::string text;
-    if (!SaveData::ReadFile(ticket, text)) {
-        std::fprintf(stderr, "GameMonkeyScript.loadTableFromXMLSaveRequest: '%s' not found in save dir\n",
-                     ticket.c_str());
+    if (!ReadSaveRequest(*a_thread->GetMachine(), a_thread->Param(0), text) ||
+        (a_compressed && !InflateRequired(text))) {
         a_thread->PushNull();
         return GM_OK;
     }
-    if (a_compressed && !InflateRequired(text)) {
-        std::fprintf(stderr, "GameMonkeyScript.loadTableFromCompressedXMLSaveRequest: zlib inflate failed for '%s'\n",
-                     ticket.c_str());
-        a_thread->PushNull();
-        return GM_OK;
-    }
+
     gmTableObject* table = ParseXmlTable(*a_thread->GetMachine(), text,
                                          forceStringValues);
     if (!table) {
-        std::fprintf(stderr, "GameMonkeyScript.loadTableFromXMLSaveRequest: XML parse failed for '%s'\n",
-                     ticket.c_str());
         a_thread->PushNull();
         return GM_OK;
     }
@@ -487,110 +470,61 @@ std::string GmTableToJsonString(gmMachine& a_machine, const gmVariable& a_var) {
 int GM_CDECL gmf_GameMonkeyScript_saveTableToJsonSaveRequest(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(2);
     GM_STRING_PARAM(filename, 0, "");
-    gmVariable tableVar = a_thread->Param(1);
-
-    std::string json = GmTableToJsonString(*a_thread->GetMachine(), tableVar);
-    if (!SaveData::WriteFile(filename, json)) {
-        std::fprintf(stderr, "GameMonkeyScript.saveTableToJsonSaveRequest: failed to write '%s'\n", filename);
-        a_thread->PushNull();
-        return GM_OK;
-    }
-    a_thread->PushNewString(filename);
+    const int count = a_thread->GetNumParams();
+    if (count != 2 && count != 4) return GM_EXCEPTION;
+    const int minimumSize = count == 4 ? a_thread->Param(3).m_value.m_int : 0x20000;
+    if (minimumSize < 0) return GM_EXCEPTION;
+    std::string json = GmTableToJsonString(*a_thread->GetMachine(), a_thread->Param(1));
+    if (json.size() < static_cast<size_t>(minimumSize))
+        json.resize(static_cast<size_t>(minimumSize), '\0');
+    a_thread->Push(SaveRequestBytes(*a_thread->GetMachine(), filename, json));
     return GM_OK;
 }
 
-int GM_CDECL gmf_GameMonkeyScript_saveTableToCompressedJsonSaveRequest(
-    gmThread* a_thread) {
+int GM_CDECL gmf_GameMonkeyScript_saveTableToCompressedJsonSaveRequest(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(2);
     GM_STRING_PARAM(filename, 0, "");
     if (a_thread->GetNumParams() != 2) return GM_EXCEPTION;
+    const std::string json = GmTableToJsonString(*a_thread->GetMachine(), a_thread->Param(1));
+    a_thread->Push(SaveRequestBytes(*a_thread->GetMachine(), filename, json, true));
+    return GM_OK;
+}
 
-    const std::string json = GmTableToJsonString(
-        *a_thread->GetMachine(), a_thread->Param(1));
-    if (json.size() > ULONG_MAX) {
+int LoadJsonSaveRequest(gmThread* a_thread, bool compressed) {
+    GM_CHECK_NUM_PARAMS(1);
+    std::string text;
+    if (!ReadSaveRequest(*a_thread->GetMachine(), a_thread->Param(0), text)) {
         a_thread->PushNull();
         return GM_OK;
     }
-
-    uLongf compressedSize = compressBound(static_cast<uLong>(json.size()));
-    std::string compressed(compressedSize, '\0');
-    const int result = compress2(
-        reinterpret_cast<Bytef*>(compressed.data()), &compressedSize,
-        reinterpret_cast<const Bytef*>(json.data()), static_cast<uLong>(json.size()),
-        Z_DEFAULT_COMPRESSION);
-    if (result != Z_OK) {
-        std::fprintf(stderr,
-                     "GameMonkeyScript.saveTableToCompressedJsonSaveRequest: compression failed for '%s' (%d)\n",
-                     filename, result);
-        a_thread->Push(MakeSaveDataSizeTicket(
-            *a_thread->GetMachine(), filename, 0, true, true, true));
+    if (compressed && a_thread->GetNumParams() != 1) return GM_EXCEPTION;
+    if (compressed && !InflateRequired(text)) {
+        a_thread->PushNull();
         return GM_OK;
     }
-
-    compressed.resize(compressedSize);
-    if (!SaveData::WriteFile(filename, compressed)) {
-        std::fprintf(stderr,
-                     "GameMonkeyScript.saveTableToCompressedJsonSaveRequest: failed to write '%s'\n",
-                     filename);
-        a_thread->Push(MakeSaveDataSizeTicket(
-            *a_thread->GetMachine(), filename, 0, true, true, true));
-        return GM_OK;
+    auto& machine = *a_thread->GetMachine();
+    const auto parsed = ParseGameMonkeyJson(machine, text, GameMonkeyJsonMode::Save);
+    if (!compressed && a_thread->GetNumParams() == 2 && a_thread->Param(1).m_type == GM_TABLE) {
+        auto* status = static_cast<gmTableObject*>(machine.GetObject(a_thread->Param(1).m_value.m_ref));
+        status->Set(&machine, "result", gmVariable(static_cast<gmint>(parsed.parseError)));
     }
-    a_thread->Push(MakeSaveDataSizeTicket(
-        *a_thread->GetMachine(), filename,
-        static_cast<long long>(compressed.size()), true, false, true));
+    a_thread->Push(parsed.table);
     return GM_OK;
 }
 
 int GM_CDECL gmf_GameMonkeyScript_loadTableFromJsonSaveRequest(gmThread* a_thread) {
-    GM_CHECK_NUM_PARAMS(1);
-    std::string ticket;
-    if (!SaveTicketFilename(*a_thread->GetMachine(), a_thread->Param(0), ticket)) {
-        a_thread->PushNull();
-        return GM_OK;
-    }
-
-    std::string text;
-    if (!SaveData::ReadFile(ticket, text)) {
-        std::fprintf(stderr, "GameMonkeyScript.loadTableFromJsonSaveRequest: '%s' not found in save dir\n", ticket.c_str());
-        a_thread->PushNull();
-        return GM_OK;
-    }
-    rapidjson::Document doc;
-    if (doc.Parse<rapidjson::kParseTrailingCommasFlag>(text.c_str()).HasParseError()) {
-        std::fprintf(stderr, "GameMonkeyScript.loadTableFromJsonSaveRequest: JSON parse failed for '%s'\n", ticket.c_str());
-        a_thread->PushNull();
-        return GM_OK;
-    }
-    a_thread->Push(JsonToGmVariable(*a_thread->GetMachine(), doc));
-    return GM_OK;
+    return LoadJsonSaveRequest(a_thread, false);
 }
 
-int GM_CDECL gmf_GameMonkeyScript_loadTableFromCompressedJsonSaveRequest(
-    gmThread* a_thread) {
-    GM_CHECK_NUM_PARAMS(1);
-    std::string ticket;
-    if (!SaveTicketFilename(*a_thread->GetMachine(), a_thread->Param(0), ticket)) {
-        a_thread->PushNull();
-        return GM_OK;
-    }
-    if (a_thread->GetNumParams() != 1) return GM_EXCEPTION;
-    std::string text;
-    if (!SaveData::ReadFile(ticket, text) || !InflateRequired(text)) {
-        a_thread->PushNull();
-        return GM_OK;
-    }
-    rapidjson::Document doc;
-    if (doc.Parse<rapidjson::kParseTrailingCommasFlag>(text.c_str()).HasParseError()) {
-        a_thread->PushNull();
-        return GM_OK;
-    }
-    a_thread->Push(JsonToGmVariable(*a_thread->GetMachine(), doc));
-    return GM_OK;
+int GM_CDECL gmf_GameMonkeyScript_loadTableFromCompressedJsonSaveRequest(gmThread* a_thread) {
+    return LoadJsonSaveRequest(a_thread, true);
 }
 
 int GM_CDECL gmf_GameMonkeyScript_setIsCheckingInfiniteLoop(gmThread* a_thread) {
-    (void)a_thread;
+    if (a_thread->GetNumParams() > 0) {
+        GetEngineContext().gameSystem.checkingInfiniteLoops =
+            a_thread->Param(0).m_value.m_int != 0;
+    }
     return GM_OK;
 }
 

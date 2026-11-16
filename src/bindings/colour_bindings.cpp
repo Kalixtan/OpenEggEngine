@@ -5,9 +5,11 @@
 #include "gmTableObject.h"
 #include "../core/engine_context.h"
 #include "../render/draw_list.h"
+#include "../ported_native/ppc_float.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -149,10 +151,6 @@ int GM_CDECL gmf_makeWithShade(gmThread* a_thread) {
     ApplyShade(t, result);
     a_thread->PushNewUser(new ColourData(result), g_colourType);
     return GM_OK;
-}
-
-float RetailFsel(float selector, float nonnegative, float negative) {
-    return std::signbit(selector) ? negative : nonnegative;
 }
 
 void RgbToHsl(const ColourData& c, float& h, float& s, float& l) {
@@ -383,13 +381,9 @@ int GM_CDECL gmf_CM_getColour(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
     ColourData c;
     gmVariable arg0 = a_thread->Param(0);
-    // See gmf_COLOURSCHEME_SetColour's header comment -- plain string names
-    // bypass the registry (stale-scheme shadowing) and go straight to the
-    // live, scheme-aware lookup.
-    bool ok = (arg0.m_type != GM_STRING) && ResolveColour(a_thread, arg0, c);
-    // See gmf_COLOURSCHEME_SetColour's comment -- a resolved-but-exactly-
-    // black hit is treated the same as a miss.
-    if (ok && c.r == 0.0f && c.g == 0.0f && c.b == 0.0f) ok = false;
+    // Retail resolves the manager's current record before returning a copy,
+    // including records explicitly set to black (FUN_000b35c8).
+    bool ok = ResolveColour(a_thread, arg0, c);
     if (!ok) {
         bool gotDefault = false;
         if (arg0.m_type == GM_STRING) {
@@ -549,6 +543,10 @@ bool LookupRealColoursDat(const std::string& a_name, float& a_r, float& a_g, flo
 }
 
 } // namespace
+
+bool GetLoadedSchemeColourRGB(const std::string& a_name, float& a_r, float& a_g, float& a_b) {
+    return LookupRealColoursDat(a_name, a_r, a_g, a_b);
+}
 
 bool GetNamedColourRGB(const std::string& a_name, float& a_r, float& a_g, float& a_b) {
     if (LookupRealColoursDat(a_name, a_r, a_g, a_b)) return true;
@@ -743,14 +741,18 @@ int GM_CDECL gmf_COLOURSCHEME_SetGeneratedPaletteColour(gmThread* a_thread) {
         handle = ResolveTextureHandle(*a_thread->GetMachine(), texVar);
     }
     if (handle != 0) {
-        // Indexed image files also expose a synthesized subtexture palette
-        // in this port. That child is not the argument's identity: retail's
-        // generated-palette native distinguishes a normal image from a
-        // palette-only TEXTURE (Video.createPalette()). Applying the tint
-        // to the image here preserves that distinction and fixes static
-        // generated sprites such as SwayingTree's head.
-        GetEngineContext().renderer->SetTextureGeneratedTint(
-            handle, fillR, fillG, fillB, outR, outG, outB);
+        Renderer* renderer = GetEngineContext().renderer;
+        // Indexed textures carry their palette on the image's subtexture.
+        // Update that palette so the indexed texels are recoloured when the
+        // texture is next bound, as with TEXTURE.setGeneratedPalette().
+        auto palette = renderer->GetTextureSubPalette(handle);
+        if (palette) {
+            SetGeneratedPaletteColours(*palette, fillR, fillG, fillB, outR, outG, outB);
+            renderer->MarkTexturePaletteDirty(handle);
+        } else {
+            renderer->SetTextureGeneratedTint(
+                handle, fillR, fillG, fillB, outR, outG, outB);
+        }
         return GM_OK;
     }
 
@@ -778,15 +780,77 @@ gmFunctionEntry s_colourManagerLib[] = {
 } // namespace
 
 int GM_CDECL DrawList_SetInterpolatedColour(gmThread* a_thread) {
-    return gmf_COLOURSCHEME_SetInterpolatedColour(a_thread);
+    const int count = a_thread->GetNumParams();
+    if (count != 3 && count != 4) return GM_EXCEPTION;
+    const gmVariable& first = a_thread->Param(1);
+    if (first.m_type != GM_STRING && first.m_type != g_colourType)
+        return GM_EXCEPTION;
+    ColourData a, b;
+    auto resolve = [a_thread](const gmVariable& value, ColourData& out) {
+        if (value.m_type == GM_STRING) {
+            auto* string = static_cast<gmStringObject*>(
+                a_thread->GetMachine()->GetObject(value.m_value.m_ref));
+            if (!string) return false;
+            auto& state = GetColourManagerState();
+            out = state.colours[FindOrAddIndex(string->GetString())].second;
+            return true;
+        }
+        return ResolveColour(a_thread, value, out);
+    };
+    if (!resolve(first, a))
+        return GM_EXCEPTION;
+    const gmVariable& second = a_thread->Param(2);
+    bool resolvedSecond = false;
+    if (second.m_type == g_colourType) {
+        ColourData raw;
+        if (!ResolveColour(a_thread, second, raw)) return GM_EXCEPTION;
+        // The PS3 wrapper passes this payload as a C string, without a type
+        // check. Reproduce names terminated within the three PPC float words;
+        // reads beyond that allocation cannot be reproduced deterministically.
+        std::string name;
+        for (float component : {raw.r, raw.g, raw.b}) {
+            uint32_t bits;
+            std::memcpy(&bits, &component, sizeof(bits));
+            for (int shift = 24; shift >= 0; shift -= 8) {
+                const char byte = static_cast<char>((bits >> shift) & 0xff);
+                if (!byte) { resolvedSecond = true; break; }
+                name.push_back(byte);
+            }
+            if (resolvedSecond) break;
+        }
+        if (resolvedSecond) {
+            auto& state = GetColourManagerState();
+            b = state.colours[FindOrAddIndex(name)].second;
+        }
+    }
+    if (!resolvedSecond && !resolve(second, b)) return GM_EXCEPTION;
+    auto scalar = [a_thread](int index) {
+        const gmVariable& value = a_thread->Param(index);
+        return value.m_type == GM_FLOAT
+            ? value.m_value.m_float : static_cast<float>(value.m_value.m_int);
+    };
+    const ColourData result = InterpolateHsl(a, b, scalar(0));
+    const float alpha = count == 4 ? scalar(3) : 1.0f;
+    return DC_RecordOrRun(a_thread, [result, alpha] {
+        GetEngineContext().renderer->SetColour(result.r, result.g, result.b, alpha);
+    });
 }
 
 int GM_CDECL DrawList_SetColourHSL(gmThread* a_thread) {
     const int count = a_thread->GetNumParams();
     float r, g, b, alpha = 1.0f;
     if (count == 1 || count == 2) {
-        if (!ResolveColourRGB(a_thread, a_thread->Param(0), r, g, b))
+        const gmVariable& value = a_thread->Param(0);
+        if (value.m_type == GM_STRING) {
+            auto* name = static_cast<gmStringObject*>(
+                a_thread->GetMachine()->GetObject(value.m_value.m_ref));
+            if (!name) return GM_EXCEPTION;
+            auto& state = GetColourManagerState();
+            const ColourData& entry = state.colours[FindOrAddIndex(name->GetString())].second;
+            r = entry.r; g = entry.g; b = entry.b;
+        } else if (!ResolveColourRGB(a_thread, value, r, g, b)) {
             return GM_EXCEPTION;
+        }
         if (count == 2) {
             const gmVariable& value = a_thread->Param(1);
             alpha = value.m_type == GM_FLOAT
@@ -816,7 +880,7 @@ int GM_CDECL DrawList_SetColourWithLightnessShift(gmThread* a_thread) {
     const int count = a_thread->GetNumParams();
     if (count != 2 && count != 3) return GM_EXCEPTION;
 
-    const gmVariable& colour = a_thread->Param(count - 1);
+    const gmVariable& colour = a_thread->Param(0);
     if (colour.m_type != GM_STRING && colour.m_type != g_colourType)
         return GM_EXCEPTION;
 
@@ -826,17 +890,26 @@ int GM_CDECL DrawList_SetColourWithLightnessShift(gmThread* a_thread) {
             ? value.m_value.m_float : static_cast<float>(value.m_value.m_int);
     };
     float r, g, b;
-    if (!ResolveColourRGB(a_thread, colour, r, g, b)) return GM_EXCEPTION;
+    if (colour.m_type == GM_STRING) {
+        auto* name = static_cast<gmStringObject*>(
+            a_thread->GetMachine()->GetObject(colour.m_value.m_ref));
+        if (!name) return GM_EXCEPTION;
+        auto& state = GetColourManagerState();
+        const ColourData& entry = state.colours[FindOrAddIndex(name->GetString())].second;
+        r = entry.r; g = entry.g; b = entry.b;
+    } else if (!ResolveColourRGB(a_thread, colour, r, g, b)) {
+        return GM_EXCEPTION;
+    }
 
     ColourData rgb{r, g, b};
     float h, s, l;
     RgbToHsl(rgb, h, s, l);
-    const float shifted = l + scalar(0);
-    l = shifted < 0.0f ? 0.0f : shifted;
-    l = l > 1.0f ? 1.0f : l;
+    const float shifted = l + scalar(1);
+    l = RetailFsel(0.0f - shifted, 0.0f, shifted);
+    l = RetailFsel(1.0f - l, l, 1.0f);
     ColourData converted;
     HslToRgb(h, s, l, converted);
-    const float alpha = count == 3 ? scalar(1) : 1.0f;
+    const float alpha = count == 3 ? scalar(2) : 1.0f;
     return DC_RecordOrRun(a_thread, [converted, alpha] {
         GetEngineContext().renderer->SetColour(converted.r, converted.g,
                                                converted.b, alpha);

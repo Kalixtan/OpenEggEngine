@@ -175,10 +175,9 @@ protected:
 	// Solver shared
 	b2Vec2 m_localAnchorA;
 	b2Vec2 m_localAnchorB;
-	b2Vec2 m_impulse;
+	b2Vec3 m_impulse;
 	float m_motorImpulse;
-	float m_lowerImpulse;
-	float m_upperImpulse;
+	int32 m_limitState;
 	bool m_enableMotor;
 	float m_maxMotorTorque;
 	float m_motorSpeed;
@@ -198,7 +197,7 @@ protected:
 	float m_invMassB;
 	float m_invIA;
 	float m_invIB;
-	b2Mat22 m_K;
+	b2Mat33 m_mass;
 	float m_angle;
 	float m_axialMass;
 };

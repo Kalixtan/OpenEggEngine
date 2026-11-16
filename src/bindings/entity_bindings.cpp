@@ -3,6 +3,7 @@
 #include "gmThread.h"
 #include "gmCall.h"
 #include "entity_bindings.h"
+#include "entity_handle.h"
 #include "gmTableObject.h"
 #include "gmStringObject.h"
 #include "gmUserObject.h"
@@ -18,8 +19,10 @@
 #include "../render/draw_list.h" // PushNewDrawList, for Entity.setupDrawList
 #include "../render/draw_context.h" // DrawContext::Mat/DC_Multiply, for the native SauceBase draw hook
 #include "animation_bindings.h" // PushNewAnimation, RegisterAnimationBindings, for Entity.loadAnimation
+#include "video_bindings.h" // PS3_ asset override
 #include "colour_bindings.h" // GetNamedColourRGB, for DrawPlayerNative
 #include "audio_bindings.h" // PlaySoundNative, for Entity.playSound
+#include "sequencer_bindings.h" // MainSequencer gate timing for mixer voices
 #include "../ported_native/player_renderer.h" // native player draw lifecycle
 #include <GL/glew.h> // GL_TRIANGLE_FAN, for DrawPlayerNative
 #include <map>
@@ -130,6 +133,7 @@ int& NextTypeId() {
 }
 
 int InternTypeId(const std::string& a_name) {
+    if (a_name.empty()) return 0;
     auto& reg = TypeIdRegistry();
     auto it = reg.find(a_name);
     if (it != reg.end()) return it->second;
@@ -309,10 +313,10 @@ int GM_CDECL gmf_ENTITYBASE_GetMixerParams(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getMixerParams(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
-    GM_INT_PARAM(channelID, 0, 0);
+    const int channelID = a_thread->Param(0).m_value.m_int;
     gmVariable mixer = self->Get(a_thread->GetMachine(), "__mixerID");
     const int mixerID = mixer.m_type == GM_INT ? mixer.m_value.m_int : -1;
     MixerParamsPtr& record = MixerData()[{mixerID, channelID}];
@@ -624,7 +628,7 @@ void RemoveScriptUIDRegistration(gmMachine& a_machine, int a_uid,
 }
 
 int GM_CDECL gmf_entity_getPhysicsData(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmMachine& m = *a_thread->GetMachine();
     gmVariable field = self->Get(&m, "PhysicsData");
@@ -644,7 +648,7 @@ int GM_CDECL gmf_entity_getPhysicsData(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_delegate_die(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_OK;
     gmMachine& m = *a_thread->GetMachine();
     gmVariable owner = self->Get(&m, "__behaviorOwner");
@@ -652,21 +656,21 @@ int GM_CDECL gmf_entity_delegate_die(gmThread* a_thread) {
     gmTableObject* ownerTbl = (gmTableObject*)m.GetObject(owner.m_value.m_ref);
     if (!ownerTbl || ownerTbl->Get(&m, "die").m_type != GM_FUNCTION) return GM_OK;
     gmCall call;
-    if (call.BeginTableFunction(&m, "die", ownerTbl, owner)) {
+    if (call.BeginTableFunction(&m, "die", ownerTbl, EntityScriptValue(owner))) {
         if (a_thread->GetNumParams() >= 1) call.AddParam(a_thread->Param(0));
         call.End();
     }
     return GM_OK;
 }
 int GM_CDECL gmf_entity_delegate_isWizard(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     gmMachine& m = *a_thread->GetMachine();
     if (self) {
         gmVariable owner = self->Get(&m, "__behaviorOwner");
         gmTableObject* ownerTbl = (owner.m_type == GM_TABLE) ? (gmTableObject*)m.GetObject(owner.m_value.m_ref) : nullptr;
         if (ownerTbl && ownerTbl->Get(&m, "isWizard").m_type == GM_FUNCTION) {
             gmCall call;
-            if (call.BeginTableFunction(&m, "isWizard", ownerTbl, owner)) {
+            if (call.BeginTableFunction(&m, "isWizard", ownerTbl, EntityScriptValue(owner))) {
                 call.End();
                 a_thread->Push(call.GetReturnedVariable());
                 return GM_OK;
@@ -677,14 +681,14 @@ int GM_CDECL gmf_entity_delegate_isWizard(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_delegate_isInvincible(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     gmMachine& m = *a_thread->GetMachine();
     if (self) {
         gmVariable owner = self->Get(&m, "__behaviorOwner");
         gmTableObject* ownerTbl = (owner.m_type == GM_TABLE) ? (gmTableObject*)m.GetObject(owner.m_value.m_ref) : nullptr;
         if (ownerTbl && ownerTbl->Get(&m, "isInvincible").m_type == GM_FUNCTION) {
             gmCall call;
-            if (call.BeginTableFunction(&m, "isInvincible", ownerTbl, owner)) {
+            if (call.BeginTableFunction(&m, "isInvincible", ownerTbl, EntityScriptValue(owner))) {
                 call.End();
                 a_thread->Push(call.GetReturnedVariable());
                 return GM_OK;
@@ -696,14 +700,14 @@ int GM_CDECL gmf_entity_delegate_isInvincible(gmThread* a_thread) {
 }
 
 int GM_CDECL DelegateToBehaviorOwner(gmThread* a_thread, const char* a_methodName) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     gmMachine& m = *a_thread->GetMachine();
     if (self) {
         gmVariable owner = self->Get(&m, "__behaviorOwner");
         gmTableObject* ownerTbl = (owner.m_type == GM_TABLE) ? (gmTableObject*)m.GetObject(owner.m_value.m_ref) : nullptr;
         if (ownerTbl && ownerTbl->Get(&m, a_methodName).m_type == GM_FUNCTION) {
             gmCall call;
-            if (call.BeginTableFunction(&m, a_methodName, ownerTbl, owner)) {
+            if (call.BeginTableFunction(&m, a_methodName, ownerTbl, EntityScriptValue(owner))) {
                 for (int i = 0; i < a_thread->GetNumParams(); ++i) call.AddParam(a_thread->Param(i));
                 call.End();
                 a_thread->Push(call.GetReturnedVariable());
@@ -747,7 +751,7 @@ void SyncEntityNativeFields(gmMachine& a_machine, gmTableObject* a_handle,
     // A factory can set native flags on its handle before returning the
     // behavior table, when the two objects cannot yet mirror one another.
     static const char* keys[] = {
-        "__enabled", "__invisible", "__staticDraw", "__editable",
+        "__enabled", "__invisible", "__staticDraw", "__staticDrawList", "__dynamicDrawList", "__editable",
         "__beingEdited", "__placing", "__alwaysProcessed", "__sauceBase",
         "__noUpdate", "__noPhysicsUpdate", "__noPhysicsCollide", "__isManual", "__isPlayer",
         "__numOffScreensAudible", "__audibilityNeverOnScreen",
@@ -759,15 +763,14 @@ void SyncEntityNativeFields(gmMachine& a_machine, gmTableObject* a_handle,
     }
 }
 void RemoveEntityFromVideoDrawMap(gmMachine& a_machine, const gmVariable& a_entity) {
-    if (a_entity.m_type != GM_TABLE) return;
-    gmObject* object = a_machine.GetObject(a_entity.m_value.m_ref);
-    if (!object) return;
-    auto* table = static_cast<gmTableObject*>(object);
+    (void)a_machine;
+    gmTableObject* table = EntityHandleStorage(a_entity);
+    if (!table) return;
     GetEngineContext().video.drawMapEntities.erase(
         reinterpret_cast<uintptr_t>(table));
 }
 int GM_CDECL gmf_entity_tagForDeletion(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmMachine& m = *a_thread->GetMachine();
     gmVariable owner = self->Get(&m, "__behaviorOwner");
@@ -793,7 +796,7 @@ int GM_CDECL gmf_entity_tagForDeletion(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isTaggedForDeletion(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmVariable tagged = self->Get(a_thread->GetMachine(), "__taggedForDeletion");
     a_thread->PushInt(tagged.m_type == GM_INT && tagged.m_value.m_int != 0 ? 1 : 0);
@@ -825,8 +828,8 @@ void FlushEntityDeletions(gmMachine& a_machine, bool a_deleteAll) {
             gmTableObject* table = (gmTableObject*)a_machine.GetObject(ref);
             if (!table || table->Get(&a_machine, "onEntityDelete").m_type != GM_FUNCTION) continue;
             gmCall call;
-            if (call.BeginTableFunction(&a_machine, "onEntityDelete", table, observer)) {
-                call.AddParam(entity);
+            if (call.BeginTableFunction(&a_machine, "onEntityDelete", table, EntityScriptValue(observer))) {
+                call.AddParam(EntityScriptValue(entity));
                 call.End();
             }
         }
@@ -855,7 +858,7 @@ void FlushEntityDeletions(gmMachine& a_machine, bool a_deleteAll) {
                 gmVariable destructor = table->Get(&a_machine, "destructor");
                 if (destructor.m_type == GM_FUNCTION) {
                     gmCall call;
-                    if (call.BeginTableFunction(&a_machine, "destructor", table, entity))
+                    if (call.BeginTableFunction(&a_machine, "destructor", table, EntityScriptValue(entity)))
                         call.End();
                 }
             }
@@ -865,7 +868,7 @@ void FlushEntityDeletions(gmMachine& a_machine, bool a_deleteAll) {
                 RemoveEntityFromVideoDrawMap(a_machine, entity);
                 DetachEntityOwnedAnimations(a_machine, entity);
                 DestroyPhysicsDataForEntity(a_machine, entity);
-                UnrootGmVariable(a_machine, entity);
+                UnrootGmVariable(a_machine, EntityScriptValue(entity));
             }
         };
 
@@ -935,7 +938,7 @@ void FlushEntityDeletions(gmMachine& a_machine, bool a_deleteAll) {
         gmVariable destructor = table->Get(&a_machine, "destructor");
         if (destructor.m_type == GM_FUNCTION) {
             gmCall call;
-            if (call.BeginTableFunction(&a_machine, "destructor", table, entity))
+            if (call.BeginTableFunction(&a_machine, "destructor", table, EntityScriptValue(entity)))
                 call.End();
         }
         {
@@ -944,13 +947,13 @@ void FlushEntityDeletions(gmMachine& a_machine, bool a_deleteAll) {
             RemoveEntityFromVideoDrawMap(a_machine, entity);
             DetachEntityOwnedAnimations(a_machine, entity);
             DestroyPhysicsDataForEntity(a_machine, entity);
-            UnrootGmVariable(a_machine, entity);
+            UnrootGmVariable(a_machine, EntityScriptValue(entity));
         }
     }
     registry.pendingDeletion.clear();
 }
 int GM_CDECL gmf_entity_isType(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
     gmMachine& m = *a_thread->GetMachine();
@@ -969,49 +972,19 @@ int GM_CDECL gmf_entity_isType(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isSameType(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
     gmMachine& m = *a_thread->GetMachine();
     gmVariable arg = a_thread->Param(0);
     bool result = false;
-    if (arg.m_type == GM_TABLE) {
-        gmTableObject* other = (gmTableObject*)m.GetObject(arg.m_value.m_ref);
+    if (gmTableObject* other = EntityStorage(arg)) {
         gmVariable myType = self->Get(&m, "__typeId");
         gmVariable otherType = other ? other->Get(&m, "__typeId") : gmVariable::s_null;
         result = (myType.m_type == GM_INT && otherType.m_type == GM_INT &&
                   myType.m_value.m_int == otherType.m_value.m_int);
     }
     a_thread->PushInt(result ? 1 : 0);
-    return GM_OK;
-}
-int GM_CDECL gmf_callMethodByName(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
-    if (!self) return GM_EXCEPTION;
-    GM_CHECK_NUM_PARAMS(1);
-    gmMachine& m = *a_thread->GetMachine();
-    GM_STRING_PARAM(name, 0, "");
-
-    gmTableObject* target = self;
-    gmVariable targetVar = gmVariable(self);
-    if (self->Get(&m, name).m_type != GM_FUNCTION) {
-        gmVariable owner = self->Get(&m, "__behaviorOwner");
-        if (owner.m_type == GM_TABLE) {
-            gmTableObject* ownerTbl = (gmTableObject*)m.GetObject(owner.m_value.m_ref);
-            if (ownerTbl && ownerTbl->Get(&m, name).m_type == GM_FUNCTION) {
-                target = ownerTbl;
-                targetVar = owner;
-            }
-        }
-    }
-    gmCall call;
-    if (call.BeginTableFunction(&m, name, target, targetVar)) {
-        for (int i = 1; i < a_thread->GetNumParams(); ++i) call.AddParam(a_thread->Param(i));
-        call.End();
-        a_thread->Push(call.GetReturnedVariable());
-    } else {
-        a_thread->PushNull();
-    }
     return GM_OK;
 }
 int GM_CDECL gmf_entity_delegate_getStyle(gmThread* a_thread) { return DelegateToBehaviorOwner(a_thread, "getStyle"); }
@@ -1034,7 +1007,7 @@ int GM_CDECL gmf_entity_delegate_onMusicTrigger(gmThread* a_thread) {
     static const bool s_traceCraigMusic =
         std::getenv("GE3_TRACE_CRAIG_MUSIC") != nullptr;
     if (s_traceCraigMusic) {
-        gmTableObject* self = a_thread->ThisTable();
+        gmTableObject* self = EntityHandleStorage(*a_thread->GetThis());
         gmMachine* machine = a_thread->GetMachine();
         if (self && machine) {
             gmVariable type = self->Get(machine, "__typeName");
@@ -1054,29 +1027,22 @@ int GM_CDECL gmf_entity_delegate_onMusicTrigger(gmThread* a_thread) {
             }
         }
     }
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityHandleStorage(*a_thread->GetThis());
     gmMachine& machine = *a_thread->GetMachine();
     gmVariable owner = self ? self->Get(&machine, "__behaviorOwner") : gmVariable::s_null;
     gmTableObject* ownerTable = owner.m_type == GM_TABLE
         ? (gmTableObject*)machine.GetObject(owner.m_value.m_ref) : nullptr;
     if (ownerTable && ownerTable->Get(&machine, "onMusicTrigger").m_type == GM_FUNCTION) {
         gmCall call;
-        if (call.BeginTableFunction(&machine, "onMusicTrigger", ownerTable, owner)) {
+        if (call.BeginTableFunction(&machine, "onMusicTrigger", ownerTable, EntityScriptValue(owner))) {
             for (int i = 0; i < a_thread->GetNumParams(); ++i)
                 call.AddParam(a_thread->Param(i));
             call.End();
-            if (call.DidReturnVariable()) a_thread->Push(call.GetReturnedVariable());
+            a_thread->Push(call.GetReturnedVariable());
+            return GM_OK;
         }
     }
-    return GM_OK;
-}
-int GM_CDECL gmf_entity_onMusicTriggerDefault(gmThread*) {
-    // EntityRegistration.onMusicTrigger (0x1d065c) is always present in the
-    // retail entity type. Its native body resets embedded animation scalars
-    // at offsets +0xbc/+0xdc on eight-step boundaries. OpenEgg's script
-    // entity tables do not yet contain those native scalar objects, but the
-    // method must remain callable for global/brained entities that Main.gm
-    // invokes without checking for a script override.
+    a_thread->PushNull();
     return GM_OK;
 }
 int GM_CDECL gmf_entity_delegate_isAlwaysMusicTriggered(gmThread* a_thread) {
@@ -1087,7 +1053,7 @@ int GM_CDECL gmf_entity_delegate_setIsAlwaysMusicTriggered(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_getMainBody(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmMachine& m = *a_thread->GetMachine();
     gmVariable pd = self->Get(&m, "PhysicsData");
@@ -1121,13 +1087,12 @@ bool GetEntityWorldPos(gmMachine& a_machine, gmTableObject* a_entity, float& a_o
     return true;
 }
 int GM_CDECL gmf_entity_getDistanceTo(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
     gmMachine& machine = *a_thread->GetMachine();
     gmVariable otherVar = a_thread->Param(0);
-    gmTableObject* other = otherVar.m_type == GM_TABLE
-        ? (gmTableObject*)machine.GetObject(otherVar.m_value.m_ref) : nullptr;
+    gmTableObject* other = EntityStorage(otherVar);
     if (!other) return GM_EXCEPTION;
 
     gmVariable selfPhysics = self->Get(&machine, "PhysicsData");
@@ -1146,14 +1111,12 @@ int GM_CDECL gmf_entity_getDistanceTo(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_getVectorTo(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
     gmMachine& machine = *a_thread->GetMachine();
     const gmVariable otherVar = a_thread->Param(0);
-    gmTableObject* other = otherVar.m_type == GM_TABLE
-        ? static_cast<gmTableObject*>(machine.GetObject(otherVar.m_value.m_ref))
-        : nullptr;
+    gmTableObject* other = EntityStorage(otherVar);
     if (!other) return GM_EXCEPTION;
 
     gmVariable selfPhysics = self->Get(&machine, "PhysicsData");
@@ -1173,14 +1136,12 @@ int GM_CDECL gmf_entity_getVectorTo(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_getRadiansToFace(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
     gmMachine& machine = *a_thread->GetMachine();
     const gmVariable otherVar = a_thread->Param(0);
-    gmTableObject* other = otherVar.m_type == GM_TABLE
-        ? static_cast<gmTableObject*>(machine.GetObject(otherVar.m_value.m_ref))
-        : nullptr;
+    gmTableObject* other = EntityStorage(otherVar);
     if (!other) return GM_EXCEPTION;
 
     gmVariable selfPhysics = self->Get(&machine, "PhysicsData");
@@ -1209,14 +1170,12 @@ int GM_CDECL gmf_entity_getRadiansToFace(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_getVectorToNormalized(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
     gmMachine& machine = *a_thread->GetMachine();
     const gmVariable otherVar = a_thread->Param(0);
-    gmTableObject* other = otherVar.m_type == GM_TABLE
-        ? static_cast<gmTableObject*>(machine.GetObject(otherVar.m_value.m_ref))
-        : nullptr;
+    gmTableObject* other = EntityStorage(otherVar);
     if (!other) return GM_EXCEPTION;
 
     gmVariable selfPhysics = self->Get(&machine, "PhysicsData");
@@ -1238,56 +1197,249 @@ int GM_CDECL gmf_entity_getVectorToNormalized(gmThread* a_thread) {
     return GM_OK;
 }
 
-// Retail getWhichSide compares argument 1's facing direction with the vector
-// from argument 1 to argument 2. Positive wrapped angle means the second
-// entity is on the positive side; the native receiver itself is unused.
-int GM_CDECL gmf_entity_getWhichSide(gmThread* a_thread) {
-    if (a_thread->GetNumParams() < 2) return GM_EXCEPTION;
+gmVariable GetAIEntityPhysics(gmMachine& machine, const gmVariable& value) {
+    gmTableObject* entity = EntityStorage(value);
+    if (!entity) return gmVariable::s_null;
+    const gmVariable physics = entity->Get(&machine, "PhysicsData");
+    return physics.m_type == GM_NULL ? entity->Get(&machine, "__physicsData") : physics;
+}
+
+struct AIEntityPair {
+    gmVariable targetPhysics;
+    float sourceX, sourceY, targetX, targetY;
+    float facingX, facingY;
+};
+
+int GM_CDECL gmf_aiHelper_face(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(2);
     gmMachine& machine = *a_thread->GetMachine();
-    const gmVariable sourceVar = a_thread->Param(0);
-    const gmVariable targetVar = a_thread->Param(1);
-    gmTableObject* source = sourceVar.m_type == GM_TABLE
-        ? static_cast<gmTableObject*>(machine.GetObject(sourceVar.m_value.m_ref))
-        : nullptr;
-    gmTableObject* target = targetVar.m_type == GM_TABLE
-        ? static_cast<gmTableObject*>(machine.GetObject(targetVar.m_value.m_ref))
-        : nullptr;
-    if (!source || !target) return GM_EXCEPTION;
-
-    auto physicsData = [&machine](gmTableObject* entity) {
-        gmVariable value = entity->Get(&machine, "PhysicsData");
-        if (value.m_type == GM_NULL)
-            value = entity->Get(&machine, "__physicsData");
-        return value;
-    };
-    const gmVariable sourcePhysics = physicsData(source);
-    const gmVariable targetPhysics = physicsData(target);
-    float sourceX = 0.0f, sourceY = 0.0f, targetX = 0.0f, targetY = 0.0f;
-    float facingX = 0.0f, facingY = 0.0f;
-    if (!GetPhysicsDataPos(machine, sourcePhysics, sourceX, sourceY) ||
-        !GetPhysicsDataPos(machine, targetPhysics, targetX, targetY) ||
-        !GetPhysicsDataFacingDirection(machine, sourcePhysics, facingX, facingY))
+    float x, y;
+    if (!GetVector2D(machine, a_thread->Param(0), x, y) ||
+        !FacePhysicsDataDirection(machine, GetAIEntityPhysics(machine, a_thread->Param(1)), x, y))
         return GM_EXCEPTION;
+    return GM_OK;
+}
 
-    const float dx = targetX - sourceX;
-    const float dy = targetY - sourceY;
+int GM_CDECL gmf_aiHelper_faceTarget(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(2);
+    gmMachine& machine = *a_thread->GetMachine();
+    const gmVariable target = GetAIEntityPhysics(machine, a_thread->Param(0));
+    const gmVariable source = GetAIEntityPhysics(machine, a_thread->Param(1));
+    float sx, sy, tx, ty;
+    if (!GetPhysicsDataPos(machine, source, sx, sy) ||
+        !GetPhysicsDataPos(machine, target, tx, ty)) return GM_EXCEPTION;
+    float x = tx - sx, y = ty - sy;
+    const float length = std::sqrt(x * x + y * y);
+    if (length != 0.0f) { x /= length; y /= length; }
+    if (!FacePhysicsDataDirection(machine, source, x, y)) return GM_EXCEPTION;
+    return GM_OK;
+}
+
+int GM_CDECL gmf_aiHelper_facePos(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(2);
+    gmMachine& machine = *a_thread->GetMachine();
+    float tx, ty, sx, sy;
+    const gmVariable source = GetAIEntityPhysics(machine, a_thread->Param(1));
+    if (!GetRealPoint(a_thread->Param(0), tx, ty) ||
+        !GetPhysicsDataPos(machine, source, sx, sy)) return GM_EXCEPTION;
+    float x = tx - sx, y = ty - sy;
+    const float length = std::sqrt(x * x + y * y);
+    if (length != 0.0f) { x /= length; y /= length; }
+    if (!FacePhysicsDataDirection(machine, source, x, y)) return GM_EXCEPTION;
+    return GM_OK;
+}
+
+int GM_CDECL gmf_aiHelper_leadTarget(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(3);
+    gmMachine& machine = *a_thread->GetMachine();
+    const gmVariable source = GetAIEntityPhysics(machine, a_thread->Param(0));
+    const gmVariable target = GetAIEntityPhysics(machine, a_thread->Param(1));
+    float sx, sy, tx, ty, vx, vy;
+    if (!GetPhysicsDataPos(machine, source, sx, sy) ||
+        !GetPhysicsDataPos(machine, target, tx, ty) ||
+        !GetPhysicsDataVelocity(machine, target, vx, vy)) return GM_EXCEPTION;
+    float x = 0.0f, y = 0.0f;
+    if (sx != tx || sy != ty) {
+        const float speed = a_thread->ParamFloatOrInt(2, 0.0f);
+        const float distance = std::sqrt((tx - sx) * (tx - sx) + (ty - sy) * (ty - sy));
+        const float time = distance / speed;
+        const float predictedX = vx * time + tx;
+        const float predictedY = vy * time + ty;
+        x = predictedX - sx;
+        y = predictedY - sy;
+        const float length = std::sqrt(x * x + y * y);
+        if (length != 0.0f) { x /= length; y /= length; }
+        if ((predictedX != sx || predictedY != sy) && std::isfinite(x) && std::isfinite(y))
+            FacePhysicsDataDirection(machine, source, x, y);
+    }
+    a_thread->Push(MakeRealPoint(machine, x, y));
+    return GM_OK;
+}
+
+bool ReadAIEntityPair(gmThread* thread, AIEntityPair& pair) {
+    if (thread->GetNumParams() < 2) return false;
+    gmMachine& machine = *thread->GetMachine();
+    const gmVariable source = GetAIEntityPhysics(machine, thread->Param(0));
+    pair.targetPhysics = GetAIEntityPhysics(machine, thread->Param(1));
+    return GetPhysicsDataPos(machine, source, pair.sourceX, pair.sourceY) &&
+        GetPhysicsDataPos(machine, pair.targetPhysics, pair.targetX, pair.targetY) &&
+        GetPhysicsDataFacingDirection(machine, source, pair.facingX, pair.facingY);
+}
+
+int GM_CDECL gmf_aiHelper_getWhichSide(gmThread* a_thread) {
+    AIEntityPair pair;
+    if (!ReadAIEntityPair(a_thread, pair)) return GM_EXCEPTION;
+    const float dx = pair.targetX - pair.sourceX;
+    const float dy = pair.targetY - pair.sourceY;
     const float length = std::sqrt(dx * dx + dy * dy);
     const float directionX = length > 0.0f ? dx / length : 0.0f;
     const float directionY = length > 0.0f ? dy / length : 0.0f;
     float angle = RetailAtan2(directionY, directionX) -
-                  RetailAtan2(facingY, facingX);
+                  RetailAtan2(pair.facingY, pair.facingX);
     constexpr float kPi = 3.141592741f;
     constexpr float kTwoPi = 6.283185482f;
     if (angle > kPi)
         angle -= kTwoPi;
     else if (angle < -kPi)
         angle += kTwoPi;
-    a_thread->PushInt(angle > 0.0f ? 1 : 0);
+    a_thread->PushInt(angle > 0.0f ? 1 : angle < 0.0f ? -1 : 0);
     return GM_OK;
 }
+
+int GM_CDECL gmf_aiHelper_isInFront(gmThread* a_thread) {
+    AIEntityPair pair;
+    float length, width, targetWidth, targetHeight;
+    if (a_thread->GetNumParams() < 4 || !ReadAIEntityPair(a_thread, pair) ||
+        !a_thread->ParamFloatOrInt(2, length, 0.0f) ||
+        !a_thread->ParamFloatOrInt(3, width, 0.0f) ||
+        !GetPhysicsDataSize(a_thread, pair.targetPhysics, targetWidth, targetHeight))
+        return GM_EXCEPTION;
+
+    const float facingLength = std::sqrt(std::fma(pair.facingX, pair.facingX, pair.facingY * pair.facingY));
+    const float nx = facingLength > 0.0f ? pair.facingX / facingLength : 0.0f;
+    const float ny = facingLength > 0.0f ? pair.facingY / facingLength : 0.0f;
+    const float along = std::fma(nx, pair.targetX - pair.sourceX, ny * (pair.targetY - pair.sourceY));
+    const float halfSize = 0.5f * std::max(targetWidth, targetHeight);
+    const float acrossX = pair.targetX - std::fma(along, pair.facingX, pair.sourceX);
+    const float acrossY = pair.targetY - std::fma(along, pair.facingY, pair.sourceY);
+    a_thread->PushInt(along >= 0.0f && along <= length + halfSize &&
+        std::sqrt(std::fma(acrossX, acrossX, acrossY * acrossY)) < std::fma(width, 0.5f, halfSize));
+    return GM_OK;
+}
+
+int GM_CDECL gmf_aiHelper_findClosestPlayer(gmThread* a_thread) {
+    if (!a_thread->GetNumParams()) return GM_EXCEPTION;
+    gmMachine& machine = *a_thread->GetMachine();
+    const gmVariable& origin = a_thread->Param(0);
+    float x, y;
+    if (!GetRealPoint(origin, x, y)) {
+        gmTableObject* entity = EntityStorage(origin);
+        const char* typeName = entity ? entity->GetNativeTypeName() : nullptr;
+        if (!typeName || std::strcmp(typeName, "ENTITY") != 0 ||
+            !GetPhysicsDataPos(machine, GetAIEntityPhysics(machine, origin), x, y))
+            return GM_EXCEPTION;
+    }
+
+    const bool useRadius = a_thread->GetNumParams() >= 2 &&
+        a_thread->Param(1).IsInt() && a_thread->Param(1).GetInt() == 1;
+    gmVariable nearest = gmVariable::s_null;
+    float bestDistance = 0.0f;
+    for (const auto& entry : Entities().entities) {
+        gmTableObject* entity = entry.second.GetTableObjectSafe();
+        if (!entity || !entity->Get(&machine, "__isPlayer").GetIntSafe()) continue;
+        const gmVariable physics = GetAIEntityPhysics(machine, entry.second);
+        float px, py;
+        if (!GetPhysicsDataPos(machine, physics, px, py)) return GM_EXCEPTION;
+        const float dx = px - x;
+        const float dy = py - y;
+        float distance = std::sqrt(std::fma(dx, dx, dy * dy));
+        if (useRadius) {
+            float width, height;
+            if (!GetPhysicsDataSize(a_thread, physics, width, height)) return GM_EXCEPTION;
+            distance -= 0.5f * std::max(width, height);
+        }
+        if (nearest.IsNull() || distance < bestDistance) {
+            bestDistance = distance;
+            nearest = entry.second;
+        }
+    }
+    a_thread->Push(EntityScriptValue(nearest));
+    return GM_OK;
+}
+
+int GM_CDECL gmf_aiHelper_findClosestEntity(gmThread* a_thread) {
+    const int count = a_thread->GetNumParams();
+    if (count < 1 || count > 3) return GM_EXCEPTION;
+    const bool stringFilter = a_thread->Param(0).IsString();
+    const bool filtered = a_thread->Param(0).IsInt() || stringFilter;
+    const int originIndex = filtered ? 1 : 0;
+    if (count < originIndex + 1 || count > originIndex + 2) return GM_EXCEPTION;
+    if (count == originIndex + 2 && !a_thread->Param(originIndex + 1).IsInt())
+        return GM_EXCEPTION;
+    gmMachine& machine = *a_thread->GetMachine();
+    gmTableObject* origin = EntityStorage(a_thread->Param(originIndex));
+    const char* originType = origin ? origin->GetNativeTypeName() : nullptr;
+    if (!originType || std::strcmp(originType, "ENTITY") != 0) return GM_EXCEPTION;
+    const int filter = stringFilter ? InternTypeId(a_thread->ParamString(0, ""))
+                                   : filtered ? a_thread->Param(0).GetInt() : 0;
+    if (stringFilter && count == 2) {
+        bool hasCandidates = false;
+        for (const auto& entry : Entities().entities) {
+            gmTableObject* entity = entry.second.GetTableObjectSafe();
+            if (entity && entity->Get(&machine, "__typeId").GetIntSafe() == filter) {
+                hasCandidates = true;
+                break;
+            }
+        }
+        if (!hasCandidates) { a_thread->PushNull(); return GM_OK; }
+        // The retail wrapper passes the string as the entity pointer. This
+        // crashed with a populated matching type in the PS3 tests.
+        static bool warned = false;
+        if (!warned) {
+            std::fprintf(stderr, "AIHelper.findClosestEntity: the two-argument string overload crashed in the retail test\n");
+            warned = true;
+        }
+        return GM_EXCEPTION;
+    }
+    const gmVariable originPhysics = GetAIEntityPhysics(machine, a_thread->Param(originIndex));
+    float x, y;
+    if (!GetPhysicsDataPos(machine, originPhysics, x, y)) return GM_EXCEPTION;
+    const bool useRadius = count == originIndex + 2 &&
+                           a_thread->Param(originIndex + 1).GetInt() != 0;
+    float originRadius = 0.0f;
+    if (useRadius) {
+        float width, height;
+        if (!GetPhysicsDataAIDimensions(machine, originPhysics, width, height)) return GM_EXCEPTION;
+        originRadius = 0.5f * std::max(width, height);
+    }
+    gmVariable nearest = gmVariable::s_null;
+    float nearestDistance = 0.0f;
+    for (const auto& entry : Entities().entities) {
+        gmTableObject* entity = entry.second.GetTableObjectSafe();
+        if (!entity) continue;
+        if (filtered && entity->Get(&machine, "__typeId").GetIntSafe() != filter) continue;
+        const gmVariable physics = GetAIEntityPhysics(machine, entry.second);
+        float px, py;
+        if (!GetPhysicsDataPos(machine, physics, px, py)) return GM_EXCEPTION;
+        const float dx = px - x, dy = py - y;
+        float distance = std::sqrt(dx * dx + dy * dy);
+        if (useRadius) {
+            float width, height;
+            if (!GetPhysicsDataAIDimensions(machine, physics, width, height)) return GM_EXCEPTION;
+            distance -= originRadius + 0.5f * std::max(width, height);
+        }
+        if (nearest.IsNull() || distance < nearestDistance) {
+            nearestDistance = distance;
+            nearest = entry.second;
+        }
+    }
+    a_thread->Push(EntityScriptValue(nearest));
+    return GM_OK;
+}
+
 int GM_CDECL gmf_entity_noop(gmThread* a_thread) { return GM_OK; }
 int GM_CDECL gmf_entity_getUID(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmMachine* machine = a_thread->GetMachine();
     // Retail has one native Entity object, while the desktop bridge has a
@@ -1308,7 +1460,7 @@ int GM_CDECL gmf_entity_getUID(gmThread* a_thread) {
 // created. Retail setUIDData() updates a separate UID registry slot and does
 // not change the object identity used by attachment/contact/entity references.
 int GM_CDECL gmf_entity_getObjectID(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmVariable id = self->Get(a_thread->GetMachine(), "__objectID");
     if (id.m_type == GM_NULL) id = self->Get(a_thread->GetMachine(), "__uid");
@@ -1316,7 +1468,7 @@ int GM_CDECL gmf_entity_getObjectID(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_setUIDData(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_FLOAT_OR_INT_PARAM(newUidF, 0, 0.0f);
     int newUid = (int)newUidF;
@@ -1378,7 +1530,7 @@ bool PushRecordedScreenExtent(gmThread* a_thread, gmTableObject* a_self, const c
 }
 }
 int GM_CDECL gmf_entity_getMinCX(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable(); if (!self) return GM_EXCEPTION;
+    gmTableObject* self = EntityStorage(*a_thread->GetThis()); if (!self) return GM_EXCEPTION;
     if (PushRecordedScreenExtent(a_thread, self, "__screenMinCX")) return GM_OK;
     gmMachine& m = *a_thread->GetMachine();
     float minX, minY, maxX, maxY;
@@ -1387,7 +1539,7 @@ int GM_CDECL gmf_entity_getMinCX(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getMaxCX(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable(); if (!self) return GM_EXCEPTION;
+    gmTableObject* self = EntityStorage(*a_thread->GetThis()); if (!self) return GM_EXCEPTION;
     if (PushRecordedScreenExtent(a_thread, self, "__screenMaxCX")) return GM_OK;
     gmMachine& m = *a_thread->GetMachine();
     float minX, minY, maxX, maxY;
@@ -1396,7 +1548,7 @@ int GM_CDECL gmf_entity_getMaxCX(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getMinCY(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable(); if (!self) return GM_EXCEPTION;
+    gmTableObject* self = EntityStorage(*a_thread->GetThis()); if (!self) return GM_EXCEPTION;
     if (PushRecordedScreenExtent(a_thread, self, "__screenMinCY")) return GM_OK;
     gmMachine& m = *a_thread->GetMachine();
     float minX, minY, maxX, maxY;
@@ -1405,7 +1557,7 @@ int GM_CDECL gmf_entity_getMinCY(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getMaxCY(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable(); if (!self) return GM_EXCEPTION;
+    gmTableObject* self = EntityStorage(*a_thread->GetThis()); if (!self) return GM_EXCEPTION;
     if (PushRecordedScreenExtent(a_thread, self, "__screenMaxCY")) return GM_OK;
     gmMachine& m = *a_thread->GetMachine();
     float minX, minY, maxX, maxY;
@@ -1414,7 +1566,7 @@ int GM_CDECL gmf_entity_getMaxCY(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_setEntityCreationPos(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
     float x = 0.0f, y = 0.0f;
@@ -1425,7 +1577,7 @@ int GM_CDECL gmf_entity_setEntityCreationPos(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getEntityCreationPos(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmMachine& machine = *a_thread->GetMachine();
     float x = 0.0f, y = 0.0f;
@@ -1437,14 +1589,14 @@ int GM_CDECL gmf_entity_getEntityCreationPos(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getDescriptionBits(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmVariable v = self->Get(a_thread->GetMachine(), "__descBits");
     a_thread->PushInt(v.m_type == GM_INT ? v.m_value.m_int : 0);
     return GM_OK;
 }
 int GM_CDECL gmf_entity_setDescriptionBits(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(bits, 0, 0);
     self->Set(a_thread->GetMachine(), "__descBits", gmVariable((gmint)bits));
@@ -1452,7 +1604,7 @@ int GM_CDECL gmf_entity_setDescriptionBits(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_setIsEnabled(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_OK;
     gmint flag = a_thread->ParamInt(0, 0); // lenient: non-int (incl. null) -> default 0
     gmMachine& machine = *a_thread->GetMachine();
@@ -1529,7 +1681,7 @@ int GM_CDECL gmf_entity_setIsEnabled(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isEnabled(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) { a_thread->PushInt(1); return GM_OK; }
     gmVariable v = GetEntityNativeField(*a_thread->GetMachine(), self, "__enabled");
     a_thread->PushInt((v.m_type != GM_INT || v.m_value.m_int != 0) ? 1 : 0);
@@ -1537,29 +1689,29 @@ int GM_CDECL gmf_entity_isEnabled(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_setIsInvisible(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(flag, 0, 0);
     SetEntityNativeField(*a_thread->GetMachine(), self, "__invisible", gmVariable((gmint)(flag ? 1 : 0)));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isInvisible(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmVariable v = GetEntityNativeField(*a_thread->GetMachine(), self, "__invisible");
     a_thread->PushInt((v.m_type == GM_INT && v.m_value.m_int != 0) ? 1 : 0);
     return GM_OK;
 }
 int GM_CDECL gmf_entity_setIsStaticDraw(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
-    GM_INT_PARAM(flag, 0, 0);
+    const int flag = a_thread->Param(0).m_value.m_int;
     SetEntityNativeField(*a_thread->GetMachine(), self, "__staticDraw", gmVariable((gmint)(flag != 0)));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isStaticDraw(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmVariable v = GetEntityNativeField(*a_thread->GetMachine(), self, "__staticDraw");
     a_thread->PushInt(v.m_type == GM_INT && v.m_value.m_int != 0 ? 1 : 0);
@@ -1567,14 +1719,14 @@ int GM_CDECL gmf_entity_isStaticDraw(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_setIsEditable(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(flag, 0, 0);
     SetEntityNativeField(*a_thread->GetMachine(), self, "__editable", gmVariable((gmint)(flag ? 1 : 0)));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isEditable(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmVariable v = GetEntityNativeField(*a_thread->GetMachine(), self, "__editable");
     a_thread->PushInt((v.m_type != GM_INT || v.m_value.m_int != 0) ? 1 : 0);
@@ -1582,7 +1734,7 @@ int GM_CDECL gmf_entity_isEditable(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_recordScreenExtents(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable(); if (!self) return GM_EXCEPTION;
+    gmTableObject* self = EntityStorage(*a_thread->GetThis()); if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(4);
     const float minX = a_thread->ParamFloatOrInt(0, 0.0f);
     const float minY = a_thread->ParamFloatOrInt(1, 0.0f);
@@ -1887,12 +2039,12 @@ bool GetCachedVisibleEntityIds(gmMachine& machine, bool a_unboundedVisible,
 } // namespace
 
 int GM_CDECL gmf_entity_isOnCurrentScreen(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable(); if (!self) return GM_EXCEPTION;
+    gmTableObject* self = EntityStorage(*a_thread->GetThis()); if (!self) return GM_EXCEPTION;
     a_thread->PushInt(EntityIsOnCurrentScreen(*a_thread->GetMachine(), self));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isOnScreen(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable(); if (!self) return GM_EXCEPTION;
+    gmTableObject* self = EntityStorage(*a_thread->GetThis()); if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
     gmMachine& machine = *a_thread->GetMachine();
     const float cell = (float)a_thread->Param(0).m_value.m_int;
@@ -1906,7 +2058,7 @@ int GM_CDECL gmf_entity_isOnScreen(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_initializeScreenExtents(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable(); if (!self) return GM_EXCEPTION;
+    gmTableObject* self = EntityStorage(*a_thread->GetThis()); if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(4);
     GM_INT_PARAM(minX, 0, 0);
     GM_INT_PARAM(maxX, 1, 0);
@@ -1922,28 +2074,28 @@ int GM_CDECL gmf_entity_clearTelescopes(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_setIsBeingEdited(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(flag, 0, 0);
     SetEntityNativeField(*a_thread->GetMachine(), self, "__beingEdited", gmVariable((gmint)(flag ? 1 : 0)));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isBeingEdited(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmVariable v = GetEntityNativeField(*a_thread->GetMachine(), self, "__beingEdited");
     a_thread->PushInt((v.m_type == GM_INT && v.m_value.m_int != 0) ? 1 : 0);
     return GM_OK;
 }
 int GM_CDECL gmf_entity_setIsPlacing(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(flag, 0, 0);
     SetEntityNativeField(*a_thread->GetMachine(), self, "__placing", gmVariable((gmint)(flag ? 1 : 0)));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isPlacing(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmVariable v = GetEntityNativeField(*a_thread->GetMachine(), self, "__placing");
     a_thread->PushInt((v.m_type == GM_INT && v.m_value.m_int != 0) ? 1 : 0);
@@ -1951,14 +2103,14 @@ int GM_CDECL gmf_entity_isPlacing(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_isSauceBase(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) { a_thread->PushInt(0); return GM_OK; }
     gmVariable v = GetEntityNativeField(*a_thread->GetMachine(), self, "__sauceBase");
     a_thread->PushInt((v.m_type == GM_INT && v.m_value.m_int != 0) ? 1 : 0);
     return GM_OK;
 }
 int GM_CDECL gmf_entity_setIsSauceBase(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_OK;
     gmint flag = a_thread->ParamInt(0, 0);
     SetEntityNativeField(*a_thread->GetMachine(), self, "__sauceBase", gmVariable((gmint)(flag ? 1 : 0)));
@@ -1970,14 +2122,14 @@ int GM_CDECL gmf_entity_redrawSauceBase(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_setIsAlwaysProcessed(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(flag, 0, 0);
     SetEntityNativeField(*a_thread->GetMachine(), self, "__alwaysProcessed", gmVariable((gmint)(flag ? 1 : 0)));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isAlwaysProcessed(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmVariable v = GetEntityNativeField(*a_thread->GetMachine(), self, "__alwaysProcessed");
     a_thread->PushInt((v.m_type == GM_INT && v.m_value.m_int != 0) ? 1 : 0);
@@ -1985,35 +2137,35 @@ int GM_CDECL gmf_entity_isAlwaysProcessed(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_setNumOffScreensAudible(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(n, 0, 0);
     SetEntityNativeField(*a_thread->GetMachine(), self, "__numOffScreensAudible", gmVariable((gmint)n));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getNumOffScreensAudible(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmVariable v = GetEntityNativeField(*a_thread->GetMachine(), self, "__numOffScreensAudible");
     a_thread->PushInt(v.m_type == GM_INT ? v.m_value.m_int : 0);
     return GM_OK;
 }
 int GM_CDECL gmf_entity_set_getAudibilityPerc_neverOnScreen(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(flag, 0, 0);
     SetEntityNativeField(*a_thread->GetMachine(), self, "__audibilityNeverOnScreen", gmVariable((gmint)(flag ? 1 : 0)));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_is_getAudibilityPerc_neverOnScreen(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) { a_thread->PushInt(0); return GM_OK; }
     gmVariable v = GetEntityNativeField(*a_thread->GetMachine(), self, "__audibilityNeverOnScreen");
     a_thread->PushInt((v.m_type == GM_INT && v.m_value.m_int != 0) ? 1 : 0);
     return GM_OK;
 }
 int GM_CDECL gmf_entity_setGot(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_OK;
     gmMachine& machine = *a_thread->GetMachine();
     gmVariable owner = self->Get(&machine, "__behaviorOwner");
@@ -2025,7 +2177,7 @@ int GM_CDECL gmf_entity_setGot(gmThread* a_thread) {
     if (ownerTable && scriptSetter.m_type == GM_FUNCTION) {
         gmCall call;
         if (call.BeginTableFunction(&machine, "__retailScriptSetGot",
-                                    ownerTable, owner)) {
+                                    ownerTable, EntityScriptValue(owner))) {
             if (a_thread->GetNumParams() > 0)
                 call.AddParam(a_thread->Param(0));
             call.End();
@@ -2044,7 +2196,7 @@ int GM_CDECL gmf_entity_setGot(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isGot(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) { a_thread->PushInt(0); return GM_OK; }
     gmMachine& machine = *a_thread->GetMachine();
     // A note's collision callback sets `got=true` directly on its behavior
@@ -2069,8 +2221,61 @@ int GM_CDECL gmf_entity_isGot(gmThread* a_thread) {
     a_thread->PushInt((v.m_type == GM_INT && v.m_value.m_int != 0) ? 1 : 0);
     return GM_OK;
 }
+int GM_CDECL gmf_entity_setEditSensorCircle(gmThread* a_thread) {
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    if (!self) return GM_EXCEPTION;
+    const int parameterCount = a_thread->GetNumParams();
+    if (parameterCount < 2 || parameterCount > 3) return GM_EXCEPTION;
+
+    gmMachine& machine = *a_thread->GetMachine();
+    float radius = 0.0f;
+    if (!a_thread->ParamFloatOrInt(0, radius, 0.0f)) return GM_EXCEPTION;
+    const gmVariable anchorVar = a_thread->Param(1);
+    float offsetX = 0.0f, offsetY = 0.0f;
+    gmVariable offsetVar;
+    if (parameterCount == 3) {
+        offsetVar = a_thread->Param(2);
+        if (!GetVector2D(machine, offsetVar, offsetX, offsetY))
+            return GM_EXCEPTION;
+    } else {
+        offsetVar = MakeVector2D(machine, 0.0f, 0.0f);
+    }
+
+    // Retail adds the edit sensor fixture to anchorBody itself. The optional
+    // offset is local circle geometry, not a dynamic script-table field.
+    if (!AppendEditSensorCircle(machine, anchorVar, radius, offsetX, offsetY))
+        return GM_EXCEPTION;
+    // Retail keeps these as native Entity fields; they are not visible as
+    // dynamic GameMonkey table keys. The fixture geometry above is the state
+    // exposed to scripts through PhysicsBody.
+    return GM_OK;
+}
 int GM_CDECL gmf_entity_setEditSensorBox(gmThread* a_thread) {
-    (void)a_thread;
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    if (!self) return GM_EXCEPTION;
+    const int parameterCount = a_thread->GetNumParams();
+    if (parameterCount < 3 || parameterCount > 4) return GM_EXCEPTION;
+
+    gmMachine& machine = *a_thread->GetMachine();
+    float width = 0.0f, height = 0.0f;
+    if (!a_thread->ParamFloatOrInt(0, width, 0.0f) ||
+        !a_thread->ParamFloatOrInt(1, height, 0.0f)) return GM_EXCEPTION;
+    const gmVariable anchorVar = a_thread->Param(2);
+
+    float offsetX = 0.0f, offsetY = 0.0f;
+    gmVariable offsetVar;
+    if (parameterCount == 4) {
+        offsetVar = a_thread->Param(3);
+        if (!GetVector2D(machine, offsetVar, offsetX, offsetY))
+            return GM_EXCEPTION;
+    } else {
+        offsetVar = MakeVector2D(machine, 0.0f, 0.0f);
+    }
+
+    // Retail adds the edit sensor fixture to anchorBody itself. The optional
+    // offset is local box geometry, not a dynamic script-table field.
+    if (!AppendEditSensorBox(machine, anchorVar, width, height, offsetX, offsetY))
+        return GM_EXCEPTION;
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isGetting(gmThread* a_thread) {
@@ -2079,35 +2284,201 @@ int GM_CDECL gmf_entity_isGetting(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getMixerID(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) { a_thread->PushInt(-1); return GM_OK; }
     gmVariable v = self->Get(a_thread->GetMachine(), "__mixerID");
     a_thread->PushInt(v.m_type == GM_INT ? v.m_value.m_int : -1);
     return GM_OK;
 }
 int GM_CDECL gmf_entity_setMixerID(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(id, 0, -1);
     self->Set(a_thread->GetMachine(), "__mixerID", gmVariable((gmint)id));
     return GM_OK;
 }
+
+namespace {
+gmTableObject* EntityOwnedAudioVoices(gmMachine& a_machine,
+                                      gmTableObject* a_entity, bool a_create) {
+    gmVariable value = GetEntityNativeField(a_machine, a_entity,
+                                            "__nativeAudioOwnedVoices");
+    if (value.m_type == GM_TABLE)
+        return (gmTableObject*)a_machine.GetObject(value.m_value.m_ref);
+    if (!a_create || !a_entity) return nullptr;
+    auto* voices = a_machine.AllocTableObject();
+    SetEntityNativeField(a_machine, a_entity, "__nativeAudioOwnedVoices",
+                         gmVariable(voices));
+    return voices;
+}
+
+float EntityAudioGlobalVolume(gmMachine& a_machine, gmTableObject* a_entity) {
+    const gmVariable value = GetEntityNativeField(
+        a_machine, a_entity, "__nativeAudioGlobalVolume");
+    if (value.m_type == GM_FLOAT) return value.m_value.m_float;
+    if (value.m_type == GM_INT) return (float)value.m_value.m_int;
+    return 1.0f;
+}
+
+float EntityAudioLimitVolume(gmMachine& a_machine, gmTableObject* a_entity) {
+    const gmVariable value = GetEntityNativeField(a_machine, a_entity,
+                                                   "__limitVolPerc");
+    if (value.m_type == GM_FLOAT) return value.m_value.m_float;
+    if (value.m_type == GM_INT) return static_cast<float>(value.m_value.m_int);
+    return 1.0f;
+}
+
+gmTableObject* FindEntityOwnedVoice(gmMachine& a_machine,
+                                    gmTableObject* a_entity, int a_voiceId,
+                                    int* a_index = nullptr) {
+    gmTableObject* voices = EntityOwnedAudioVoices(a_machine, a_entity, false);
+    if (!voices) return nullptr;
+    for (int i = 0; i < voices->Count(); ++i) {
+        const gmVariable entry = voices->Get(i);
+        if (entry.m_type != GM_TABLE) continue;
+        auto* record = (gmTableObject*)a_machine.GetObject(entry.m_value.m_ref);
+        const gmVariable id = record->Get(&a_machine, "id");
+        if (id.m_type == GM_INT && id.m_value.m_int == a_voiceId) {
+            if (a_index) *a_index = i;
+            return record;
+        }
+    }
+    return nullptr;
+}
+
+void TrackEntityOwnedVoice(gmMachine& a_machine, gmTableObject* a_entity,
+                           int a_voiceId, float a_volume, float a_effective) {
+    gmTableObject* voices = EntityOwnedAudioVoices(a_machine, a_entity, true);
+    if (!voices) return;
+    auto* record = a_machine.AllocTableObject();
+    record->Set(&a_machine, "id", gmVariable((gmint)a_voiceId));
+    record->Set(&a_machine, "volume", gmVariable(a_volume));
+    record->Set(&a_machine, "effective", gmVariable(a_effective));
+    voices->Set(&a_machine, voices->Count(), gmVariable(record));
+}
+
+int CreateEntityOwnedVoice(gmThread* a_thread, const std::string& a_path,
+                           float a_pan, float a_volume, int a_note,
+                           int a_gateMs = 0, int a_priority = 0x80) {
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    if (!self) return 0;
+    gmMachine& machine = *a_thread->GetMachine();
+    const int voiceId = CreateVoiceNativeWithGate(a_path, a_pan, a_volume,
+                                                   a_note, a_gateMs, a_priority);
+    const float effective = a_volume * EntityAudioGlobalVolume(machine, self);
+    SetVoiceVolumeNative(voiceId, effective);
+    TrackEntityOwnedVoice(machine, self, voiceId, a_volume, effective);
+    return voiceId;
+}
+}
+
+int GM_CDECL gmf_entity_playSound(gmThread* a_thread) {
+    const int count = a_thread->GetNumParams();
+    if (count < 5 || count > 8) return GM_EXCEPTION;
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    if (!self) return GM_EXCEPTION;
+    const int result = PlaySoundNative(a_thread);
+    if (result != GM_OK) return result;
+
+    gmVariable* returned = a_thread->GetTop() - 1;
+    if (!returned || returned->m_type != GM_INT) return GM_OK;
+    gmMachine& machine = *a_thread->GetMachine();
+    const int voiceId = returned->m_value.m_int;
+    const float volume = a_thread->ParamFloatOrInt(4, 1.0f);
+    const float effective = volume * EntityAudioGlobalVolume(machine, self);
+    SetVoiceVolumeNative(voiceId, effective);
+    TrackEntityOwnedVoice(machine, self, voiceId, volume, effective);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_entity_getGlobalVolume(gmThread* a_thread) {
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    if (!self) return GM_EXCEPTION;
+    a_thread->PushFloat(EntityAudioGlobalVolume(*a_thread->GetMachine(), self));
+    return GM_OK;
+}
+
+int GM_CDECL gmf_entity_setGlobalVolume(gmThread* a_thread) {
+    if (a_thread->GetNumParams() < 1) return GM_EXCEPTION;
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    if (!self) return GM_EXCEPTION;
+    SetEntityNativeField(*a_thread->GetMachine(), self,
+        "__nativeAudioGlobalVolume",
+        gmVariable(a_thread->ParamFloatOrInt(0, 1.0f)));
+    // Retail only stores owner +0xe0 here. Existing voices keep their
+    // effective gain until setVoiceVolume is called again.
+    return GM_OK;
+}
+
+int GM_CDECL gmf_entity_getVoiceVolume(gmThread* a_thread) {
+    if (a_thread->GetNumParams() < 1) return GM_EXCEPTION;
+    gmMachine& machine = *a_thread->GetMachine();
+    gmTableObject* record = FindEntityOwnedVoice(machine, EntityStorage(*a_thread->GetThis()),
+        a_thread->Param(0).m_value.m_int);
+    const gmVariable volume = record
+        ? record->Get(&machine, "volume") : gmVariable(0.0f);
+    a_thread->PushFloat(volume.m_type == GM_FLOAT ? volume.m_value.m_float
+        : volume.m_type == GM_INT ? (float)volume.m_value.m_int : 0.0f);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_entity_setVoiceVolume(gmThread* a_thread) {
+    if (a_thread->GetNumParams() < 2) return GM_EXCEPTION;
+    gmMachine& machine = *a_thread->GetMachine();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    const int voiceId = a_thread->Param(0).m_value.m_int;
+    gmTableObject* record = FindEntityOwnedVoice(machine, self, voiceId);
+    if (!record) return GM_OK;
+
+    const float volume = a_thread->ParamFloatOrInt(1, 0.0f);
+    const float effective = volume * EntityAudioGlobalVolume(machine, self);
+    const gmVariable oldEffective = record->Get(&machine, "effective");
+    const float currentEffective = oldEffective.m_type == GM_FLOAT
+        ? oldEffective.m_value.m_float
+        : oldEffective.m_type == GM_INT ? (float)oldEffective.m_value.m_int : 0.0f;
+    if (effective != currentEffective) {
+        SetVoiceVolumeNative(voiceId, effective);
+        record->Set(&machine, "volume", gmVariable(volume));
+        record->Set(&machine, "effective", gmVariable(effective));
+    }
+    return GM_OK;
+}
+
+int GM_CDECL gmf_entity_disownVoice(gmThread* a_thread) {
+    gmMachine& machine = *a_thread->GetMachine();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    if (a_thread->GetNumParams() < 1) {
+        gmTableObject* voices = EntityOwnedAudioVoices(machine, self, false);
+        return self && (!voices || voices->Count() == 0) ? GM_OK : GM_EXCEPTION;
+    }
+    const gmVariable& value = a_thread->Param(0);
+    const int voiceId = value.IsFloat()
+        ? RetailMath::Fctiwz(value.GetFloat()) : value.m_value.m_int;
+    int index = -1;
+    if (!FindEntityOwnedVoice(machine, self, voiceId, &index)) return GM_OK;
+    gmTableObject* voices = EntityOwnedAudioVoices(machine, self, false);
+    const int last = voices->Count() - 1;
+    if (index != last) voices->Set(&machine, index, voices->Get(last));
+    voices->Set(&machine, last, gmVariable::s_null);
+    return GM_OK;
+}
+
 int GM_CDECL gmf_entity_getLimitVolPerc(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) { a_thread->PushFloat(1.0f); return GM_OK; }
     gmVariable v = self->Get(a_thread->GetMachine(), "__limitVolPerc");
     a_thread->PushFloat(v.m_type == GM_FLOAT ? v.m_value.m_float : (v.m_type == GM_INT ? (float)v.m_value.m_int : 1.0f));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_setLimitVolPerc(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1); GM_FLOAT_OR_INT_PARAM(f, 0, 1.0f);
     self->Set(a_thread->GetMachine(), "__limitVolPerc", gmVariable(f));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isOkToRun(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) { a_thread->PushInt(1); return GM_OK; }
     gmMachine& m = *a_thread->GetMachine();
     gmVariable beingEdited = GetEntityNativeField(m, self, "__beingEdited");
@@ -2118,20 +2489,16 @@ int GM_CDECL gmf_entity_isOkToRun(gmThread* a_thread) {
     a_thread->PushInt(ok ? 1 : 0);
     return GM_OK;
 }
-int GM_CDECL gmf_entity_disownVoice(gmThread* a_thread) {
-    (void)a_thread;
-    return GM_OK;
-}
 int GM_CDECL gmf_entity_cppDie(gmThread* a_thread) {
     gmMachine& machine = *a_thread->GetMachine();
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     SetEntityNativeField(machine, self, "__nativePlayerDrawScale", gmVariable(1.0f));
     SetEntityNativeField(machine, self, "__nativePlayerDrawScaleTransition", gmVariable((gmint)1));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_cppRebirth(gmThread* a_thread) {
     gmMachine& machine = *a_thread->GetMachine();
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     SetEntityNativeField(machine, self, "__nativePlayerDrawScale", gmVariable(1.0f));
     SetEntityNativeField(machine, self, "__nativePlayerDrawScaleTransition", gmVariable((gmint)0));
     return GM_OK;
@@ -2164,7 +2531,7 @@ int GM_CDECL gmf_player_testfn(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_forceAudibilityRecalc(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     SetEntityNativeField(*a_thread->GetMachine(), self, "__lastAudibilityTick", gmVariable::s_null);
     return GM_OK;
@@ -2190,7 +2557,7 @@ int EntityScreenCell(gmMachine& m, gmTableObject* self, bool xAxis) {
 }
 
 int GM_CDECL gmf_entity_getAudibilityPerc(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmMachine& m = *a_thread->GetMachine();
     const int tick = GetEngineContext().gameSystem.currentTick;
@@ -2284,13 +2651,13 @@ int GM_CDECL gmf_entity_getAudibilityPerc(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_getCurrentScreenY(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     a_thread->PushInt(EntityScreenCell(*a_thread->GetMachine(), self, false));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isPlayer(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) { a_thread->PushInt(0); return GM_OK; }
     gmVariable v = GetEntityNativeField(*a_thread->GetMachine(), self, "__isPlayer");
     a_thread->PushInt((v.m_type == GM_INT && v.m_value.m_int != 0) ? 1 : 0);
@@ -2302,7 +2669,7 @@ int GM_CDECL gmf_entity_isPlayerRelated(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getCurrentScreenX(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmMachine& m = *a_thread->GetMachine();
     a_thread->PushInt(EntityScreenCell(m, self, true));
@@ -2310,7 +2677,7 @@ int GM_CDECL gmf_entity_getCurrentScreenX(gmThread* a_thread) {
 }
 
 void SetEntityFlag(gmThread* a_thread, const char* a_flag) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return;
     SetEntityNativeField(*a_thread->GetMachine(), self, a_flag, gmVariable((gmint)1));
     if (std::strcmp(a_flag, "__noPhysicsUpdate") == 0)
@@ -2318,7 +2685,7 @@ void SetEntityFlag(gmThread* a_thread, const char* a_flag) {
 }
 
 void RemoveEntityPhysicsContactPairs(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return;
     gmMachine& machine = *a_thread->GetMachine();
     const gmVariable id = GetEntityNativeField(machine, self, "__objectID");
@@ -2344,7 +2711,7 @@ int GM_CDECL gmf_entity_constructorSetIsManual(gmThread*) {
     return GM_EXCEPTION;
 }
 int GM_CDECL gmf_entity_constructorSetManual(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     SetEntityNativeField(*a_thread->GetMachine(), self, "__isManual", gmVariable((gmint)1));
     SetEntityFlag(a_thread, "__noPhysicsUpdate");
@@ -2358,14 +2725,14 @@ int GM_CDECL gmf_entity_constructorSetNoPhysicsUpdate(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_getType(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmVariable v = self->Get(a_thread->GetMachine(), "__typeId");
     a_thread->PushInt(v.m_type == GM_INT ? v.m_value.m_int : 0);
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getTypeName(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     a_thread->Push(self->Get(a_thread->GetMachine(), "__typeName"));
     return GM_OK;
@@ -2380,33 +2747,37 @@ int GM_CDECL gmf_entity_createParticle(gmThread* a_thread) {
     return GM_OK;
 }
 
-// Retail's deleteAllParticles clears the two native ParticleManager lists at
-// GameSystem+0xe5c. The current desktop particle factory always returns null,
-// so there are no locally owned native particles to destroy; keep the method
-// callable while the broader particle-manager API is audited.
-int GM_CDECL gmf_entity_deleteAllParticles(gmThread*) {
-    return GM_OK;
-}
-
 using EntityIteratorFilter = std::function<bool(gmMachine&, const gmVariable&)>;
 void PushEntityListIterator(gmThread* a_thread, std::vector<gmVariable> a_entities,
                             EntityIteratorFilter a_filter = {});
 void AppendCommittedEntityToIterators(gmMachine& a_machine, const gmVariable& a_entity);
 void RemoveEntityFromIterators(const gmVariable& a_entity);
 int GM_CDECL gmf_entity_getAllParticles(gmThread* a_thread) {
-    // The retail getter returns null until the ParticleManager list exists.
     a_thread->PushNull();
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getNumParticles(gmThread* a_thread) {
-    // No local ParticleManager list exists yet, matching retail's null result
-    // for an uninitialized particle manager.
     a_thread->PushNull();
     return GM_OK;
 }
 
+int GM_CDECL gmf_particleManager_getAllParticles(gmThread* a_thread) {
+    PushEntityListIterator(a_thread, {});
+    return GM_OK;
+}
+
+// The PS3 factory returns null for every particle name. Its enqueue helper
+// skips null, leaving the manager's pending and active lists empty.
+gmFunctionEntry s_particleManagerLib[] = {
+    {"createParticle", gmf_entity_createParticle, nullptr},
+    {"getAllParticles", gmf_particleManager_getAllParticles, nullptr},
+    {"getNumParticles", gmf_EM_zeroInt, nullptr},
+    {"flush", gmf_EM_noop, nullptr},
+    {"deleteAllParticles", gmf_EM_noop, nullptr},
+};
+
 int GM_CDECL gmf_entity_isInView(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmMachine& m = *a_thread->GetMachine();
     Renderer* renderer = GetEngineContext().renderer;
@@ -2444,7 +2815,7 @@ int GM_CDECL gmf_entity_isInView(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_isInGameBoard(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmMachine& m = *a_thread->GetMachine();
     float minX = 0, minY = 0, maxX = 0, maxY = 0;
@@ -2460,14 +2831,14 @@ int GM_CDECL gmf_entity_isInGameBoard(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_setIsBoundedToGameBoard(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
     self->Set(a_thread->GetMachine(), "__isBoundedToGameBoard", a_thread->Param(0));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_isBoundedToGameBoard(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmMachine& m = *a_thread->GetMachine();
     gmVariable v = self->Get(&m, "__isBoundedToGameBoard");
@@ -2483,18 +2854,53 @@ int GM_CDECL gmf_entity_playSoundWithMixer(gmThread* a_thread);
 int GM_CDECL gmf_entity_playInstrumentWithMixer(gmThread* a_thread);
 
 int GM_CDECL gmf_entity_setupDrawList(gmThread* a_thread) {
-    int width = 0x400, height = 0x20;
-    if (a_thread->GetNumParams() >= 1) width = (int)a_thread->ParamInt(0, (gmint)width);
-    if (a_thread->GetNumParams() >= 2) height = (int)a_thread->ParamInt(1, (gmint)height);
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    if (!self) return GM_EXCEPTION;
+    const int count = a_thread->GetNumParams();
+    if (count > 2) return GM_EXCEPTION;
+    auto readSize = [a_thread](int index) {
+        const gmVariable& value = a_thread->Param(index);
+        return value.m_type == GM_FLOAT
+            ? static_cast<int>(value.m_value.m_float) : value.m_value.m_int;
+    };
+    const int width = count >= 1 ? readSize(0) : 0x400;
+    const int height = count >= 2 ? readSize(1) : 0x20;
     PushNewDrawList(a_thread, width, height);
+    SetEntityNativeField(*a_thread->GetMachine(), self, "__dynamicDrawList",
+                         *(a_thread->GetTop() - 1));
     return GM_OK;
 }
 int GM_CDECL gmf_entity_setupStaticDrawList(gmThread* a_thread) {
-    return gmf_entity_setupDrawList(a_thread);
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    if (!self) return GM_EXCEPTION;
+    const int count = a_thread->GetNumParams();
+    if (count > 2) return GM_EXCEPTION;
+    auto readSize = [a_thread](int index) {
+        const gmVariable& value = a_thread->Param(index);
+        return value.m_type == GM_FLOAT
+            ? static_cast<int>(value.m_value.m_float) : value.m_value.m_int;
+    };
+    const int width = count >= 1 ? readSize(0) : 0x400;
+    const int height = count >= 2 ? readSize(1) : 0x20;
+    PushNewDrawList(a_thread, width, height);
+    // Retail retains the newly created list on the native entity at +0x18.
+    SetEntityNativeField(*a_thread->GetMachine(), self, "__staticDrawList",
+                         *(a_thread->GetTop() - 1));
+    return GM_OK;
+}
+
+void CacheEntityOnMusicTrigger(gmMachine& a_machine, gmTableObject* a_behavior,
+                               gmTableObject* a_handle) {
+    if (!a_behavior || !a_handle || a_handle == a_behavior) return;
+    const bool hasCallback =
+        a_behavior->Get(&a_machine, "onMusicTrigger").m_type == GM_FUNCTION;
+    a_handle->Set(&a_machine, "onMusicTrigger", hasCallback
+        ? gmVariable(a_machine.AllocFunctionObject(gmf_entity_delegate_onMusicTrigger))
+        : gmVariable::s_null);
 }
 
 int GM_CDECL gmf_entity_refreshFunctionCache(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmMachine& m = *a_thread->GetMachine();
     gmVariable owner = self->Get(&m, "__behaviorOwner");
@@ -2502,12 +2908,7 @@ int GM_CDECL gmf_entity_refreshFunctionCache(gmThread* a_thread) {
         ? (gmTableObject*)m.GetObject(owner.m_value.m_ref) : self;
     gmTableObject* handle = owner.m_type == GM_TABLE
         ? self : PairedEntityTable(m, self);
-    if (handle && handle != behavior) {
-        gmVariable callback = behavior->Get(&m, "onMusicTrigger");
-        handle->Set(&m, "onMusicTrigger", callback.m_type == GM_FUNCTION
-            ? gmVariable(m.AllocFunctionObject(gmf_entity_delegate_onMusicTrigger))
-            : gmVariable(m.AllocFunctionObject(gmf_entity_onMusicTriggerDefault)));
-    }
+    CacheEntityOnMusicTrigger(m, behavior, handle);
     return GM_OK;
 }
 
@@ -2519,7 +2920,7 @@ int GM_CDECL gmf_entity_getVertexShaderParamIndex(gmThread* a_thread) {
     if (nameVar.m_type != GM_STRING || (argc == 2 && a_thread->Param(0).m_type != GM_INT))
         return GM_EXCEPTION;
     gmMachine& machine = *a_thread->GetMachine();
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     const gmVariable typeVar = self->Get(&machine, "__typeName");
     if (typeVar.m_type != GM_STRING) return GM_EXCEPTION;
@@ -2560,7 +2961,8 @@ int GM_CDECL gmf_entity_getVertexShaderParamIndex(gmThread* a_thread) {
 }
 
 void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int a_uid,
-                               const std::string& a_typeName, int a_physicsType) {
+                               const std::string& a_typeName, int a_physicsType,
+                               bool isBehaviorTable = false) {
     // Retail entities start with an unregistered script UID (-1). Their
     // stable native object ID is assigned independently at construction.
     a_table->Set(&a_machine, "__uid", gmVariable((gmint)-1));
@@ -2571,14 +2973,12 @@ void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int
     a_table->Set(&a_machine, "getType", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getType)));
     a_table->Set(&a_machine, "getTypeName", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getTypeName)));
     a_table->Set(&a_machine, "createParticle", gmVariable(a_machine.AllocFunctionObject(gmf_entity_createParticle)));
-    a_table->Set(&a_machine, "deleteAllParticles", gmVariable(a_machine.AllocFunctionObject(gmf_entity_deleteAllParticles)));
+    a_table->Set(&a_machine, "deleteAllParticles", gmVariable(a_machine.AllocFunctionObject(gmf_EM_noop)));
     a_table->Set(&a_machine, "getAllParticles", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getAllParticles)));
     a_table->Set(&a_machine, "getNumParticles", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getNumParticles)));
-    a_table->Set(&a_machine, "getPhysicsData", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getPhysicsData)));
+    if (!isBehaviorTable)
+        a_table->Set(&a_machine, "getPhysicsData", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getPhysicsData)));
     a_table->Set(&a_machine, "refreshFunctionCache", gmVariable(a_machine.AllocFunctionObject(gmf_entity_refreshFunctionCache)));
-    if (a_table->Get(&a_machine, "onMusicTrigger").m_type != GM_FUNCTION)
-        a_table->Set(&a_machine, "onMusicTrigger",
-            gmVariable(a_machine.AllocFunctionObject(gmf_entity_onMusicTriggerDefault)));
     if (a_table->Get(&a_machine, "isAlwaysMusicTriggered").m_type != GM_FUNCTION)
         a_table->Set(&a_machine, "isAlwaysMusicTriggered",
             gmVariable(a_machine.AllocFunctionObject(gmf_entity_delegate_isAlwaysMusicTriggered)));
@@ -2594,7 +2994,6 @@ void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int
     a_table->Set(&a_machine, "getVectorTo", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getVectorTo)));
     a_table->Set(&a_machine, "getRadiansToFace", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getRadiansToFace)));
     a_table->Set(&a_machine, "getVectorToNormalized", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getVectorToNormalized)));
-    a_table->Set(&a_machine, "getWhichSide", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getWhichSide)));
     a_table->Set(&a_machine, "setIsEnabled", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setIsEnabled)));
     a_table->Set(&a_machine, "isEnabled", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isEnabled)));
     a_table->Set(&a_machine, "setIsAutoRemove", gmVariable(a_machine.AllocFunctionObject(gmf_entity_noop)));
@@ -2645,6 +3044,7 @@ void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int
     a_table->Set(&a_machine, "getCurrentScreenX", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getCurrentScreenX)));
     a_table->Set(&a_machine, "isPlayer", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isPlayer)));
     a_table->Set(&a_machine, "isPlayerRelated", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isPlayerRelated)));
+    a_table->Set(&a_machine, "setEditSensorCircle", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setEditSensorCircle)));
     a_table->Set(&a_machine, "setEditSensorBox", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setEditSensorBox)));
     a_table->Set(&a_machine, "getMixerParams", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getMixerParams)));
     a_table->Set(&a_machine, "getMixerID", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getMixerID)));
@@ -2653,6 +3053,10 @@ void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int
     a_table->Set(&a_machine, "setLimitVolPerc", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setLimitVolPerc)));
     a_table->Set(&a_machine, "isOkToRun", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isOkToRun)));
     a_table->Set(&a_machine, "disownVoice", gmVariable(a_machine.AllocFunctionObject(gmf_entity_disownVoice)));
+    a_table->Set(&a_machine, "setGlobalVolume", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setGlobalVolume)));
+    a_table->Set(&a_machine, "getGlobalVolume", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getGlobalVolume)));
+    a_table->Set(&a_machine, "setVoiceVolume", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setVoiceVolume)));
+    a_table->Set(&a_machine, "getVoiceVolume", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getVoiceVolume)));
     a_table->Set(&a_machine, "setIsSauceBase", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setIsSauceBase)));
     a_table->Set(&a_machine, "redrawSauceBase", gmVariable(a_machine.AllocFunctionObject(gmf_entity_redrawSauceBase)));
     a_table->Set(&a_machine, "forceAudibilityRecalc", gmVariable(a_machine.AllocFunctionObject(gmf_entity_forceAudibilityRecalc)));
@@ -2660,11 +3064,12 @@ void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int
     a_table->Set(&a_machine, "isOnCurrentScreen", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isOnCurrentScreen)));
     a_table->Set(&a_machine, "isOnScreen", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isOnScreen)));
     a_table->Set(&a_machine, "initializeScreenExtents", gmVariable(a_machine.AllocFunctionObject(gmf_entity_initializeScreenExtents)));
-    a_table->Set(&a_machine, "playSound", gmVariable(a_machine.AllocFunctionObject(PlaySoundNative)));
+    a_table->Set(&a_machine, "playSound", gmVariable(a_machine.AllocFunctionObject(gmf_entity_playSound)));
     a_table->Set(&a_machine, "playSoundWithMixer", gmVariable(a_machine.AllocFunctionObject(gmf_entity_playSoundWithMixer)));
     a_table->Set(&a_machine, "playInstrumentWithMixer", gmVariable(a_machine.AllocFunctionObject(gmf_entity_playInstrumentWithMixer)));
     a_table->Set(&a_machine, "setIsDeletable", gmVariable(a_machine.AllocFunctionObject(gmf_entity_noop)));
-    a_table->Set(&a_machine, "getObjectID", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getObjectID)));
+    if (!isBehaviorTable)
+        a_table->Set(&a_machine, "getObjectID", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getObjectID)));
     a_table->Set(&a_machine, "getUID", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getUID)));
     a_table->Set(&a_machine, "getDescriptionBits", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getDescriptionBits)));
     a_table->Set(&a_machine, "setDescriptionBits", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setDescriptionBits)));
@@ -2672,7 +3077,8 @@ void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int
     a_table->Set(&a_machine, "getMaxCX", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getMaxCX)));
     a_table->Set(&a_machine, "getMinCY", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getMinCY)));
     a_table->Set(&a_machine, "getMaxCY", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getMaxCY)));
-    a_table->Set(&a_machine, "setUIDData", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setUIDData)));
+    if (!isBehaviorTable)
+        a_table->Set(&a_machine, "setUIDData", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setUIDData)));
     a_table->Set(&a_machine, "loadAnimation", gmVariable(a_machine.AllocFunctionObject(gmf_entity_loadAnimation)));
     a_table->Set(&a_machine, "unloadAnimation", gmVariable(a_machine.AllocFunctionObject(gmf_entity_unloadAnimation)));
     a_table->Set(&a_machine, "unloadAnimationAll", gmVariable(a_machine.AllocFunctionObject(gmf_entity_unloadAnimationAll)));
@@ -2681,7 +3087,6 @@ void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int
     a_table->Set(&a_machine, "isTaggedForDeletion", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isTaggedForDeletion)));
     a_table->Set(&a_machine, "isType", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isType)));
     a_table->Set(&a_machine, "isSameType", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isSameType)));
-    a_table->Set(&a_machine, "callMethod", gmVariable(a_machine.AllocFunctionObject(gmf_callMethodByName)));
     a_table->Set(&a_machine, "isInGameBoard", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isInGameBoard)));
     a_table->Set(&a_machine, "setIsBoundedToGameBoard", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setIsBoundedToGameBoard)));
     a_table->Set(&a_machine, "isBoundedToGameBoard", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isBoundedToGameBoard)));
@@ -2776,7 +3181,7 @@ bool TryAutoLoadEntityScript(gmMachine& a_machine, const std::string& a_typeName
 // ConfigureUnconfiguredEntities (below) and gmf_entity_setIsEnabled (see
 // its own updated header comment) both read.
 int GM_CDECL gmf_entity_configureTrampoline(gmThread* a_thread) {
-    gmTableObject* self = a_thread->ThisTable();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmMachine& m = *a_thread->GetMachine();
     gmVariable orig = self->Get(&m, "__origConfigure");
@@ -2786,7 +3191,7 @@ int GM_CDECL gmf_entity_configureTrampoline(gmThread* a_thread) {
     gmVariable selfVar(self);
     gmCall call;
     gmVariable result = gmVariable::s_null;
-    if (call.BeginTableFunction(&m, "__origConfigure", self, selfVar)) {
+    if (call.BeginTableFunction(&m, "__origConfigure", self, EntityScriptValue(selfVar))) {
         int n = a_thread->GetNumParams();
         for (int i = 0; i < n; ++i) call.AddParam(a_thread->Param(i));
         call.End();
@@ -2832,6 +3237,7 @@ int GM_CDECL gmf_entity_configureTrampoline(gmThread* a_thread) {
 gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_typeName,
                                    int a_uid, int a_physicsType) {
     gmTableObject* handleTable = a_machine.AllocTableObject();
+    handleTable->SetNativeTypeName(a_typeName.empty() ? "ENTITY" : "ENTITYBASE");
     InjectEntityHandleMethods(a_machine, handleTable, a_uid, a_typeName, a_physicsType);
     // Retail-created entities begin disabled; configure/activation enables
     // them after their bodies and level state are ready.
@@ -2849,7 +3255,10 @@ gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_ty
         globalFunc = a_machine.GetGlobals()->Get(&a_machine, a_typeName.c_str());
     }
     if (globalFunc.m_type != GM_FUNCTION) {
-        if (a_typeName.empty()) return handle;
+        if (a_typeName.empty()) {
+            MakeEntityHandle(a_machine, handleTable, EntityKind::Raw);
+            return handle;
+        }
         std::fprintf(stderr, "ENTITYMANAGER: Failed to create entity type \"%s\" (missing local constructor)\n",
                      a_typeName.c_str());
         return gmVariable::s_null;
@@ -2861,10 +3270,13 @@ gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_ty
                      a_typeName.c_str());
         return gmVariable::s_null;
     }
-    call.AddParam(handle);
+    const gmVariable scriptHandle = MakeEntityHandle(a_machine, handleTable, EntityKind::Authored);
+    RootGmVariable(a_machine, scriptHandle);
+    call.AddParam(scriptHandle);
     call.End();
 
     if (!call.DidReturnVariable() || call.GetReturnedVariable().m_type != GM_TABLE) {
+        UnrootGmVariable(a_machine, scriptHandle);
         std::fprintf(stderr, "ENTITYMANAGER: Failed to create entity type \"%s\" (constructor returned no table)\n",
                      a_typeName.c_str());
         return gmVariable::s_null;
@@ -2875,7 +3287,8 @@ gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_ty
     // Dual injection, same reasoning as InjectProcessHandleMethods: real
     // scripts call these on the RETURNED table too (see
     // gmf_entity_getPhysicsData's header comment), not just the handle.
-    InjectEntityHandleMethods(a_machine, table, a_uid, a_typeName, a_physicsType);
+    AttachEntityBehavior(a_machine, scriptHandle, table);
+    InjectEntityHandleMethods(a_machine, table, a_uid, a_typeName, a_physicsType, true);
 
     handleTable->Set(&a_machine, "__behaviorOwner", entityTable);
     // Retail exposes one unified Entity object, so dynamically installed
@@ -2913,13 +3326,10 @@ gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_ty
     }
 
     gmCall ctorCall;
-    if (ctorCall.BeginTableFunction(&a_machine, "constructor", table, entityTable)) {
+    if (ctorCall.BeginTableFunction(&a_machine, "constructor", table, EntityScriptValue(entityTable))) {
         ctorCall.End();
     }
-    if (table->Get(&a_machine, "onMusicTrigger").m_type == GM_FUNCTION) {
-        handleTable->Set(&a_machine, "onMusicTrigger",
-            gmVariable(a_machine.AllocFunctionObject(gmf_entity_delegate_onMusicTrigger)));
-    }
+    CacheEntityOnMusicTrigger(a_machine, table, handleTable);
     // Constructors install their final configure() chain (for example,
     // SauceBase and BaseNotePlant replace it while installing their mixins).
     // Wrapping before constructor() let those assignments overwrite the
@@ -2935,14 +3345,15 @@ gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_ty
 
 gmVariable GetOrCreateDummyEntity(gmMachine& a_machine) {
     auto& registry = Entities();
-    if (registry.dummyEntity.m_type == GM_TABLE &&
+    if (registry.dummyEntity.m_type >= GM_USER &&
         a_machine.GetObject(registry.dummyEntity.m_value.m_ref)) {
         return registry.dummyEntity;
     }
     gmTableObject* table = a_machine.AllocTableObject();
+    table->SetNativeTypeName("ENTITY");
     InjectEntityHandleMethods(a_machine, table, 1, "DummyEntity", 0);
     table->Set(&a_machine, "__dummyEntity", gmVariable((gmint)1));
-    registry.dummyEntity = gmVariable(table);
+    registry.dummyEntity = MakeEntityHandle(a_machine, table, EntityKind::Dummy);
     RootGmVariable(a_machine, registry.dummyEntity);
     StrictCalls::MarkScriptExtensibleNative(a_machine, registry.dummyEntity);
     return registry.dummyEntity;
@@ -2981,7 +3392,7 @@ gmVariable CreateAndQueueEntity(gmMachine& m, const char* typeName,
         if (table && table->Get(&m, "hangTimeUpdate").m_type != GM_FUNCTION)
             table->Set(&m, "hangTimeUpdate", gmVariable(m.AllocFunctionObject(gmf_entity_noop)));
     }
-    RootGmVariable(m, var);
+    RootGmVariable(m, EntityScriptValue(var));
     Entities().pendingCreation.push_back({uid, var});
     gmVariable scriptUid = table->Get(&m, "__uid");
     if (scriptUid.m_type == GM_INT && scriptUid.m_value.m_int != -1)
@@ -3007,7 +3418,7 @@ int GM_CDECL gmf_EM_createEntity(gmThread* a_thread) {
         // factory; a numeric conversion would change GM_FLOAT semantics.
         physicsType = a_thread->Param(1).m_value.m_int;
     }
-    a_thread->Push(CreateAndQueueEntity(m, typeName, physicsType, false));
+    a_thread->Push(EntityScriptValue(CreateAndQueueEntity(m, typeName, physicsType, false)));
     return GM_OK;
 }
 // createEntityAsPlayer's retail native takes zero or one type-name argument;
@@ -3021,14 +3432,14 @@ int GM_CDECL gmf_EM_createEntityAsPlayer(gmThread* a_thread) {
         if (a_thread->Param(0).m_type != GM_STRING) return GM_EXCEPTION;
         typeName = a_thread->ParamString(0, "");
     }
-    a_thread->Push(CreateAndQueueEntity(m, typeName, 0, true));
+    a_thread->Push(EntityScriptValue(CreateAndQueueEntity(m, typeName, 0, true)));
     return GM_OK;
 }
 int GM_CDECL gmf_EM_getEntity(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1); GM_FLOAT_OR_INT_PARAM(uidF, 0, 0.0f);
     int uid = (int)uidF;
     gmVariable* e = FindEntity(uid);
-    if (e) a_thread->Push(*e);
+    if (e) a_thread->Push(EntityScriptValue(*e));
     else a_thread->Push(GetOrCreateDummyEntity(*a_thread->GetMachine()));
     return GM_OK;
 }
@@ -3036,7 +3447,7 @@ int GM_CDECL gmf_EM_getEntityFromUID(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
     const int uid = a_thread->Param(0).m_value.m_int;
     gmVariable* entity = FindEntityByScriptUID(*a_thread->GetMachine(), uid);
-    if (entity) a_thread->Push(*entity); else a_thread->PushNull();
+    if (entity) a_thread->Push(EntityScriptValue(*entity)); else a_thread->PushNull();
     return GM_OK;
 }
 int GM_CDECL gmf_EM_isEntityIDValid(gmThread* a_thread) {
@@ -3091,7 +3502,7 @@ int GM_CDECL gmf_entityListIter_goToNext(gmThread* a_thread) {
 }
 int GM_CDECL gmf_entityListIter_get(gmThread* a_thread) {
     EntityListIterData* it = (EntityListIterData*)a_thread->ThisUserCheckType(g_entityListIterType);
-    if (it && it->index < it->entities.size()) a_thread->Push(it->entities[it->index]);
+    if (it && it->index < it->entities.size()) a_thread->Push(EntityScriptValue(it->entities[it->index]));
     else a_thread->PushNull();
     return GM_OK;
 }
@@ -3352,18 +3763,21 @@ int GM_CDECL gmf_EM_getAllPlayerEntitiesRandomly(gmThread* a_thread) {
         if (player.m_type == GM_INT && player.m_value.m_int != 0)
             players.push_back(e.second);
     }
-    EntityIteratorFilter filter = [](gmMachine& machine, const gmVariable& entity) {
-        if (entity.m_type != GM_TABLE) return false;
-        auto* table = (gmTableObject*)machine.GetObject(entity.m_value.m_ref);
-        gmVariable player = table ? table->Get(&machine, "__isPlayer") : gmVariable::s_null;
-        return player.m_type == GM_INT && player.m_value.m_int != 0;
-    };
-    PushEntityListIterator(a_thread, std::move(players), std::move(filter));
+    std::vector<gmVariable> randomized;
+    randomized.reserve(players.size());
+    while (!players.empty()) {
+        const int last = static_cast<int>(players.size()) - 1;
+        const int pick = GetEngineContext().gameSystem.NextRandomInteger(0, last);
+        randomized.push_back(players[static_cast<size_t>(pick)]);
+        players.erase(players.begin() + pick);
+    }
+    PushEntityListIterator(a_thread, std::move(randomized), {});
     return GM_OK;
 }
 int GM_CDECL gmf_EM_getEntitiesRoughlyWithin(gmThread* a_thread) {
     gmMachine& m = *a_thread->GetMachine();
-    GM_CHECK_NUM_PARAMS(4);
+    const int numParams = a_thread->GetNumParams();
+    if (numParams < 4) return GM_EXCEPTION;
     GM_FLOAT_OR_INT_PARAM(minX, 0, 0.0f);
     GM_FLOAT_OR_INT_PARAM(minY, 1, 0.0f);
     GM_FLOAT_OR_INT_PARAM(maxX, 2, 0.0f);
@@ -3381,6 +3795,17 @@ int GM_CDECL gmf_EM_getEntitiesRoughlyWithin(gmThread* a_thread) {
             auto* table = (gmTableObject*)machine.GetObject(entity.m_value.m_ref);
             return table && EntityOverlapsBox(machine, table, minX, minY, maxX, maxY);
         };
+    if (numParams >= 5) {
+        gmVariable container = a_thread->Param(4);
+        gmUserObject* object = container.m_type == g_entityListIterType
+            ? (gmUserObject*)m.GetObject(container.m_value.m_ref) : nullptr;
+        if (!object || object->m_userType != g_entityListIterType || !object->m_user)
+            return GM_EXCEPTION;
+        EntityListIterData* iterator = (EntityListIterData*)object->m_user;
+        RefillEntityListIterator(iterator, std::move(matches), std::move(filter));
+        a_thread->Push(container);
+        return GM_OK;
+    }
     PushEntityListIterator(a_thread, std::move(matches), std::move(filter));
     return GM_OK;
 }
@@ -3546,7 +3971,7 @@ int GM_CDECL gmf_EM_getRandomEntity(gmThread* a_thread) {
     if (matches.empty()) { a_thread->PushNull(); return GM_OK; }
     const int index = GetEngineContext().gameSystem.NextRandomInteger(
         0, static_cast<int>(matches.size()) - 1);
-    a_thread->Push(*matches[static_cast<size_t>(index)]);
+    a_thread->Push(EntityScriptValue(*matches[static_cast<size_t>(index)]));
     return GM_OK;
 }
 int GM_CDECL gmf_EM_getRandomPlayer(gmThread* a_thread) {
@@ -3560,7 +3985,7 @@ int GM_CDECL gmf_EM_getRandomPlayer(gmThread* a_thread) {
     if (matches.empty()) { a_thread->PushNull(); return GM_OK; }
     const int index = GetEngineContext().gameSystem.NextRandomInteger(
         0, static_cast<int>(matches.size()) - 1);
-    a_thread->Push(*matches[static_cast<size_t>(index)]);
+    a_thread->Push(EntityScriptValue(*matches[static_cast<size_t>(index)]));
     return GM_OK;
 }
 int GM_CDECL gmf_EM_getDummyEntity(gmThread* a_thread) {
@@ -3762,35 +4187,88 @@ gmFunctionEntry s_instrumentLib[] = {
     {"getSampleInfo", gmf_Instrument_getSampleInfo, nullptr},
 };
 
-void ReadMixerPlaybackTail(gmThread* a_thread, int a_minArgs,
-                           float& a_pan, float& a_volume) {
-    a_pan = 0.0f;
-    a_volume = 1.0f;
-    const int count = a_thread->GetNumParams();
-    if (count >= a_minArgs + 1) {
-        a_volume = a_thread->ParamFloatOrInt(a_minArgs, 1.0f);
+float MixerRandomRange(float a_min, float a_max) {
+    const float unit = GetEngineContext().gameSystem.NextRandom01();
+    return a_min + unit * (a_max - a_min);
+}
+
+int RawMixerChannelKey(gmThread* a_thread, int a_index) {
+    return a_thread->Param(a_index).m_value.m_int;
+}
+
+bool GetMixerPlayback(gmThread* a_thread, int a_channelIndex,
+                      int a_modeIndex, int a_scaleIndex, int a_audibilityIndex,
+                      float& a_pan, float& a_volume, int& a_gateMs) {
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    if (!self) return false;
+    gmMachine& machine = *a_thread->GetMachine();
+    gmVariable mixer = self->Get(&machine, "__mixerID");
+    const int mixerID = mixer.m_type == GM_INT ? mixer.m_value.m_int : -1;
+    MixerParamsPtr& record = MixerData()[{mixerID, RawMixerChannelKey(a_thread, a_channelIndex)}];
+    if (!record) record = std::make_shared<MixerParams>();
+
+    float audibility = -1.0f;
+    if (a_audibilityIndex >= 0)
+        audibility = a_thread->ParamFloatOrInt(a_audibilityIndex, -1.0f);
+    if (audibility < 0.0f) {
+        gmCall call;
+        if (call.BeginTableFunction(&machine, "getAudibilityPerc", self, EntityScriptValue(gmVariable(self)))) {
+            call.End();
+            const gmVariable result = call.GetReturnedVariable();
+            audibility = result.m_type == GM_FLOAT ? result.m_value.m_float
+                : result.m_type == GM_INT ? static_cast<float>(result.m_value.m_int) : 0.0f;
+        } else {
+            audibility = 0.0f;
+        }
     }
-    if (count >= a_minArgs + 2) {
-        a_pan = a_thread->ParamFloatOrInt(a_minArgs + 1, 0.0f);
-    }
+    if (!(audibility > 0.0f)) return false;
+
+    a_pan = MixerRandomRange(record->minPan, record->maxPan);
+    const bool muted = a_modeIndex >= 0 &&
+        a_thread->Param(a_modeIndex).m_value.m_int != 0;
+    const float volumeScale = a_scaleIndex >= 0
+        ? a_thread->ParamFloatOrInt(a_scaleIndex, 1.0f) : 1.0f;
+    const float randomVolume = muted
+        ? 0.0f : MixerRandomRange(record->minVol, record->maxVol);
+    const float limit = EntityAudioLimitVolume(machine, self);
+    const float global = EntityAudioGlobalVolume(machine, self);
+    const float scaledRandomVolume = static_cast<float>(
+        static_cast<double>(randomVolume) * static_cast<double>(volumeScale));
+    const float audibleVolume = static_cast<float>(
+        static_cast<double>(audibility) * static_cast<double>(scaledRandomVolume));
+    a_volume = (audibleVolume * limit) * global;
+    const double gateProduct = static_cast<double>(record->gateSteps) *
+        static_cast<double>(GetMainSequencerMsPerStep(machine));
+    a_gateMs = static_cast<int>(gateProduct);
+    return true;
 }
 
 int GM_CDECL gmf_entity_playSoundWithMixer(gmThread* a_thread) {
     const int count = a_thread->GetNumParams();
     if (count < 3 || count > 8) return GM_EXCEPTION;
     GM_STRING_PARAM(path, 1, "");
-    (void)a_thread->ParamInt(0, 0); // mixer channel; routing is not yet audible.
     const int note = (int)a_thread->ParamFloatOrInt(2, 96.0f);
-    float pan, volume;
-    ReadMixerPlaybackTail(a_thread, 4, pan, volume);
-    a_thread->PushInt(CreateVoiceNative(path, pan, volume, note));
+    const int modeIndex = count >= 4 ? 3 : -1;
+    const int scaleIndex = count >= 5 ? 4 : -1;
+    const int audibilityIndex = count >= 6 ? 5 : -1;
+    float pan = 0.0f, volume = 0.0f;
+    int gateMs = 0;
+    if (!GetMixerPlayback(a_thread, 0, modeIndex, scaleIndex,
+                          audibilityIndex, pan, volume, gateMs)) {
+        a_thread->PushInt(0);
+        return GM_OK;
+    }
+    a_thread->PushInt(CreateEntityOwnedVoice(a_thread, path, pan, volume, note,
+                                              gateMs, 0x80));
     return GM_OK;
 }
 
 int GM_CDECL gmf_entity_playInstrumentWithMixer(gmThread* a_thread) {
     const int count = a_thread->GetNumParams();
     if (count < 4 || count > 9) return GM_EXCEPTION;
-    (void)a_thread->ParamInt(0, 0); // mixer channel
+    const int modeIndex = count >= 5 ? 4 : -1;
+    const int scaleIndex = count >= 6 ? 5 : -1;
+    const int audibilityIndex = count >= 7 ? 6 : -1;
     InstrumentData* instrument = (InstrumentData*)a_thread->ParamUserCheckType(1, g_instrumentType);
     if (!instrument) return GM_EXCEPTION;
     const int note = a_thread->ParamInt(2, 0);
@@ -3806,9 +4284,15 @@ int GM_CDECL gmf_entity_playInstrumentWithMixer(gmThread* a_thread) {
         path = instrument->sampleDir + "/" + it->name + "V" + std::to_string(velocity) + "." + instrument->fileType;
         playNote = note - it->note + 48;
     }
-    float pan, volume;
-    ReadMixerPlaybackTail(a_thread, 5, pan, volume);
-    a_thread->PushInt(CreateVoiceNative(path, pan, volume, playNote));
+    float pan = 0.0f, volume = 0.0f;
+    int gateMs = 0;
+    if (!GetMixerPlayback(a_thread, 0, modeIndex, scaleIndex,
+                          audibilityIndex, pan, volume, gateMs)) {
+        a_thread->PushInt(0);
+        return GM_OK;
+    }
+    a_thread->PushInt(CreateEntityOwnedVoice(a_thread, path, pan, volume,
+                                              playNote, gateMs, 0x80));
     return GM_OK;
 }
 
@@ -3816,14 +4300,15 @@ int GM_CDECL gmf_entity_loadAnimation(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
     GM_STRING_PARAM(path, 0, "");
     std::string resolved;
-    auto r = GetEngineContext().fileHelper->Resolve(path);
+    auto r = ResolvePlatformResourcePath(path, 1);
     if (r) resolved = *r;
     else ReportMissingAnimationResource("Entity.loadAnimation", path);
-    gmTableObject* entity = a_thread->ThisTable();
+    gmTableObject* entity = EntityStorage(*a_thread->GetThis());
     gmMachine& machine = *a_thread->GetMachine();
     gmVariable enabled = GetEntityNativeField(machine, entity, "__enabled");
     const bool attachToManager = enabled.m_type == GM_INT && enabled.m_value.m_int != 0;
-    PushNewAnimation(a_thread, resolved, attachToManager);
+    PushNewAnimation(a_thread, resolved, attachToManager, -1,
+                     RetailTextureResizeFactor(1, path));
     gmVariable* result = a_thread->GetTop() - 1;
     if (entity && result && result->m_type >= GM_USER) {
         gmVariable listVar = GetEntityNativeField(machine, entity, "__nativeOwnedAnimations");
@@ -3865,13 +4350,13 @@ int GM_CDECL gmf_entity_unloadAnimation(gmThread* a_thread) {
     gmMachine& machine = *a_thread->GetMachine();
     const gmVariable animation = a_thread->Param(0);
     UnloadAnimation(machine, animation);
-    ForgetEntityAnimation(machine, a_thread->ThisTable(), animation);
+    ForgetEntityAnimation(machine, EntityStorage(*a_thread->GetThis()), animation);
     return GM_OK;
 }
 
 int GM_CDECL gmf_entity_unloadAnimationAll(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(0);
-    gmTableObject* entity = a_thread->ThisTable();
+    gmTableObject* entity = EntityStorage(*a_thread->GetThis());
     if (!entity) return GM_EXCEPTION;
     gmMachine& machine = *a_thread->GetMachine();
     gmVariable listVar = entity->Get(&machine, "__nativeOwnedAnimations");
@@ -3913,10 +4398,10 @@ int GM_CDECL gmf_GAME_CalculateFillVerts(gmThread* a_thread) {
     if (numParams != 2 && numParams != 3) return GM_EXCEPTION;
     gmVariable verticesVar = a_thread->Param(0);
     gmVariable entityVar = a_thread->Param(1);
-    if (verticesVar.m_type != GM_TABLE || entityVar.m_type != GM_TABLE) return GM_OK;
+    if (verticesVar.m_type != GM_TABLE || !EntityStorage(entityVar)) return GM_OK;
     gmMachine& m = *a_thread->GetMachine();
     gmTableObject* vertices = (gmTableObject*)m.GetObject(verticesVar.m_value.m_ref);
-    gmTableObject* entity = (gmTableObject*)m.GetObject(entityVar.m_value.m_ref);
+    gmTableObject* entity = EntityStorage(entityVar);
 
     auto getf = [&](gmTableObject* t, const char* key) -> float {
         gmVariable v = t->Get(&m, key);
@@ -4019,10 +4504,10 @@ int GM_CDECL gmf_GAME_CalculateTriangleFillVerts(gmThread* a_thread) {
     if (a_thread->GetNumParams() != 3) return GM_EXCEPTION;
     gmVariable verticesVar = a_thread->Param(0);
     gmVariable entityVar = a_thread->Param(1);
-    if (verticesVar.m_type != GM_TABLE || entityVar.m_type != GM_TABLE) return GM_OK;
+    if (verticesVar.m_type != GM_TABLE || !EntityStorage(entityVar)) return GM_OK;
     gmMachine& m = *a_thread->GetMachine();
     gmTableObject* vertices = (gmTableObject*)m.GetObject(verticesVar.m_value.m_ref);
-    gmTableObject* entity = (gmTableObject*)m.GetObject(entityVar.m_value.m_ref);
+    gmTableObject* entity = EntityStorage(entityVar);
 
     auto getf = [&](gmTableObject* t, const char* key) -> float {
         gmVariable v = t->Get(&m, key);
@@ -4076,12 +4561,12 @@ int GM_CDECL gmf_GAME_CalculateCurveFillVerts(gmThread* a_thread) {
     if (a_thread->GetNumParams() != 3) return GM_EXCEPTION;
     const gmVariable pointsVar = a_thread->Param(0);
     const gmVariable entityVar = a_thread->Param(1);
-    if (pointsVar.m_type != GM_TABLE || entityVar.m_type != GM_TABLE)
+    if (pointsVar.m_type != GM_TABLE || !EntityStorage(entityVar))
         return GM_OK;
 
     gmMachine& machine = *a_thread->GetMachine();
     auto* points = (gmTableObject*)machine.GetObject(pointsVar.m_value.m_ref);
-    auto* entity = (gmTableObject*)machine.GetObject(entityVar.m_value.m_ref);
+    auto* entity = EntityStorage(entityVar);
     if (!points || !entity) return GM_OK;
     const gmVariable innerVar = points->Get(0);
     const gmVariable outerVar = points->Get(1);
@@ -4201,18 +4686,18 @@ int GM_CDECL gmf_GAME_SetIsUsingSelectionFragmentProgram(gmThread* a_thread) {
     if (!a_thread || a_thread->GetNumParams() < 2) return GM_OK;
     const gmVariable& enabledArg = a_thread->Param(0);
     const gmVariable& entityArg = a_thread->Param(1);
-    if (entityArg.m_type != GM_TABLE) return GM_OK;
 
     gmMachine& machine = *a_thread->GetMachine();
-    auto* entity = static_cast<gmTableObject*>(machine.GetObject(entityArg.m_value.m_ref));
+    auto* entity = EntityStorage(entityArg);
     if (!entity) return GM_OK;
-    const gmVariable drawListArg = entity->Get(&machine, "drawList");
+    const gmVariable drawListArg = GetEntityNativeField(machine, entity, "__dynamicDrawList");
     if (drawListArg.m_type < GM_USER) return GM_OK;
     auto* drawListObject = static_cast<gmUserObject*>(machine.GetObject(drawListArg.m_value.m_ref));
     if (!drawListObject || drawListObject->m_userType != GetDrawListType()) return GM_OK;
     auto* drawList = static_cast<DrawListData*>(drawListObject->m_user);
     if (drawList)
-        drawList->useSelectionFragmentProgram = enabledArg.m_value.m_int != 0;
+        if (drawList->commandBuffer)
+            drawList->commandBuffer->useSelectionFragmentProgram = enabledArg.m_value.m_int != 0;
     return GM_OK;
 }
 
@@ -4459,6 +4944,35 @@ void DrawSauceBaseEntityNative(gmMachine& m, gmTableObject* t, const gmVariable&
     (void)a_entityVar;
 }
 
+void RefreshStaticEntityDrawLists() {
+    gmMachine* machine = GetEngineContext().machine;
+    if (!machine) return;
+    std::vector<DrawListSubmission> lists;
+    const auto drawMap = GetEngineContext().video.drawMapEntities;
+    for (const auto& entry : drawMap) {
+        gmVariable* live = FindEntity(entry.second);
+        if (!live) continue;
+        gmVariable entity = *live;
+        gmTableObject* table = EntityStorage(entity);
+        if (!table) continue;
+        gmVariable invisible = GetEntityNativeField(*machine, table, "__invisible");
+        if (invisible.m_type == GM_INT && invisible.m_value.m_int) continue;
+        gmVariable list = GetEntityNativeField(*machine, table, "__staticDrawList");
+        if (list.m_type != GetDrawListType()) continue;
+        gmCall call;
+        if (call.BeginTableFunction(machine, "drawStatic", table, EntityScriptValue(entity)))
+            call.End();
+        live = FindEntity(entry.second);
+        if (!live || !(table = EntityStorage(*live))) continue;
+        list = GetEntityNativeField(*machine, table, "__staticDrawList");
+        if (list.m_type != GetDrawListType()) continue;
+        gmUserObject* object = list.GetUserObjectSafe();
+        if (object && object->m_user)
+            lists.push_back(CaptureDrawListSubmission(static_cast<DrawListData*>(object->m_user)));
+    }
+    ReplayDrawListsInOrder(lists);
+}
+
 std::vector<int> DrawEntitiesWithNativeDrawHook() {
     std::vector<int> drawn;
     gmMachine* m = GetEngineContext().machine;
@@ -4580,7 +5094,7 @@ std::vector<int> DrawEntitiesWithNativeDrawHook() {
         // doing exactly that -- the tutorial's TutorialMessage glyphs were
         // being emitted with colorMask=0000.
         if (Renderer* rr = GetEngineContext().renderer) rr->SetColourMask(false);
-        if (call.BeginTableFunction(m, "draw", t, entity)) {
+        if (call.BeginTableFunction(m, "draw", t, EntityScriptValue(entity))) {
             call.End();
         }
         // A real drawList instance now records rather than draws
@@ -4644,7 +5158,7 @@ void PreDrawEntitiesWithNativeHook() {
             !PhysicsDataHasBodies(*m, physicsData)) continue;
         if (Renderer* r = GetEngineContext().renderer) r->SetColourMask(false);
         gmCall call;
-        if (call.BeginTableFunction(m, "preDraw", t, entity)) call.End();
+        if (call.BeginTableFunction(m, "preDraw", t, EntityScriptValue(entity))) call.End();
 
         // Entity preDraw uses the same instance drawList as draw(). Replay
         // immediately, before normal entity/player rendering can reset it.
@@ -4682,7 +5196,7 @@ std::vector<int> DrawEntitiesWithNativeDrawAlphaHook() {
         if (invisible.m_type == GM_INT && invisible.m_value.m_int != 0) continue;
         if (!cachedVisibility && !EntityIsOnCurrentScreen(*m, t, true)) continue;
         gmCall call;
-        if (call.BeginTableFunction(m, "drawAlpha", t, entity)) {
+        if (call.BeginTableFunction(m, "drawAlpha", t, EntityScriptValue(entity))) {
             call.End();
         }
         gmVariable* freshVar = FindEntity(id);
@@ -4721,7 +5235,7 @@ void ConfigureUnconfiguredEntities() {
             t->Set(m, "__pendingEnableAfterConfigure", gmVariable((gmint)0));
             gmVariable selfVar(t);
             gmCall enableCall;
-            if (enableCall.BeginTableFunction(m, "setIsEnabled", t, selfVar)) {
+            if (enableCall.BeginTableFunction(m, "setIsEnabled", t, EntityScriptValue(selfVar))) {
                 enableCall.AddParamInt(1);
                 enableCall.End();
             }
@@ -4757,7 +5271,7 @@ void ConfigureUnconfiguredEntities() {
 
         gmVariable selfVar(t);
         gmCall call;
-        if (call.BeginTableFunction(m, "configure", t, selfVar)) {
+        if (call.BeginTableFunction(m, "configure", t, EntityScriptValue(selfVar))) {
             call.AddParam(cdVar);
             call.End();
         }
@@ -4782,7 +5296,7 @@ void ConfigureUnconfiguredEntities() {
             if (shouldUpdate && hasBodies && onCurrentScreen) {
                 t->Set(m, "__pendingEnableAfterConfigure", gmVariable((gmint)0));
                 gmCall enableCall;
-                if (enableCall.BeginTableFunction(m, "setIsEnabled", t, selfVar)) {
+                if (enableCall.BeginTableFunction(m, "setIsEnabled", t, EntityScriptValue(selfVar))) {
                     enableCall.AddParamInt(1);
                     enableCall.End();
                 }
@@ -4924,7 +5438,7 @@ void UpdateEntitiesWithNativeUpdateHook(float a_msElapsed) {
 
         if (hasUpdate) {
             gmCall call;
-            if (call.BeginTableFunction(m, "update", t, e.second)) {
+            if (call.BeginTableFunction(m, "update", t, EntityScriptValue(e.second))) {
                 call.AddParamFloat(a_msElapsed);
                 call.End();
             }
@@ -4954,7 +5468,7 @@ void PostUpdateEntitiesWithNativeHook(float a_msElapsed) {
         if (t->Get(m, "postUpdate").m_type != GM_FUNCTION) continue;
 
         gmCall call;
-        if (call.BeginTableFunction(m, "postUpdate", t, e.second)) {
+        if (call.BeginTableFunction(m, "postUpdate", t, EntityScriptValue(e.second))) {
             call.AddParamFloat(a_msElapsed);
             call.End();
         }
@@ -4976,7 +5490,7 @@ void DispatchKeyEventToEntities(int a_keycode, bool a_isPress) {
         if (t->Get(m, methodName).m_type != GM_FUNCTION) continue;
 
         gmCall call;
-        if (call.BeginTableFunction(m, methodName, t, e.second)) {
+        if (call.BeginTableFunction(m, methodName, t, EntityScriptValue(e.second))) {
             call.AddParamInt(a_keycode);
             call.End();
         }
@@ -4984,6 +5498,8 @@ void DispatchKeyEventToEntities(int a_keycode, bool a_isPress) {
 }
 
 void RegisterEntityBindings(gmMachine& a_machine) {
+    RegisterEntityHandleTypes(a_machine, gmf_entity_getObjectID, gmf_entity_getPhysicsData,
+                              gmf_entity_setUIDData);
     RegisterAnimationBindings(a_machine);
 
     g_instrumentType = a_machine.CreateUserType("Instrument");
@@ -5020,6 +5536,28 @@ void RegisterEntityBindings(gmMachine& a_machine) {
     g_entityListIterType = a_machine.CreateUserType("ENTITYLISTREFCONTAINER");
     a_machine.RegisterTypeLibrary(g_entityListIterType, s_entityListIterLib, sizeof(s_entityListIterLib) / sizeof(s_entityListIterLib[0]));
     a_machine.RegisterUserCallbacks(g_entityListIterType, nullptr, EntityListIterGCDestruct, nullptr);
+
+    const gmType aiHelperType = a_machine.CreateUserType("AIHELPER");
+    static gmFunctionEntry aiHelperLib[] = {
+        {"face", gmf_aiHelper_face, nullptr},
+        {"faceTarget", gmf_aiHelper_faceTarget, nullptr},
+        {"facePos", gmf_aiHelper_facePos, nullptr},
+        {"leadTarget", gmf_aiHelper_leadTarget, nullptr},
+        {"findClosestEntity", gmf_aiHelper_findClosestEntity, nullptr},
+        {"findClosestPlayer", gmf_aiHelper_findClosestPlayer, nullptr},
+        {"getWhichSide", gmf_aiHelper_getWhichSide, nullptr},
+        {"isInFront", gmf_aiHelper_isInFront, nullptr},
+    };
+    a_machine.RegisterTypeLibrary(aiHelperType, aiHelperLib,
+        sizeof(aiHelperLib) / sizeof(aiHelperLib[0]));
+    a_machine.GetGlobals()->Set(&a_machine, "AIHelper",
+        gmVariable(a_machine.AllocUserObject(nullptr, aiHelperType)));
+
+    const gmType particleManagerType = a_machine.CreateUserType("PARTICLEMANAGER");
+    a_machine.RegisterTypeLibrary(particleManagerType, s_particleManagerLib,
+        sizeof(s_particleManagerLib) / sizeof(s_particleManagerLib[0]));
+    a_machine.GetGlobals()->Set(&a_machine, "ParticleManager",
+        gmVariable(a_machine.AllocUserObject(nullptr, particleManagerType)));
 
     a_machine.RegisterLibrary(s_entityManagerLib, sizeof(s_entityManagerLib) / sizeof(s_entityManagerLib[0]), "EntityManager");
 

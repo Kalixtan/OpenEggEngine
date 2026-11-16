@@ -2,7 +2,10 @@
 #include "gmMachine.h"
 #include <string>
 
+void ServiceSaveDataRequests();
+void ShutdownSaveDataRequests();
 void RegisterSaveDataBindings(gmMachine& a_machine);
-gmVariable MakeSaveDataSizeTicket(gmMachine& a_machine, const std::string& a_filename,
-                                  long long a_size, bool a_done = true,
-                                  bool a_error = false, bool a_preserveSize = false);
+bool GetSaveTicketInfo(const gmVariable& ticket, std::string& path, bool& error);
+bool ReadSaveTicketBytes(const gmVariable& ticket, std::string& bytes);
+gmVariable SaveRequestBytes(gmMachine& machine, const std::string& filename,
+                            const std::string& bytes, bool compressed = false);

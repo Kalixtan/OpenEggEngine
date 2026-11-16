@@ -231,10 +231,14 @@ inline float RetailGroundSinCos(float a_angle, bool a_cosine) {
     constexpr float kSinC2 = 0.16666652262210846f;
 
     float angle = a_angle;
-    if (angle < -3.0679686069488525f || angle > 3.0679686069488525f)
+    // The native bounds at 0x41c958 and 0x41c960 are double-precision.
+    if (static_cast<double>(angle) < -40.7 || static_cast<double>(angle) > 40.7)
         angle = RetailGroundRemainder(angle, kTau);
     float quadrantFloat = static_cast<float>(angle * kInvHalfPi);
-    quadrantFloat = quadrantFloat <= kHalf
+    // PS3 FUN_001dd1ac compares the scaled angle with zero (0x1dd248),
+    // then adds +0.5 for positive values or subtracts 0.5 otherwise before
+    // fctiwz. Comparing against +0.5 changes rounding for small positive angles.
+    quadrantFloat = quadrantFloat <= 0.0f
         ? quadrantFloat - kHalf : quadrantFloat + kHalf;
     const int quadrant = static_cast<int>(quadrantFloat);
     const float quadrantAsFloat = static_cast<float>(quadrant);

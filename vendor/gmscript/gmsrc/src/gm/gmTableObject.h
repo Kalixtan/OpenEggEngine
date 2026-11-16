@@ -77,6 +77,10 @@ public:
   // kind so an empty array can still serialize as [] instead of {}.
   inline bool IsJsonArray() const { return m_isJsonArray; }
   inline void SetJsonArray(bool a_isArray) { m_isJsonArray = a_isArray; }
+  // Native handles can use table storage with their own script-visible type name.
+  // The binding supplies a static name. A script copy is an ordinary table.
+  const char * GetNativeTypeName() const { return m_nativeTypeName; }
+  void SetNativeTypeName(const char * a_name) { m_nativeTypeName = a_name; }
   gmTableObject * Duplicate(gmMachine * a_machine);
 
 
@@ -145,6 +149,7 @@ private:
   int m_tableSize;
   int m_slotsUsed;
   bool m_isJsonArray;
+  const char * m_nativeTypeName;
 };
 
 #endif // _GMTABLEOBJECT_H_

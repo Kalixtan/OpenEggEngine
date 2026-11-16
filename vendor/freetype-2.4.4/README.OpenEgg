@@ -1,0 +1,5 @@
+FreeType 2.4.4
+
+Source: https://github.com/freetype/freetype/tree/VER-2-4-4
+The src and include trees are unmodified. CMakeLists.txt is OpenEgg build glue.
+License: docs/FTL.TXT

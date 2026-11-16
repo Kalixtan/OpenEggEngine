@@ -46,6 +46,8 @@ struct Process {
     // constructor's pre-script default is still being checked against PPC.
     float fireThickness = 0.0f;
     bool refreshGroundDrawListsOnChange = false;
+    // EntityRegistration owns TriangleLfo members at +0xbc (amplitude) and
+    // +0xdc (colour); keep their phase, direction, and rate scalar here.
     float fireAmplitudePhase = 0.0f;
     float fireAmplitudeRate = 1.0f;
     float fireAmplitudeScale = 2.0f / 800.0f;

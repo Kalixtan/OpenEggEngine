@@ -1,9 +1,9 @@
 # Test report
 
-Generated: 2026-10-22 00:33 UTC  
-Suite: sequencer  
-Engine: `OpenEgg`  
-Result: **49/49 checks passed (100%); 0 known gaps**
+Generated: 2026-12-14 01:04 UTC
+Suite: sequencer
+Engine: `OpenEgg`
+Result: **50/50 checks passed (100%); 0 known gaps**
 
 Scores count passing test cases. They do not measure total engine completeness. One integration case may count for several functions.
 
@@ -18,6 +18,7 @@ Scores count passing test cases. They do not measure total engine completeness. 
 | Sequencer | Trigger forms | 13 | 13 | 100% |
 | Sequencer | Actions | 6 | 6 | 100% |
 | Sequencer | Sequence conversion | 9 | 9 | 100% |
+| Sequencer | Simulation timer reset | 1 | 1 | 100% |
 
 ## Functions
 
@@ -42,7 +43,7 @@ Scores count passing test cases. They do not measure total engine completeness. 
 | `Sequencer.getCurrentStep16` | 0 | 0 | — | untested |
 | `Sequencer.getMSPerStep` | 4 | 4 | 100% | PASS |
 | `Sequencer.getMSTillNextNoteStep` | 0 | 0 | — | untested |
-| `Sequencer.getMSTillNextStep` | 4 | 4 | 100% | PASS |
+| `Sequencer.getMSTillNextStep` | 5 | 5 | 100% | PASS |
 | `Sequencer.getMSTillNextStep16` | 1 | 1 | 100% | PASS |
 | `Sequencer.getMSTillNextStepAccurate` | 1 | 1 | 100% | PASS |
 | `Sequencer.getNextNotePattern` | 2 | 2 | 100% | PASS |
@@ -54,7 +55,7 @@ Scores count passing test cases. They do not measure total engine completeness. 
 | `Sequencer.getObjectID` | 1 | 1 | 100% | PASS |
 | `Sequencer.getWrappedStep` | 0 | 0 | — | untested |
 | `Sequencer.gotoStep` | 1 | 1 | 100% | PASS |
-| `Sequencer.isPlaying` | 3 | 3 | 100% | PASS |
+| `Sequencer.isPlaying` | 4 | 4 | 100% | PASS |
 | `Sequencer.moveTriggerToFront` | 2 | 2 | 100% | PASS |
 | `Sequencer.restart` | 1 | 1 | 100% | PASS |
 | `Sequencer.setBPM` | 3 | 3 | 100% | PASS |
@@ -140,5 +141,6 @@ Scores count passing test cases. They do not measure total engine completeness. 
 | Sequencer / Sequence conversion | SEQ state three stop | PASS | local check |
 | Sequencer / Sequence conversion | SEQ partial word | PASS | local check |
 | Sequencer / Sequence conversion | SEQ empty packed | PASS | local check |
+| Sequencer / Simulation timer reset | SEQ reset simulation timer | PASS | PS3 Ghidra trace; retail runtime pending |
 
 Known safety differences: retail crashes when moving the final trigger; OpenEgg avoids that. After `clearTriggers()`, OpenEgg keeps a safe copy of the current trigger so existing cursors match retail.

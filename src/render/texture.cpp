@@ -255,7 +255,7 @@ bool Texture::LoadFromFile(const std::string& a_path, Texture& a_out) {
     // chroma-key mask template.
     bool isChromaKeyMask = false;
     float keyR = 0.0f, keyG = 0.0f, keyB = 0.0f;
-    if (channels >= 3 && w > 1 && h > 1) {
+    if (!indexedSource && channels >= 3 && w > 1 && h > 1) {
         auto pixelAt = [&](int x, int y, unsigned char out[3]) {
             const unsigned char* p = data + ((size_t)y * w + x) * channels;
             out[0] = p[0]; out[1] = p[1]; out[2] = p[2];
@@ -324,9 +324,6 @@ bool Texture::LoadFromFile(const std::string& a_path, Texture& a_out) {
     const int potW = w;
     const int potH = h;
     std::vector<unsigned char> rgba((size_t)potW * potH * 4, 0);
-    const unsigned char keyR8 = (unsigned char)(keyR * 255.0f + 0.5f);
-    const unsigned char keyG8 = (unsigned char)(keyG * 255.0f + 0.5f);
-    const unsigned char keyB8 = (unsigned char)(keyB * 255.0f + 0.5f);
     for (int y = 0; y < h; ++y) {
         unsigned char* dstRow = &rgba[(size_t)y * potW * 4];
         const unsigned char* srcRow = data + (size_t)y * w * channels;
@@ -341,16 +338,10 @@ bool Texture::LoadFromFile(const std::string& a_path, Texture& a_out) {
             }
         }
     }
-    // Preserve the decoded template before applying the key. Its mixed edge
-    // entries contain coverage information needed by generated recolouring.
+    // Generated recolouring uses the original decoded pixels as its template.
     std::vector<unsigned char> paletteTemplate;
     if (isChromaKeyMask) {
         paletteTemplate = rgba;
-        for (size_t i = 0; i < (size_t)potW * potH; ++i) {
-            unsigned char* p = &rgba[i * 4];
-            if (p[0] == keyR8 && p[1] == keyG8 && p[2] == keyB8)
-                p[0] = p[1] = p[2] = p[3] = 0;
-        }
     }
 
     // The retail texture constructor selects NEAREST for indexed and low-bit

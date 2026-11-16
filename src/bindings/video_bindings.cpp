@@ -1,6 +1,7 @@
 #include "gmThread.h"
 #include "gmTableObject.h"
 #include "gmStringObject.h"
+#include "savedata_bindings.h"
 #include "video_bindings.h"
 #include "process_base_bindings.h"
 #include "process_handle_bindings.h"
@@ -8,6 +9,7 @@
 #include "video_draw_buffer_bindings.h"
 #include "shape_bindings.h"
 #include "animation_bindings.h"
+#include "entity_handle.h"
 #include "colour_bindings.h"
 #include "physics_body_bindings.h"
 #include "vector2d_bindings.h"
@@ -23,6 +25,7 @@
 #include <filesystem>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <unordered_set>
@@ -187,9 +190,8 @@ int GM_CDECL gmf_setLineWidth(gmThread* a_thread) {
         ? 2.0f
         : RetailRawFloatOrIntArgument(a_thread, 0, 2.0f);
     GetEngineContext().video.lineWidth = w;
-    // Apply the state to the desktop renderer. No Sound Shapes evidence
-    // supports the former deviceWidth/800 scaling rule.
-    if (Renderer* r = GetEngineContext().renderer) r->SetLineWidth(w);
+    // Retail stores this value; the traced DrawList line path does not apply
+    // it to the graphics device.
     return GM_OK;
 }
 int GM_CDECL gmf_setTextShadowSize(gmThread* a_thread) {
@@ -220,13 +222,11 @@ int GM_CDECL gmf_isShouldDrawEntities(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_getScreenWidth(gmThread* a_thread) {
-    a_thread->PushFloat(VideoState::RetailScreenExtent(
-        GetEngineContext().video.numCellsX));
+    a_thread->PushInt(VideoState::RetailScreenWidth);
     return GM_OK;
 }
 int GM_CDECL gmf_getScreenHeight(gmThread* a_thread) {
-    a_thread->PushFloat(VideoState::RetailScreenExtent(
-        GetEngineContext().video.numCellsY));
+    a_thread->PushInt(VideoState::RetailScreenHeight);
     return GM_OK;
 }
 int GM_CDECL gmf_flushStaticSurface(gmThread* a_thread) {
@@ -450,10 +450,8 @@ int GM_CDECL gmf_setInterpolatedColour(gmThread* a_thread) {
 int GM_CDECL gmf_addToDrawMap(gmThread* a_thread) {
     if (a_thread->GetNumParams() < 1) return GM_EXCEPTION;
     const gmVariable& value = a_thread->Param(0);
-    if (value.m_type != GM_TABLE) return GM_EXCEPTION;
     gmMachine* machine = a_thread->GetMachine();
-    gmObject* object = machine->GetObject(value.m_value.m_ref);
-    gmTableObject* table = object ? static_cast<gmTableObject*>(object) : nullptr;
+    gmTableObject* table = EntityHandleStorage(value);
     if (!table) return GM_EXCEPTION;
     const gmVariable id = table->Get(machine, "__objectID");
     if (id.m_type != GM_INT || id.m_value.m_int <= 0) return GM_EXCEPTION;
@@ -464,10 +462,7 @@ int GM_CDECL gmf_addToDrawMap(gmThread* a_thread) {
 int GM_CDECL gmf_removeFromDrawMap(gmThread* a_thread) {
     if (a_thread->GetNumParams() < 1) return GM_EXCEPTION;
     const gmVariable& value = a_thread->Param(0);
-    if (value.m_type != GM_TABLE) return GM_EXCEPTION;
-    gmMachine* machine = a_thread->GetMachine();
-    gmObject* object = machine->GetObject(value.m_value.m_ref);
-    gmTableObject* table = object ? static_cast<gmTableObject*>(object) : nullptr;
+    gmTableObject* table = EntityHandleStorage(value);
     if (!table) return GM_EXCEPTION;
     GetEngineContext().video.drawMapEntities.erase(reinterpret_cast<uintptr_t>(table));
     return GM_OK;
@@ -514,7 +509,7 @@ static std::optional<std::string> ResolvePlatformResourcePathImpl(const char* a_
     return fullPath;
 }
 
-float RetailTextureResizeFactor(int a_area, const std::string& a_path) {
+float RetailTextureResizeFactorImpl(int a_area, const std::string& a_path) {
     const VideoState& video = GetEngineContext().video;
     if (!video.textureResizeOverrideEnabled) {
         if (std::getenv("GE3_TRACE_TEXTURE_FACTOR"))
@@ -558,7 +553,7 @@ int PushTextureForScript(gmThread* a_thread, int a_maxParams) {
         return GM_OK;
     }
     auto lease = MakeTextureResourceLease(handle, area, path);
-    const float resizeFactor = RetailTextureResizeFactor(area, path);
+    const float resizeFactor = RetailTextureResizeFactorImpl(area, path);
     a_thread->Push(MakeTextureHandle(*a_thread->GetMachine(), handle,
                                     std::move(lease), resizeFactor));
     return GM_OK;
@@ -583,7 +578,7 @@ int GM_CDECL gmf_loadTexture(gmThread* a_thread) {
     } else {
         LogTextureFallbackOnce(area, path, "resource-not-found");
     }
-    const float resizeFactor = RetailTextureResizeFactor(area, path);
+    const float resizeFactor = RetailTextureResizeFactorImpl(area, path);
     if (a_thread->GetNumParams() >= 3 && a_thread->Param(2).m_type == GM_TABLE) {
         int w = 0, h = 0;
         if (handle) GetEngineContext().renderer->GetTextureDimensions(handle, w, h);
@@ -606,16 +601,8 @@ int GM_CDECL gmf_loadTextureFromSaveRequest(gmThread* a_thread) {
     std::string path;
     bool requestHasError = false;
     gmVariable request = a_thread->GetNumParams() > 0 ? a_thread->Param(0) : gmVariable();
-    if (request.m_type == GM_TABLE) {
-        gmTableObject* table = (gmTableObject*)machine.GetObject(request.m_value.m_ref);
-        gmVariable filename = table ? table->Get(&machine, "filename") : gmVariable();
-        gmVariable error = table ? table->Get(&machine, "error") : gmVariable();
-        requestHasError = error.m_type == GM_INT && error.m_value.m_int != 0;
-        if (filename.m_type == GM_STRING) {
-            gmStringObject* string = (gmStringObject*)machine.GetObject(filename.m_value.m_ref);
-            if (string) path = string->GetString();
-        }
-    } else if (request.m_type == GM_STRING) {
+    const bool isTicket = GetSaveTicketInfo(request, path, requestHasError);
+    if (!isTicket && request.m_type == GM_STRING) {
         gmStringObject* string = (gmStringObject*)machine.GetObject(request.m_value.m_ref);
         if (string) path = string->GetString();
     }
@@ -624,15 +611,16 @@ int GM_CDECL gmf_loadTextureFromSaveRequest(gmThread* a_thread) {
         a_thread->Push(MakeTextureHandle(machine, EnsureBadTextureFallback()));
         return GM_OK;
     };
-    // Retail tests SAVEREQUEST+0x50 bit 1 before examining the payload. The
-    // synchronous desktop ticket exposes the same state as `error`.
     if (requestHasError) {
         std::fprintf(stderr, "ERROR: loading texture from save request had errors\n");
         return pushFallback();
     }
 
     std::string encoded;
-    if (path.empty() || !SaveData::ReadFile(path, encoded) || encoded.empty()) {
+    const bool haveBytes = isTicket
+        ? ReadSaveTicketBytes(request, encoded)
+        : !path.empty() && SaveData::ReadFile(path, encoded);
+    if (!haveBytes || encoded.empty()) {
         std::fprintf(stderr, "ERROR: loading texture from save request came back with 0 bytes\n");
         return pushFallback();
     }
@@ -791,19 +779,19 @@ int GM_CDECL gmf_Video_setFont(gmThread* a_thread) {
     // desktop loads shipped Russian and CJK fonts for these resource names.
     GM_STRING_PARAM(name, 0, "");
     EngineContext& ctx = GetEngineContext();
-    if (name == "courierFont" && ctx.courierFont) {
+    if (std::strcmp(name, "courierFont") == 0 && ctx.courierFont) {
         ctx.currentFont = ctx.courierFont;
-    } else if (name == "Helvetica_NeueLTCyrillic55_Russian" && ctx.russianFont) {
+    } else if (std::strcmp(name, "Helvetica_NeueLTCyrillic55_Russian") == 0 && ctx.russianFont) {
         ctx.currentFont = ctx.russianFont;
-    } else if (name == "FontJapanese" && ctx.japaneseFont) {
+    } else if (std::strcmp(name, "FontJapanese") == 0 && ctx.japaneseFont) {
         ctx.currentFont = ctx.japaneseFont;
-    } else if (name == "HYTaJa_Korean" && ctx.koreanFont) {
+    } else if (std::strcmp(name, "HYTaJa_Korean") == 0 && ctx.koreanFont) {
         ctx.currentFont = ctx.koreanFont;
-    } else if (name == "FontChineseTrad" && ctx.traditionalChineseFont) {
+    } else if (std::strcmp(name, "FontChineseTrad") == 0 && ctx.traditionalChineseFont) {
         ctx.currentFont = ctx.traditionalChineseFont;
-    } else if (name == "HelveticaNeueLTCom-Lt" && ctx.normalFont) {
+    } else if (std::strcmp(name, "HelveticaNeueLTCom-Lt") == 0 && ctx.normalFont) {
         ctx.currentFont = ctx.normalFont;
-    } else if (name == "HelveticaNeueLTCom-Hv" && ctx.heavyFont) {
+    } else if (std::strcmp(name, "HelveticaNeueLTCom-Hv") == 0 && ctx.heavyFont) {
         ctx.currentFont = ctx.heavyFont;
     }
     return GM_OK;
@@ -1000,6 +988,10 @@ int GM_CDECL gmf_FONTHELPER_SetNormalLargeFont(gmThread* a_thread) {
 int GM_CDECL gmf_defaultNotifyEvent(gmThread*) { return GM_OK; }
 
 } // namespace
+
+float RetailTextureResizeFactor(int a_area, const std::string& a_path) {
+    return RetailTextureResizeFactorImpl(a_area, a_path);
+}
 
 std::optional<std::string> ResolvePlatformResourcePath(const char* a_path, int a_area) {
     return ResolvePlatformResourcePathImpl(a_path, a_area);
