@@ -1,6 +1,7 @@
 #include "gmThread.h"
 #include "mathutil_bindings.h"
 #include "vector2d_bindings.h"
+#include "../core/retail_math.h"
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
@@ -9,6 +10,127 @@
 namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
+constexpr float kTwoPi = 6.28318548202514648438f;
+constexpr float kInvPi = 0.31830987334251403809f;
+
+float WrapRadians(float angle) {
+    float value = std::fmod(angle, kTwoPi);
+    if (value < 0.0f) value += kTwoPi;
+    return value;
+}
+
+float Degrees(float angle) {
+    return (angle * 180.0f) * kInvPi;
+}
+
+int GM_CDECL gmf_ConvertAngleToTWOPIDomain(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    a_thread->PushFloat(WrapRadians(a_thread->ParamFloatOrInt(0, 0.0f)));
+    return GM_OK;
+}
+
+int AngleDegrees(gmThread* a_thread, bool positive) {
+    GM_CHECK_NUM_PARAMS(1);
+    float x, y;
+    if (!GetVector2D(*a_thread->GetMachine(), a_thread->Param(0), x, y)) return GM_EXCEPTION;
+    float angle = std::atan2(y, x);
+    if (positive && angle < 0.0f) angle = (angle + kPi) + kPi;
+    a_thread->PushFloat(Degrees(angle));
+    return GM_OK;
+}
+int GM_CDECL gmf_GetAngleDeg(gmThread* a_thread) { return AngleDegrees(a_thread, false); }
+int GM_CDECL gmf_GetAngleDeg360(gmThread* a_thread) { return AngleDegrees(a_thread, true); }
+
+int GM_CDECL gmf_GetContouredPercentage(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(3);
+    const float x = a_thread->ParamFloatOrInt(0, 0.0f);
+    const float cx = a_thread->ParamFloatOrInt(1, 0.0f);
+    const float cy = a_thread->ParamFloatOrInt(2, 0.0f);
+    if (cx == 0.0f || 1.0f - cx == 0.0f) return GM_EXCEPTION;
+    const float result = x < cx ? (x / cx) * cy
+        : std::fma((x - cx) / (1.0f - cx), 1.0f - cy, cy);
+    a_thread->PushFloat(result);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_GetDegreesBetween(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(2);
+    float x1, y1, x2, y2;
+    gmMachine& machine = *a_thread->GetMachine();
+    if (!GetVector2D(machine, a_thread->Param(0), x1, y1) ||
+        !GetVector2D(machine, a_thread->Param(1), x2, y2)) return GM_EXCEPTION;
+    float angle = std::fabs(std::atan2(y2, x2) - std::atan2(y1, x1));
+    if (angle > kPi) angle = kTwoPi - angle;
+    a_thread->PushFloat(Degrees(angle));
+    return GM_OK;
+}
+
+int RetailInteger(gmThread* a_thread, int index) {
+    const gmVariable value = a_thread->Param(index);
+    return value.m_type == GM_FLOAT ? RetailMath::Fctiwz(value.m_value.m_float) : value.m_value.m_int;
+}
+
+int DecimalDigits(int value) {
+    const std::uint32_t bits = static_cast<std::uint32_t>(value);
+    const std::int32_t magnitude = static_cast<std::int32_t>(value < 0 ? 0u - bits : bits);
+    const float number = static_cast<float>(magnitude);
+    std::uint32_t divisor = 1;
+    int count = 0;
+    float remaining = number;
+    while (RetailMath::Fctiwz(remaining) > 0 && count < 32) {
+        divisor *= 10u;
+        ++count;
+        if (divisor == 0) break;
+        remaining = number / static_cast<float>(static_cast<std::int32_t>(divisor));
+    }
+    return count;
+}
+
+int GM_CDECL gmf_GetNumDigits(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    a_thread->PushInt(DecimalDigits(RetailInteger(a_thread, 0)));
+    return GM_OK;
+}
+
+int GM_CDECL gmf_GetDigitValue(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(2);
+    const int value = RetailInteger(a_thread, 0);
+    const int index = RetailInteger(a_thread, 1);
+    if (index >= DecimalDigits(value)) { a_thread->PushInt(0); return GM_OK; }
+    std::uint32_t divisor = 1;
+    for (int i = 0; i < index; ++i) divisor *= 10u;
+    const std::int32_t power = static_cast<std::int32_t>(divisor);
+    const std::int32_t next = static_cast<std::int32_t>(divisor * 10u);
+    if (power == 0 || next == 0 || (value == INT32_MIN && next == -1)) return GM_EXCEPTION;
+    const std::int32_t remainder = static_cast<std::int32_t>(
+        static_cast<std::uint32_t>(value) - static_cast<std::uint32_t>(value / next) * divisor * 10u);
+    a_thread->PushInt(RetailMath::Fctiwz(static_cast<float>(remainder) / static_cast<float>(power)));
+    return GM_OK;
+}
+
+int GM_CDECL gmf_GetValueInRange(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(3);
+    const float percent = a_thread->ParamFloatOrInt(0, 0.0f);
+    const float lo = a_thread->ParamFloatOrInt(1, 0.0f);
+    const float hi = a_thread->ParamFloatOrInt(2, 0.0f);
+    a_thread->PushFloat(std::fma(hi - lo, percent, lo));
+    return GM_OK;
+}
+
+int GM_CDECL gmf_IsAngleBetween(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(3);
+    const float angle = a_thread->ParamFloatOrInt(0, 0.0f);
+    const float start = a_thread->ParamFloatOrInt(1, 0.0f);
+    const float end = a_thread->ParamFloatOrInt(2, 0.0f);
+    a_thread->PushInt(WrapRadians(angle - start) < WrapRadians(end - start));
+    return GM_OK;
+}
+
+int GM_CDECL gmf_RADTODEG(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    a_thread->PushFloat(Degrees(a_thread->ParamFloatOrInt(0, 0.0f)));
+    return GM_OK;
+}
 
 bool ReadVec2(gmThread* a_thread, int a_param, float& a_x, float& a_y) {
     return GetVector2D(*a_thread->GetMachine(), a_thread->Param(a_param), a_x, a_y);
@@ -352,6 +474,16 @@ int GM_CDECL gmf_CalculateExponentialGrowth(gmThread* a_thread) {
 } // namespace
 
 void RegisterMathUtilBindings(gmMachine& a_machine) {
+    a_machine.RegisterLibraryFunction("MATHUTIL_ConvertAngleToTWOPIDomain", gmf_ConvertAngleToTWOPIDomain);
+    a_machine.RegisterLibraryFunction("MATHUTIL_GetAngleDeg360", gmf_GetAngleDeg360);
+    a_machine.RegisterLibraryFunction("MATHUTIL_GetAngleDeg", gmf_GetAngleDeg);
+    a_machine.RegisterLibraryFunction("MATHUTIL_GetContouredPercentage", gmf_GetContouredPercentage);
+    a_machine.RegisterLibraryFunction("MATHUTIL_GetDegreesBetween", gmf_GetDegreesBetween);
+    a_machine.RegisterLibraryFunction("MATHUTIL_GetDigitValue", gmf_GetDigitValue);
+    a_machine.RegisterLibraryFunction("MATHUTIL_GetNumDigits", gmf_GetNumDigits);
+    a_machine.RegisterLibraryFunction("MATHUTIL_GetValueInRange", gmf_GetValueInRange);
+    a_machine.RegisterLibraryFunction("MATHUTIL_IsAngleBetween", gmf_IsAngleBetween);
+    a_machine.RegisterLibraryFunction("MATHUTIL_RADTODEG", gmf_RADTODEG);
     a_machine.RegisterLibraryFunction("MATHUTIL_GETINRANGE", gmf_GETINRANGE);
     a_machine.RegisterLibraryFunction("MATHUTIL_GETINRANGEI", gmf_GETINRANGEI);
     a_machine.RegisterLibraryFunction("MATHUTIL_DEGTORAD", gmf_DEGTORAD);

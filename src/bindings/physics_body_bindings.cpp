@@ -2199,7 +2199,10 @@ bool PhysicsDataOwnerIsEnabled(gmMachine& a_machine, PhysicsDataObj* a_data) {
         a_data->ownerEntity.m_value.m_ref);
     const gmVariable enabled = owner
         ? owner->Get(&a_machine, "__enabled") : gmVariable::s_null;
-    return enabled.m_type == GM_INT && enabled.m_value.m_int != 0;
+    const gmVariable frozen = owner
+        ? owner->Get(&a_machine, "__nativeFrozen") : gmVariable::s_null;
+    return enabled.m_type == GM_INT && enabled.m_value.m_int != 0 &&
+           !(frozen.m_type == GM_INT && frozen.m_value.m_int != 0);
 }
 
 PhysicsDataObj* ThisData(gmThread* a_thread) {
@@ -4212,6 +4215,45 @@ bool AppendEditSensorBox(gmMachine& a_machine, const gmVariable& a_bodyVar,
                   std::max(a_height * 0.5f, 0.001f),
                   b2Vec2(a_offsetX, a_offsetY), 0.0f);
     return AppendEditSensorShape(a_machine, a_bodyVar, std::move(box));
+}
+
+bool PhysicsDataCanCollide(gmMachine& machine, const gmVariable& a, const gmVariable& b) {
+    auto* first = static_cast<PhysicsDataObj*>(a.GetUserSafe(g_physicsDataType));
+    auto* second = static_cast<PhysicsDataObj*>(b.GetUserSafe(g_physicsDataType));
+    if (!first || !second) return false;
+    for (const auto& av : first->bodies) {
+        PhysicsBodyData* ab = GetBodyData(machine, av);
+        if (!ab || !ab->body) continue;
+        for (b2Fixture* af = ab->body->GetFixtureList(); af; af = af->GetNext()) {
+            for (const auto& bv : second->bodies) {
+                PhysicsBodyData* bb = GetBodyData(machine, bv);
+                if (!bb || !bb->body) continue;
+                for (b2Fixture* bf = bb->body->GetFixtureList(); bf; bf = bf->GetNext()) {
+                    const int32_t ag = GetPhysicsFixtureCollisionGroup(af);
+                    const int32_t bg = GetPhysicsFixtureCollisionGroup(bf);
+                    if (ag != 0 && ag == bg) {
+                        if (ag > 0) return true;
+                        continue;
+                    }
+                    const b2Filter x = af->GetFilterData(), y = bf->GetFilterData();
+                    if ((x.maskBits & y.categoryBits) && (y.maskBits & x.categoryBits)) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void FreezePhysicsDataBodies(gmMachine& machine, const gmVariable& physics) {
+    auto* data = static_cast<PhysicsDataObj*>(physics.GetUserSafe(g_physicsDataType));
+    if (!data) return;
+    for (const auto& value : data->bodies) {
+        PhysicsBodyData* body = GetBodyData(machine, value);
+        if (!body || !body->body) continue;
+        body->body->SetLinearVelocity(b2Vec2_zero);
+        body->body->SetAngularVelocity(0.0f);
+        body->body->SetAwake(false);
+    }
 }
 
 bool PhysicsDataHasBodies(gmMachine& a_machine, const gmVariable& a_physicsDataVar) {

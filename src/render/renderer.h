@@ -25,7 +25,8 @@ public:
 
     // Desktop default; whether this reproduces the retail RSX line width is
     // unverified.
-    static constexpr float kDefaultLineWidth = 1.0f;
+    // Retail initializes its RSX line-width value to 2.
+    static constexpr float kDefaultLineWidth = 2.0f;
 
     enum class ViewMode {
         WorldPerspective,   // setupWorldView
@@ -217,11 +218,12 @@ public:
     // Draws a_count 2D vertices (world-space xy pairs) as a_glPrimitiveMode,
     // tinted by the current colour and untextured. a_z is the Z depth the
     // whole primitive draws at.
-    void DrawPolygon(unsigned int a_glPrimitiveMode, const float* a_xy, int a_count, float a_z = 0.0f);
+    void DrawPolygon(unsigned int a_glPrimitiveMode, const float* a_xy, int a_count, float a_z = 0.0f,
+                     const float* a_vertexZ = nullptr);
     // Execute the statically decoded retail DefaultTrans vertex/color path for
     // untextured retained player shapes. The host matrix remains an adapter.
     void DrawPolygonDefaultTrans(unsigned int a_glPrimitiveMode, const float* a_xy,
-                                 int a_count, float a_z = 0.0f);
+                                 int a_count, float a_z = 0.0f, const float* a_vertexZ = nullptr);
 
     // FireGroundShader2's recovered vertex operation: position.xy += data.xy * amp.
     // The source of retail TEXCOORD0/index 8 is unresolved; callers mark any
@@ -235,7 +237,7 @@ public:
                              bool a_distanceTexture = false,
                              float a_distanceDiscardLevel = 0.45f,
                              float a_distanceSmoothLevel = 0.45f,
-                             int a_textureShaderType = -1);
+                             int a_textureShaderType = -1, const float* a_vertexZ = nullptr);
     // Retail's Palette4bOverlayTrans config draws one shape with a base and
     // overlay animation texture. Coordinates for the overlay use the retail
     // primary/overlay image-size ratio.

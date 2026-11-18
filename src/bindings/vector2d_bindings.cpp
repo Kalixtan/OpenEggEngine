@@ -2,6 +2,7 @@
 #include "vector2d_bindings.h"
 #include "gmStringObject.h"
 #include "../core/process_manager.h"
+#include "../ported_native/ground_math.h"
 #include <cmath>
 #include <random>
 
@@ -66,6 +67,56 @@ int GM_CDECL gmf_realPoint_isZeroVector(gmThread* a_thread) {
     a_thread->PushInt((point->x == 0.0f && point->y == 0.0f) ? 1 : 0);
     return GM_OK;
 }
+// These two PS3 entry points return the GameMonkey exception result directly.
+int GM_CDECL gmf_realPoint_unavailable(gmThread*) {
+    return GM_EXCEPTION;
+}
+
+enum class RealPointOperation { Add, Subtract, Multiply, Divide };
+
+int ApplyRealPointOperation(gmThread* thread, RealPointOperation operation) {
+    auto* point = static_cast<Vector2DData*>(thread->ThisUserCheckType(g_realPointType));
+    if (!point || thread->GetNumParams() < 1) return GM_EXCEPTION;
+    const gmVariable value = thread->Param(0);
+    float x = 0.0f, y = 0.0f;
+    if (value.m_type == GM_FLOAT || value.m_type == GM_INT) {
+        const double scalar = value.m_type == GM_FLOAT
+            ? static_cast<double>(value.m_value.m_float)
+            : static_cast<double>(value.m_value.m_int);
+        if (operation == RealPointOperation::Multiply) {
+            point->x = static_cast<float>(static_cast<double>(point->x) * scalar);
+            point->y = static_cast<float>(static_cast<double>(point->y) * scalar);
+            return GM_EXCEPTION;
+        }
+        if (operation == RealPointOperation::Divide) {
+            if (scalar != 0.0) {
+                point->x = static_cast<float>(static_cast<double>(point->x) / scalar);
+                point->y = static_cast<float>(static_cast<double>(point->y) / scalar);
+            }
+            return GM_EXCEPTION;
+        }
+        x = GroundRenderMath::RetailGroundSinCos(static_cast<float>(scalar), true);
+        y = GroundRenderMath::RetailGroundSinCos(static_cast<float>(scalar), false);
+    } else if (operation == RealPointOperation::Add || operation == RealPointOperation::Subtract) {
+        if (!GetVector2D(*thread->GetMachine(), value, x, y) && !GetRealPoint(value, x, y))
+            return GM_EXCEPTION;
+    } else {
+        return GM_EXCEPTION;
+    }
+    if (operation == RealPointOperation::Add) {
+        point->x += x;
+        point->y += y;
+    } else {
+        point->x -= x;
+        point->y -= y;
+    }
+    return GM_EXCEPTION;
+}
+
+int GM_CDECL gmf_realPoint_plusEquals(gmThread* t) { return ApplyRealPointOperation(t, RealPointOperation::Add); }
+int GM_CDECL gmf_realPoint_minusEquals(gmThread* t) { return ApplyRealPointOperation(t, RealPointOperation::Subtract); }
+int GM_CDECL gmf_realPoint_timesEquals(gmThread* t) { return ApplyRealPointOperation(t, RealPointOperation::Multiply); }
+int GM_CDECL gmf_realPoint_divideEquals(gmThread* t) { return ApplyRealPointOperation(t, RealPointOperation::Divide); }
 int GM_CDECL gmf_getNormalized(gmThread* a_thread) {
     Vector2DData* v = ThisVec2(a_thread); if (!v) return GM_EXCEPTION;
     float len = Length(*v);
@@ -275,6 +326,11 @@ gmFunctionEntry s_vector2DLib[] = {
 gmFunctionEntry s_realPointLib[] = {
     {"length", gmf_realPoint_length, nullptr},
     {"isZeroVector", gmf_realPoint_isZeroVector, nullptr},
+    {"getRef", gmf_realPoint_unavailable, nullptr},
+    {"plusEquals", gmf_realPoint_plusEquals, nullptr},
+    {"minusEquals", gmf_realPoint_minusEquals, nullptr},
+    {"timesEquals", gmf_realPoint_timesEquals, nullptr},
+    {"divideEquals", gmf_realPoint_divideEquals, nullptr},
 };
 
 void GM_CDECL Vector2DGCDestruct(gmMachine* a_machine, gmUserObject* a_object) {
@@ -353,4 +409,5 @@ void RegisterVector2DBindings(gmMachine& a_machine) {
     a_machine.RegisterLibraryFunction("vector2D", gmf_vector2D);
     a_machine.RegisterLibraryFunction("isvector2D", gmf_isvector2D);
     a_machine.RegisterLibraryFunction("MakeRandomDir", gmf_MakeRandomDir);
+    a_machine.RegisterLibraryFunction("REALPOINT_MakeRandomDir", gmf_realPoint_unavailable);
 }

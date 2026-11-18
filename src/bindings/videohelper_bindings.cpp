@@ -250,6 +250,33 @@ int GM_CDECL gmf_VIDEOHELPER_DrawFilledRect(gmThread* a_thread) {
     return GM_OK;
 }
 
+void AppendThickLineVertices(std::vector<float>& out, float x1, float y1,
+                             float x2, float y2, float thickness) {
+    float dx = x2 - x1;
+    float dy = y2 - y1;
+    if (dx == 0.0f && dy == 0.0f) {
+        dx = 1.0f;
+        dy = 1.0f;
+    }
+    const float length = std::sqrt(std::fma(dy, dy, dx * dx));
+    const float directionX = dx / length;
+    const float halfWidth = thickness * 0.5f;
+    const float normalX = -(dy / length * halfWidth);
+
+    // Both PS3 writers store triangles ABC and ACD. Their y offsets use
+    // fused multiply-add/subtract, while the x offset is rounded separately.
+    const float ax = x1 - normalX;
+    const float ay = -std::fma(directionX, halfWidth, -y1);
+    const float bx = x1 + normalX;
+    const float by = std::fma(directionX, halfWidth, y1);
+    const float cx = x2 + normalX;
+    const float cy = std::fma(directionX, halfWidth, y2);
+    const float dxCorner = x2 - normalX;
+    const float dyCorner = -std::fma(directionX, halfWidth, -y2);
+    const float xy[] = {ax, ay, bx, by, cx, cy, ax, ay, cx, cy, dxCorner, dyCorner};
+    out.insert(out.end(), std::begin(xy), std::end(xy));
+}
+
 int GM_CDECL gmf_VIDEOHELPER_DrawThickLine2D(gmThread* a_thread) {
     gmMachine& machine = *a_thread->GetMachine();
     gmUserObject* existing = GM_NUM_PARAMS > 0
@@ -278,29 +305,9 @@ int GM_CDECL gmf_VIDEOHELPER_DrawThickLine2D(gmThread* a_thread) {
         z = a_thread->ParamFloatOrInt(base + 4, 0.0f);
         thickness = a_thread->ParamFloatOrInt(base + 5, 0.0f);
     }
-    float dx = x2 - x1;
-    float dy = y2 - y1;
-    if (dx == 0.0f && dy == 0.0f) {
-        dx = 1.0f;
-        dy = 1.0f;
-    }
-    const float length = std::sqrt(std::fma(dx, dx, dy * dy));
-    const float directionX = dx / length;
-    const float halfWidth = thickness * 0.5f;
-    const float normalX = -(dy / length * halfWidth);
-
-    // Both PS3 writers store triangles ABC and ACD. Their y offsets use
-    // fused multiply-add/subtract, while the x offset is rounded separately.
-    const float ax = x1 - normalX;
-    const float ay = -std::fma(directionX, halfWidth, -y1);
-    const float bx = x1 + normalX;
-    const float by = std::fma(directionX, halfWidth, y1);
-    const float cx = x2 + normalX;
-    const float cy = std::fma(directionX, halfWidth, y2);
-    const float dxCorner = x2 - normalX;
-    const float dyCorner = -std::fma(directionX, halfWidth, -y2);
-    const float xy[] = {ax, ay, bx, by, cx, cy, ax, ay, cx, cy, dxCorner, dyCorner};
-    PushShapeFromVerts(a_thread, kShapeTypeTriangles, xy, 6, z, existing,
+    std::vector<float> xy;
+    AppendThickLineVertices(xy, x1, y1, x2, y2, thickness);
+    PushShapeFromVerts(a_thread, kShapeTypeTriangles, xy.data(), 6, z, existing,
                        /*preserve existing primitive*/ true,
                        /*cached call returns null*/ false);
     return GM_OK;
@@ -314,6 +321,95 @@ void ReadPolygonPoint(gmMachine& machine, const gmVariable& point, float& x, flo
     // Missing keys have zero payload. Host object references have no PS3 address.
     if (point.m_type == GM_FLOAT) x = point.m_value.m_float;
     if (point.m_type == GM_INT) std::memcpy(&x, &point.m_value.m_int, sizeof(x));
+}
+
+int DrawThickRect(gmThread* thread, bool centered) {
+    gmMachine& machine = *thread->GetMachine();
+    gmUserObject* existing = thread->GetNumParams() > 0 ? AsShapeObject(machine, thread->Param(0)) : nullptr;
+    const int base = existing ? 1 : 0;
+    if (thread->GetNumParams() < base + 6) return GM_EXCEPTION;
+    float x1 = thread->ParamFloatOrInt(base, 0), y1 = thread->ParamFloatOrInt(base+1, 0);
+    float x2, y2, z, thickness = thread->ParamFloatOrInt(base+5, 0);
+    if (centered) {
+        z = thread->ParamFloatOrInt(base+2, 0);
+        const float w = thread->ParamFloatOrInt(base+3, 0), h = thread->ParamFloatOrInt(base+4, 0);
+        const float x = x1, y = y1;
+        x1 = -static_cast<float>(static_cast<double>(w) * 0.5 - static_cast<double>(x));
+        y1 = -static_cast<float>(static_cast<double>(h) * 0.5 - static_cast<double>(y));
+        x2 = static_cast<float>(static_cast<double>(x) + static_cast<double>(w) * 0.5);
+        y2 = static_cast<float>(static_cast<double>(y) + static_cast<double>(h) * 0.5);
+    } else {
+        x2 = thread->ParamFloatOrInt(base+2, 0); y2 = thread->ParamFloatOrInt(base+3, 0);
+        z = thread->ParamFloatOrInt(base+4, 0);
+    }
+    std::vector<float> xy;
+    // Retail's uncached helper releases the first three intermediate shapes.
+    if (existing) {
+        AppendThickLineVertices(xy, x1, y1, x2, y1, thickness);
+        AppendThickLineVertices(xy, x2, y1, x2, y2, thickness);
+        AppendThickLineVertices(xy, x2, y2, x1, y2, thickness);
+    }
+    AppendThickLineVertices(xy, x1, y2, x1, y1, thickness);
+    PushShapeFromVerts(thread, kShapeTypeTriangles, xy.data(), static_cast<int>(xy.size()/2), z, existing, true, false, nullptr, true);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_VIDEOHELPER_DrawThickRect(gmThread* thread) { return DrawThickRect(thread, false); }
+int GM_CDECL gmf_VIDEOHELPER_DrawThickRectCentered(gmThread* thread) { return DrawThickRect(thread, true); }
+
+int GM_CDECL gmf_VIDEOHELPER_ShowDisplaySafeAreaSettings(gmThread*) {
+    // The PS3 wrapper calls a native function that immediately returns.
+    return GM_OK;
+}
+
+int GM_CDECL gmf_VIDEOHELPER_DrawLine(gmThread* a_thread) {
+    gmMachine& machine = *a_thread->GetMachine();
+    gmUserObject* existing = GM_NUM_PARAMS > 0 ? AsShapeObject(machine, a_thread->Param(0)) : nullptr;
+    const int base = existing ? 1 : 0;
+    const int count = GM_NUM_PARAMS - base;
+    float x1, y1, x2, y2, z1 = 0.0f, z2 = 0.0f;
+    if (count == 3) {
+        if (!GetVector2D(machine, a_thread->Param(base), x1, y1) ||
+            !GetVector2D(machine, a_thread->Param(base+1), x2, y2)) return GM_EXCEPTION;
+        z1 = z2 = a_thread->ParamFloatOrInt(base+2, 0.0f);
+    } else if (count == 4 || count == 5) {
+        x1 = a_thread->ParamFloatOrInt(base, 0.0f); y1 = a_thread->ParamFloatOrInt(base+1, 0.0f);
+        x2 = a_thread->ParamFloatOrInt(base+2, 0.0f); y2 = a_thread->ParamFloatOrInt(base+3, 0.0f);
+        if (count == 5) z1 = z2 = a_thread->ParamFloatOrInt(base+4, 0.0f);
+    } else if (count == 6) {
+        x1 = a_thread->ParamFloatOrInt(base, 0.0f); y1 = a_thread->ParamFloatOrInt(base+1, 0.0f);
+        z1 = a_thread->ParamFloatOrInt(base+2, 0.0f); x2 = a_thread->ParamFloatOrInt(base+3, 0.0f);
+        y2 = a_thread->ParamFloatOrInt(base+4, 0.0f); z2 = a_thread->ParamFloatOrInt(base+5, 0.0f);
+    } else return GM_EXCEPTION;
+    const float xy[] = {x1, y1, x2, y2};
+    const float depths[] = {z1, z2};
+    PushShapeFromVerts(a_thread, 1, xy, 2, 0.0f, existing, true, false, depths, true, 2);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_VIDEOHELPER_DrawPolygon(gmThread* a_thread) {
+    gmMachine& machine = *a_thread->GetMachine();
+    gmUserObject* existing = GM_NUM_PARAMS > 0 ? AsShapeObject(machine, a_thread->Param(0)) : nullptr;
+    const int base = existing ? 1 : 0;
+    if (GM_NUM_PARAMS < base + 2) return GM_EXCEPTION;
+    gmTableObject* points = a_thread->ParamTable(base);
+    if (!points) return GM_EXCEPTION;
+    const float requested = a_thread->ParamFloatOrInt(base + 1, 0.0f);
+    if (!std::isfinite(requested) || requested > kShapeVertexBudget - 1) return GM_EXCEPTION;
+    const int count = requested > 0.0f ? static_cast<int>(std::ceil(requested)) : 0;
+    const int vertices = count + (existing ? 0 : 1);
+    std::vector<float> xy(static_cast<size_t>(vertices) * 2, 0.0f);
+    for (int index = 0; index < count; ++index)
+        ReadPolygonPoint(machine, points->Get(index), xy[index * 2], xy[index * 2 + 1]);
+    if (!existing && count > 0) {
+        xy[count * 2] = xy[0];
+        xy[count * 2 + 1] = xy[1];
+    }
+    const float z = a_thread->ParamFloatOrInt(base + 2, 0.0f);
+    PushShapeFromVerts(a_thread, kShapeTypeLineStrip, xy.data(), vertices, z, existing,
+                       /*preserve existing primitive*/ true,
+                       /*cached call returns null*/ false, nullptr, true, count);
+    return GM_OK;
 }
 
 int GM_CDECL gmf_VIDEOHELPER_DrawFilledPolygon(gmThread* a_thread) {
@@ -433,7 +529,7 @@ int GM_CDECL gmf_VIDEOHELPER_DrawFilledCircle(gmThread* a_thread) {
 
     const int rimVertexCount = count == base + 5
         ? a_thread->ParamInt(base + 4, 61) : 61;
-    if (rimVertexCount < 2) return GM_EXCEPTION;
+    if (rimVertexCount < 0 || rimVertexCount >= kShapeVertexBudget) return GM_EXCEPTION;
     const float angInc = 6.28318548203f / (float)(rimVertexCount - 1);
     std::vector<float> xy;
     xy.reserve(((size_t)rimVertexCount + 1) * 2);
@@ -448,7 +544,9 @@ int GM_CDECL gmf_VIDEOHELPER_DrawFilledCircle(gmThread* a_thread) {
         ang += angInc;
     }
     PushShapeFromVerts(a_thread, kShapeTypeTriangleFan, xy.data(),
-                       (int)(xy.size() / 2), z, existing);
+                       (int)(xy.size() / 2), z, existing,
+                       /*preserve existing primitive*/ true,
+                       /*cached call returns null*/ false, nullptr, true);
     return GM_OK;
 }
 
@@ -513,29 +611,38 @@ int GM_CDECL gmf_VIDEOHELPER_DrawFilledDonut(gmThread* a_thread) {
     const float tx = a_thread->ParamFloatOrInt(base + 5, 0.0f);
     const float ty = a_thread->ParamFloatOrInt(base + 6, 0.0f);
     int q = (GM_NUM_PARAMS > base + 7) ? (int)a_thread->ParamInt(base + 7, 31) : 31;
-    if (q < 2) q = 31; // avoid a zero divisor; retail default is 31
+    if (q < 0 || q > kShapeVertexBudget / 2) return GM_EXCEPTION;
 
-    const float htx = tx * 0.5f, hty = ty * 0.5f;
+    const float outerX = std::fma(tx, 0.5f, rx);
+    const float outerY = std::fma(ty, 0.5f, ry);
+    const float innerX = -std::fma(tx, 0.5f, -rx);
+    const float innerY = -std::fma(ty, 0.5f, -ry);
     const float angInc = 6.28318530718f / (float)(q - 1);
     std::vector<float> xy;
     xy.reserve((size_t)q * 4);
     float ang = 0.0f;
     for (int i = 0; i < q; ++i) {
-        const float dx = std::cos(ang), dy = std::sin(ang);
-        xy.push_back(x + dx * (rx + htx));
-        xy.push_back(y + dy * (ry + hty));
-        xy.push_back(x + dx * (rx - htx));
-        xy.push_back(y + dy * (ry - hty));
+        const float dx = GroundRenderMath::RetailGroundSinCos(ang, true);
+        const float dy = GroundRenderMath::RetailGroundSinCos(ang, false);
+        xy.push_back(std::fma(dx, outerX, x));
+        xy.push_back(std::fma(dy, outerY, y));
+        xy.push_back(std::fma(dx, innerX, x));
+        xy.push_back(std::fma(dy, innerY, y));
         ang += angInc;
     }
     PushShapeFromVerts(a_thread, kShapeTypeTriangleStrip, xy.data(),
-                       (int)(xy.size() / 2), z, existing);
+                       (int)(xy.size() / 2), z, existing,
+                       /*preserve existing primitive*/ true,
+                       /*cached call returns null*/ false, nullptr, true);
     return GM_OK;
 }
 
 } // namespace
 
 void RegisterVideoHelperBindings(gmMachine& a_machine) {
+    a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawThickRect", gmf_VIDEOHELPER_DrawThickRect);
+    a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawThickRectCentered", gmf_VIDEOHELPER_DrawThickRectCentered);
+    a_machine.RegisterLibraryFunction("VIDEOHELPER_ShowDisplaySafeAreaSettings", gmf_VIDEOHELPER_ShowDisplaySafeAreaSettings);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawFilledRect", gmf_VIDEOHELPER_DrawFilledRect);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawRect", gmf_VIDEOHELPER_DrawRect);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawRectCentered", gmf_VIDEOHELPER_DrawRectCentered);
@@ -543,6 +650,8 @@ void RegisterVideoHelperBindings(gmMachine& a_machine) {
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawFilledRoundedRectCentered", gmf_VIDEOHELPER_DrawFilledRoundedRectCentered);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawFilledHalfRoundedRectCentered", gmf_VIDEOHELPER_DrawFilledHalfRoundedRectCentered);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawThickLine2D", gmf_VIDEOHELPER_DrawThickLine2D);
+    a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawLine", gmf_VIDEOHELPER_DrawLine);
+    a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawPolygon", gmf_VIDEOHELPER_DrawPolygon);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawFilledPolygon", gmf_VIDEOHELPER_DrawFilledPolygon);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawFilledRectCentered", gmf_VIDEOHELPER_DrawFilledRectCentered);
     a_machine.RegisterLibraryFunction("VIDEOHELPER_DrawFilledCircle", gmf_VIDEOHELPER_DrawFilledCircle);

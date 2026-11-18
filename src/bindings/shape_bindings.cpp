@@ -145,6 +145,7 @@ struct ShapeData {
     // at the eventual draw call -- see header comment update below for why
     // this changed from world-space/pre-transformed).
     std::vector<float> verts;
+    std::vector<float> explicitVertexZ;
     // The third through fifth plotVertex values are shader-specific inputs.
     // For example lasers use (angle,y,z,type,width), while DSBounceThing
     // uses (angle,width,height,unused,z). Preserve all three unmodified;
@@ -198,6 +199,8 @@ ShapeData* g_currentShape = nullptr;
 void DrawShapeData(ShapeData* s, bool a_defaultTransVertexOrder = false) {
     int count = (int)(s->verts.size() / 2);
     if (count <= 0) return;
+    const float* vertexZ = s->explicitVertexZ.size() == static_cast<size_t>(count)
+        ? s->explicitVertexZ.data() : nullptr;
     DrawContext& ctx = GetDrawContext();
     static std::vector<float> transformed;
     transformed.resize(s->verts.size());
@@ -323,10 +326,10 @@ void DrawShapeData(ShapeData* s, bool a_defaultTransVertexOrder = false) {
         if (ctx.selectionFragmentProgram) {
             GetEngineContext().renderer->DrawPolygonGradient(
                 s->glMode, transformed.data(), s->colors.data(), nullptr, count,
-                0, ctx.Top().z + s->localZ);
+                0, ctx.Top().z + s->localZ, false, false, 0.45f, 0.45f, -1, vertexZ);
         } else {
             GetEngineContext().renderer->DrawPolygon(
-                s->glMode, transformed.data(), count, ctx.Top().z + s->localZ);
+                s->glMode, transformed.data(), count, ctx.Top().z + s->localZ, vertexZ);
         }
         return;
     }
@@ -370,7 +373,7 @@ void DrawShapeData(ShapeData* s, bool a_defaultTransVertexOrder = false) {
             ctx.Top().z + s->localZ, realUv && s->hasTextureBasedRenderConfig,
             distanceTexture, ctx.distanceTextureDiscardLevel,
             ctx.distanceTextureSmoothLevel,
-            s->hasTextureBasedRenderConfig ? s->textureShaderType : -1);
+            s->hasTextureBasedRenderConfig ? s->textureShaderType : -1, vertexZ);
         return;
     }
     if (tex != 0) {
@@ -390,7 +393,7 @@ void DrawShapeData(ShapeData* s, bool a_defaultTransVertexOrder = false) {
                 tex, ctx.Top().z + s->localZ, s->hasTextureBasedRenderConfig,
                 distanceTexture, ctx.distanceTextureDiscardLevel,
                 ctx.distanceTextureSmoothLevel,
-                s->hasTextureBasedRenderConfig ? s->textureShaderType : -1);
+                s->hasTextureBasedRenderConfig ? s->textureShaderType : -1, vertexZ);
             return;
         }
         std::vector<float> white((size_t)count * 4, 1.0f);
@@ -400,15 +403,15 @@ void DrawShapeData(ShapeData* s, bool a_defaultTransVertexOrder = false) {
             s->glMode, transformed.data(), white.data(), nullptr, count,
             tex, ctx.Top().z + s->localZ, false, distanceTexture,
             ctx.distanceTextureDiscardLevel, ctx.distanceTextureSmoothLevel,
-            s->hasTextureBasedRenderConfig ? s->textureShaderType : -1);
+            s->hasTextureBasedRenderConfig ? s->textureShaderType : -1, vertexZ);
         return;
     }
     if (a_defaultTransVertexOrder) {
         GetEngineContext().renderer->DrawPolygonDefaultTrans(
-            s->glMode, transformed.data(), count, ctx.Top().z + s->localZ);
+            s->glMode, transformed.data(), count, ctx.Top().z + s->localZ, vertexZ);
     } else {
         GetEngineContext().renderer->DrawPolygon(
-            s->glMode, transformed.data(), count, ctx.Top().z + s->localZ);
+            s->glMode, transformed.data(), count, ctx.Top().z + s->localZ, vertexZ);
     }
 }
 
@@ -487,6 +490,7 @@ namespace {
 
 int PlotVertexOn(gmThread* a_thread, ShapeData* s) {
     GM_CHECK_NUM_PARAMS(1);
+    if (a_thread->GetNumParams() > 7) return GM_EXCEPTION;
     float x = 0.0f, y = 0.0f;
     float localZ = 0.0f;
     gmVariable p0 = a_thread->Param(0);
@@ -505,6 +509,12 @@ int PlotVertexOn(gmThread* a_thread, ShapeData* s) {
     if (p0.m_type != g_vector2DType) {
         if (a_thread->GetNumParams() >= 4) { GM_FLOAT_OR_INT_PARAM(value, 3, 0.0f); data3 = value; }
         if (a_thread->GetNumParams() >= 5) { GM_FLOAT_OR_INT_PARAM(value, 4, 0.0f); data4 = value; }
+        if (a_thread->GetNumParams() == 4) {
+            data4 = data3;
+            data3 = localZ;
+            data2 = 0.0f;
+            localZ = 0.0f;
+        }
     }
     // DSBounceThing's body shader takes (angle, halfWidth, halfHeight,
     // unused, z), whereas the laser and rubber-band shaders take z third.
@@ -517,6 +527,7 @@ int PlotVertexOn(gmThread* a_thread, ShapeData* s) {
 
     if (s->needsClearOnNextPlot) {
         s->verts.clear();
+        s->explicitVertexZ.clear();
         s->vertexData.clear();
         s->colors.clear();
         s->uvs.clear();
@@ -525,15 +536,20 @@ int PlotVertexOn(gmThread* a_thread, ShapeData* s) {
         s->needsClearOnNextPlot = false;
     }
     const int argumentCount = a_thread->GetNumParams();
-    const int writeBytes = argumentCount == 1 ? 4 :
-        (argumentCount == 5 ? 20 : 12);
+    const int writeBytes = argumentCount >= 6 ? argumentCount * 4 :
+        (argumentCount == 4 || argumentCount == 5 ? 20 : 12);
     const int64_t writeEnd = static_cast<int64_t>(s->retailBufferWriteOffset) + writeBytes;
     // Retail checks cursor + recordSize < end (strictly less than).
     const bool appendSucceeded = !s->retailBufferLimited ||
         writeEnd < s->retailBufferBytes;
     if (appendSucceeded) {
+        if (s->explicitVertexZ.empty()) {
+            s->explicitVertexZ.assign(s->verts.size() / 2, s->localZ);
+            s->localZ = 0.0f;
+        }
         s->verts.push_back(x);
         s->verts.push_back(y);
+        s->explicitVertexZ.push_back(localZ);
         s->vertexData.push_back(data2);
         s->vertexData.push_back(data3);
         s->vertexData.push_back(data4);
@@ -544,7 +560,7 @@ int PlotVertexOn(gmThread* a_thread, ShapeData* s) {
         s->colors.push_back(cb);
         s->colors.push_back(ca);
         const bool textureUV = p0.m_type != g_vector2DType &&
-            argumentCount >= 5 && s->shaderEntityType.empty();
+            argumentCount >= 4 && s->shaderEntityType.empty();
         s->uvs.push_back(textureUV ? data3 : 0.5f);
         s->uvs.push_back(textureUV ? data4 : 0.5f);
         s->retailBufferWriteOffset += writeBytes;
@@ -553,7 +569,6 @@ int PlotVertexOn(gmThread* a_thread, ShapeData* s) {
         s->retailBufferOverflowed = true;
     }
     ++s->retailVertexCount;
-    s->localZ = localZ;
     return GM_OK;
 }
 
@@ -611,6 +626,7 @@ int GM_CDECL gmf_setAsFilledCircle(gmThread* a_thread) {
     const float angInc = 6.28318530718f / (float)segments;
 
     s->verts.clear();
+    s->explicitVertexZ.clear();
     s->vertexData.clear();
     s->verts.reserve((size_t)(1 + quality) * 2);
     s->verts.push_back(0.0f);
@@ -656,6 +672,7 @@ int GM_CDECL gmf_plotVertices(gmThread* a_thread) {
 
     if (g_currentShape->needsClearOnNextPlot) {
         g_currentShape->verts.clear();
+        g_currentShape->explicitVertexZ.clear();
         g_currentShape->vertexData.clear();
         g_currentShape->colors.clear();
         g_currentShape->uvs.clear();
@@ -758,6 +775,7 @@ gmFunctionEntry s_shapeLib[] = {
         // copies the stored capacity/size word (+0x14) to cursor (+0x0c),
         // and writes -1 to nested record field +4. The allocated buffer stays.
         s->verts.clear();
+        s->explicitVertexZ.clear();
         s->vertexData.clear();
         s->colors.clear();
         s->uvs.clear();
@@ -801,7 +819,8 @@ unsigned int GetShapePrimitiveMode(gmMachine& a_machine,
 
 void PushShapeFromVerts(gmThread* a_thread, int a_shapeType, const float* a_xy,
                         int a_count, float a_z, gmUserObject* a_existing,
-                        bool a_preserveExistingMode, bool a_pushExisting) {
+                        bool a_preserveExistingMode, bool a_pushExisting, const float* a_vertexZ,
+                        bool a_enforceRetailBuffer, int a_nativeCapacity) {
     ShapeData* data;
     if (a_existing) {
         data = (ShapeData*)a_existing->m_user;
@@ -812,12 +831,29 @@ void PushShapeFromVerts(gmThread* a_thread, int a_shapeType, const float* a_xy,
         data->retailShapeType = a_shapeType;
         data->glMode = ToGLMode(a_shapeType);
     }
-    data->capacity = a_count;
+    if (a_enforceRetailBuffer && !data->retailBufferLimited)
+        ConfigureRetailShapeBuffer(data, a_existing ? data->capacity :
+                                   (a_nativeCapacity >= 0 ? a_nativeCapacity : a_count), 0x14);
+    if (!a_existing || !a_enforceRetailBuffer) data->capacity = a_count;
     data->retailVertexCount = a_count;
     data->localZ = a_z;
-    if (a_count > 0) data->verts.assign(a_xy, a_xy + (size_t)a_count * 2);
+    int written = a_count;
+    if (a_enforceRetailBuffer && data->retailBufferLimited) {
+        written = 0;
+        while (written < a_count && static_cast<int64_t>(written + 1) * 12 < data->retailBufferBytes)
+            ++written;
+        if (written < a_count && !data->retailBufferOverflowed) {
+            std::fprintf(stderr, "ERROR: WorkBuffer overflowed\n");
+            data->retailBufferOverflowed = true;
+        }
+        data->retailBufferWriteOffset = written * 12;
+        data->retailVertexStride = 12;
+    }
+    if (written > 0) data->verts.assign(a_xy, a_xy + static_cast<size_t>(written) * 2);
     else data->verts.clear();
     data->vertexData.clear();
+    if (a_vertexZ && written > 0) data->explicitVertexZ.assign(a_vertexZ, a_vertexZ + written);
+    else data->explicitVertexZ.clear();
     // Per-vertex colour/uv stay empty: these shapes carry no gradient and no
     // real UVs, so they draw under the current flat draw colour (the same
     // thing setAsFilledCircle's precomputed ring does).
@@ -891,6 +927,7 @@ gmVariable UpdateNativeOwnedShape(gmMachine& a_machine, gmTableObject* a_owner,
     else
         data->verts.clear();
     data->vertexData.clear();
+    data->explicitVertexZ.clear();
     data->colors.clear();
     data->uvs.clear();
     data->needsClearOnNextPlot = false;

@@ -751,7 +751,7 @@ void SyncEntityNativeFields(gmMachine& a_machine, gmTableObject* a_handle,
     // A factory can set native flags on its handle before returning the
     // behavior table, when the two objects cannot yet mirror one another.
     static const char* keys[] = {
-        "__enabled", "__invisible", "__staticDraw", "__staticDrawList", "__dynamicDrawList", "__editable",
+        "__enabled", "__nativeFrozen", "__invisible", "__staticDraw", "__staticDrawList", "__dynamicDrawList", "__editable",
         "__beingEdited", "__placing", "__alwaysProcessed", "__sauceBase",
         "__noUpdate", "__noPhysicsUpdate", "__noPhysicsCollide", "__isManual", "__isPlayer",
         "__numOffScreensAudible", "__audibilityNeverOnScreen",
@@ -1202,6 +1202,45 @@ gmVariable GetAIEntityPhysics(gmMachine& machine, const gmVariable& value) {
     if (!entity) return gmVariable::s_null;
     const gmVariable physics = entity->Get(&machine, "PhysicsData");
     return physics.m_type == GM_NULL ? entity->Get(&machine, "__physicsData") : physics;
+}
+
+int GM_CDECL gmf_entity_freeze(gmThread* thread) {
+    gmMachine& machine = *thread->GetMachine();
+    if (!EntityStorage(*thread->GetThis())) return GM_EXCEPTION;
+    gmTableObject* self = EntityStorage(*thread->GetThis());
+    SetEntityNativeField(machine, self, "__nativeFrozen", gmVariable((gmint)1));
+    FreezePhysicsDataBodies(machine, GetAIEntityPhysics(machine, *thread->GetThis()));
+    InvalidatePhysicsMovementMembership();
+    gmVariable animationsVar = GetEntityNativeField(machine, self, "__nativeOwnedAnimations");
+    if (animationsVar.m_type == GM_TABLE) {
+        gmTableObject* animations = (gmTableObject*)machine.GetObject(animationsVar.m_value.m_ref);
+        if (animations) {
+            gmTableIterator it;
+            for (gmTableNode* node = animations->GetFirst(it); !animations->IsNull(it); node = animations->GetNext(it)) {
+                if (node && node->m_value.m_type >= GM_USER)
+                    SetAnimationManagerAttached(machine, node->m_value, false);
+            }
+        }
+    }
+    return GM_OK;
+}
+
+int GM_CDECL gmf_entity_forceDraw(gmThread* thread) {
+    gmTableObject* self = EntityStorage(*thread->GetThis());
+    if (!self) return GM_EXCEPTION;
+    gmCall call;
+    if (call.BeginTableFunction(thread->GetMachine(), "draw", self, EntityScriptValue(*thread->GetThis())))
+        call.End();
+    return GM_OK;
+}
+
+int GM_CDECL gmf_entity_isCanCollideWith(gmThread* thread) {
+    if (thread->GetNumParams() < 1) return GM_EXCEPTION;
+    gmMachine& machine = *thread->GetMachine();
+    if (!EntityStorage(*thread->GetThis()) || !EntityStorage(thread->Param(0))) return GM_EXCEPTION;
+    thread->PushInt(PhysicsDataCanCollide(machine, GetAIEntityPhysics(machine, *thread->GetThis()),
+                                          GetAIEntityPhysics(machine, thread->Param(0))) ? 1 : 0);
+    return GM_OK;
 }
 
 struct AIEntityPair {
@@ -1657,6 +1696,7 @@ int GM_CDECL gmf_entity_setIsEnabled(gmThread* a_thread) {
             SetEntityNativeField(machine, self, "__pendingEnableAfterConfigure",
                                  gmVariable((gmint)0));
     }
+    SetEntityNativeField(machine, self, "__nativeFrozen", gmVariable((gmint)0));
     SetEntityNativeField(*a_thread->GetMachine(), self, "__enabled", gmVariable((gmint)(flag ? 1 : 0)));
     InvalidatePhysicsMovementMembership();
     // EntityBase.configure() calls setIsEnabled() after rebuilding bodies.
@@ -2990,6 +3030,9 @@ void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int
             gmVariable(a_machine.AllocFunctionObject(gmf_entity_getMainBody)));
     a_table->Set(&a_machine, "getEntityCreationPos", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getEntityCreationPos)));
     a_table->Set(&a_machine, "setEntityCreationPos", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setEntityCreationPos)));
+    a_table->Set(&a_machine, "freeze", gmVariable(a_machine.AllocFunctionObject(gmf_entity_freeze)));
+    a_table->Set(&a_machine, "forceDraw", gmVariable(a_machine.AllocFunctionObject(gmf_entity_forceDraw)));
+    a_table->Set(&a_machine, "isCanCollideWith", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isCanCollideWith)));
     a_table->Set(&a_machine, "getDistanceTo", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getDistanceTo)));
     a_table->Set(&a_machine, "getVectorTo", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getVectorTo)));
     a_table->Set(&a_machine, "getRadiansToFace", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getRadiansToFace)));
@@ -5434,7 +5477,8 @@ void UpdateEntitiesWithNativeUpdateHook(float a_msElapsed) {
                 }
             }
         }
-        if (markedNoUpdate || !isEnabled) continue;
+        gmVariable frozen = t->Get(m, "__nativeFrozen");
+        if (markedNoUpdate || !isEnabled || (frozen.m_type == GM_INT && frozen.m_value.m_int != 0)) continue;
 
         if (hasUpdate) {
             gmCall call;
@@ -5459,7 +5503,9 @@ void PostUpdateEntitiesWithNativeHook(float a_msElapsed) {
         gmTableObject* t = (gmTableObject*)m->GetObject(e.second.m_value.m_ref);
         if (!t) continue;
         gmVariable noUpdate = t->Get(m, "__noUpdate");
-        if (noUpdate.m_type == GM_INT && noUpdate.m_value.m_int != 0) continue;
+        gmVariable frozen = t->Get(m, "__nativeFrozen");
+        if ((noUpdate.m_type == GM_INT && noUpdate.m_value.m_int != 0) ||
+            (frozen.m_type == GM_INT && frozen.m_value.m_int != 0)) continue;
         // Same recovered enabled-tree membership as update: retail's entity
         // callback dispatcher does not invoke postUpdate on disabled entities
         // just because their PhysicsData still owns bodies.

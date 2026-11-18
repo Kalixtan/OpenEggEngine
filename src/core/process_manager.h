@@ -32,6 +32,9 @@ struct Process {
     };
     int id = 0;
     std::string name;
+    // Platformer_Main initializes these native grid dimensions at creation.
+    int numCellsX = 16;
+    int numCellsY = 9;
     // Retail PROCESS.isHasErrors reads the native error-state byte at +0x38
     // through vtable slot +0x70. The desktop currently raises process errors
     // through the VM log, so this remains clear unless a future traced path

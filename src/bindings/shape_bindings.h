@@ -40,7 +40,10 @@ int GM_CDECL gmf_Shape_endShapeCurrent(gmThread* a_thread);
 void PushShapeFromVerts(gmThread* a_thread, int a_shapeType, const float* a_xy,
                         int a_count, float a_z, gmUserObject* a_existing,
                         bool a_preserveExistingMode = false,
-                        bool a_pushExisting = true);
+                        bool a_pushExisting = true,
+                        const float* a_vertexZ = nullptr,
+                        bool a_enforceRetailBuffer = false,
+                        int a_nativeCapacity = -1);
 
 // Allocates a retained VMSHAPE from native geometry with explicit per-vertex
 // UVs. Used by AnimationModule's retail FSA default-layout shape builder.

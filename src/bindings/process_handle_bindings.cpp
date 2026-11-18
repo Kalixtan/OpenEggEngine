@@ -557,6 +557,22 @@ int GM_CDECL gmf_getTable(gmThread* a_thread) {
     return GM_OK;
 }
 
+int GM_CDECL gmf_getNumCellsX(gmThread* a_thread) {
+    gmTableObject* self = ThisHandleTable(a_thread);
+    Process* process = self ? LookupProcess(a_thread, self) : nullptr;
+    if (!process) return GM_EXCEPTION;
+    a_thread->PushInt(process->numCellsX);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_getNumCellsY(gmThread* a_thread) {
+    gmTableObject* self = ThisHandleTable(a_thread);
+    Process* process = self ? LookupProcess(a_thread, self) : nullptr;
+    if (!process) return GM_EXCEPTION;
+    a_thread->PushInt(process->numCellsY);
+    return GM_OK;
+}
+
 int GM_CDECL gmf_getScreenWidth(gmThread* a_thread) {
     a_thread->PushFloat(16.0f * 0.61f * 2.0f * 2.0f);
     return GM_OK;
@@ -688,6 +704,8 @@ void InjectProcessHandleMethods(gmMachine& a_machine, gmTableObject* a_table, in
     if (shaderOwner && shaderOwner->name == "Platformer_Main") {
         a_table->Set(&a_machine, "SOUNDPREVIEW_SHADERID", gmVariable((gmint)0));
         setNativeIfMissing("getShader", gmf_process_getShader);
+        setNativeIfMissing("getNumCellsX", gmf_getNumCellsX);
+        setNativeIfMissing("getNumCellsY", gmf_getNumCellsY);
     }
     setNativeIfMissing("refreshFunctionCache",
         gmf_process_refreshFunctionCache);

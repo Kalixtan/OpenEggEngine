@@ -202,7 +202,8 @@ static int GM_CDECL gmfStringCompare(gmThread * a_thread)
     otherStr = a_thread->ParamString(0);
   }
 
-  a_thread->PushInt(strcmp(thisStr, otherStr));
+  const int result = strcmp(thisStr, otherStr);
+  a_thread->PushInt((result > 0) - (result < 0));
   return GM_OK;
 }
 
@@ -220,7 +221,8 @@ static int GM_CDECL gmfStringCompareNoCase(gmThread * a_thread)
     otherStr = a_thread->ParamString(0);
   }
 
-  a_thread->PushInt(_gmstricmp(thisStr, otherStr));
+  const int result = _gmstricmp(thisStr, otherStr);
+  a_thread->PushInt((result > 0) - (result < 0));
   return GM_OK;
 }
 

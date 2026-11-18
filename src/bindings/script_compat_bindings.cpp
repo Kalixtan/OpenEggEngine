@@ -12,29 +12,129 @@
 #include <cmath>
 #include <string>
 #include <vector>
+#include <random>
+#include <cstdint>
 
 
 namespace {
+struct RandomState {
+    explicit RandomState(std::uint32_t value) : seed(value), generator(value) {}
+    std::uint32_t seed;
+    std::mt19937 generator;
+    bool hasGaussian = false;
+    float gaussian = 0.0f;
+};
+gmType g_randomType = -1;
+RandomState g_globalRandom{1};
+
+float RandomUnit(RandomState& state) {
+    return static_cast<float>(state.generator()) * 0x1p-32f;
+}
+
+float RandomRange(RandomState& state, float lo, float hi) {
+    return std::fma(RandomUnit(state), hi - lo, lo);
+}
+
+int RandomInteger(RandomState& state, int lo, int hi) {
+    const std::uint32_t span = static_cast<std::uint32_t>(hi) - static_cast<std::uint32_t>(lo) + 1u;
+    const float offset = RandomUnit(state) * static_cast<float>(static_cast<std::int32_t>(span));
+    if (!std::isfinite(offset) || offset >= 2147483648.0f || offset < -2147483648.0f)
+        return static_cast<std::int32_t>(static_cast<std::uint32_t>(lo) + 0x80000000u);
+    return static_cast<std::int32_t>(static_cast<std::uint32_t>(lo) + static_cast<std::uint32_t>(static_cast<std::int32_t>(offset)));
+}
+
+RandomState* ThisRandom(gmThread* thread) {
+    return static_cast<RandomState*>(thread->ThisUserCheckType(g_randomType));
+}
+
+int GM_CDECL gmf_randomConstructor(gmThread* thread) {
+    if (thread->GetNumParams() > 1) return GM_EXCEPTION;
+    const std::uint32_t seed = thread->GetNumParams()
+        ? static_cast<std::uint32_t>(thread->Param(0).m_value.m_int) : 1u;
+    thread->PushNewUser(new RandomState(seed), g_randomType);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_randomOriginalSeed(gmThread* thread) {
+    RandomState* state = ThisRandom(thread);
+    if (!state) return GM_EXCEPTION;
+    thread->PushInt(static_cast<std::int32_t>(state->seed));
+    return GM_OK;
+}
+
+int GM_CDECL gmf_randomNext(gmThread* thread) {
+    RandomState* state = ThisRandom(thread);
+    if (!state) return GM_EXCEPTION;
+    if (thread->GetNumParams() == 0) thread->PushFloat(RandomUnit(*state));
+    else if (thread->GetNumParams() == 2) {
+        const float lo = thread->ParamFloatOrInt(0, 0.0f);
+        const float hi = thread->ParamFloatOrInt(1, 0.0f);
+        thread->PushFloat(RandomRange(*state, lo, hi));
+    } else return GM_EXCEPTION;
+    return GM_OK;
+}
+
+int GM_CDECL gmf_randomNextInt(gmThread* thread) {
+    RandomState* state = ThisRandom(thread);
+    if (!state || thread->GetNumParams() < 2) return GM_EXCEPTION;
+    const int lo = thread->Param(0).m_value.m_int;
+    const int hi = thread->Param(1).m_value.m_int;
+    thread->PushFloat(static_cast<float>(RandomInteger(*state, lo, hi)));
+    return GM_OK;
+}
+
+int GM_CDECL gmf_randomNextGaussian(gmThread* thread) {
+    RandomState* state = ThisRandom(thread);
+    if (!state || thread->GetNumParams() < 2) return GM_EXCEPTION;
+    const float mean = thread->ParamFloatOrInt(0, 0.0f);
+    const float deviation = thread->ParamFloatOrInt(1, 0.0f);
+    float sample;
+    if (state->hasGaussian) {
+        sample = state->gaussian;
+        state->hasGaussian = false;
+    } else {
+        float x, y, square;
+        do {
+            x = std::fma(RandomUnit(*state), 2.0f, -1.0f);
+            y = std::fma(RandomUnit(*state), 2.0f, -1.0f);
+            square = std::fma(x, x, y * y);
+        } while (square >= 1.0f);
+        const float scale = std::sqrt(static_cast<float>(-2.0f * std::log(static_cast<double>(square))) / square);
+        sample = scale * x;
+        state->gaussian = scale * y;
+        state->hasGaussian = true;
+    }
+    thread->PushFloat(std::fma(deviation, sample, mean));
+    return GM_OK;
+}
+
+void GM_CDECL RandomGCDestruct(gmMachine*, gmUserObject* object) {
+    delete static_cast<RandomState*>(object->m_user);
+}
+
+gmFunctionEntry s_randomMethods[] = {
+    {"getOriginalSeed", gmf_randomOriginalSeed, nullptr},
+    {"getNext", gmf_randomNext, nullptr},
+    {"getNextInt", gmf_randomNextInt, nullptr},
+    {"getNextGaussian", gmf_randomNextGaussian, nullptr},
+};
+
 float Random01() {
-    return (float)rand() / (float)RAND_MAX;
+    return RandomUnit(g_globalRandom);
 }
 } // namespace
 
 int GM_CDECL gmf_RANDOM_GetRandomReal(gmThread* a_thread) {
     int n = a_thread->GetNumParams();
-    if (n >= 2) {
+    if (n == 2) {
         // Two-parameter form: (lo, hi)
         GM_FLOAT_OR_INT_PARAM(lo, 0, 0.0f);
         GM_FLOAT_OR_INT_PARAM(hi, 1, 1.0f);
-        a_thread->PushFloat(lo + (hi - lo) * Random01());
-    } else if (n >= 1) {
-        // One-parameter form: (hi) -- lo=0
-        GM_FLOAT_OR_INT_PARAM(hi, 0, 1.0f);
-        a_thread->PushFloat(hi * Random01());
-    } else {
+        a_thread->PushFloat(RandomRange(g_globalRandom, lo, hi));
+    } else if (n == 0) {
         // Zero-parameter form: random [0, 1)
         a_thread->PushFloat(Random01());
-    }
+    } else return GM_EXCEPTION;
     return GM_OK;
 }
 
@@ -43,13 +143,15 @@ int GM_CDECL gmf_RANDOM_GetRandomInteger(gmThread* a_thread) {
     GM_FLOAT_OR_INT_PARAM(lo, 0, 0.0f);
     GM_FLOAT_OR_INT_PARAM(hi, 1, 0.0f);
     int ilo = (int)lo, ihi = (int)hi;
-    if (ihi < ilo) std::swap(ilo, ihi);
-    int range = ihi - ilo + 1;
-    a_thread->PushInt(ilo + (range > 0 ? (std::rand() % range) : 0));
+    a_thread->PushInt(RandomInteger(g_globalRandom, ilo, ihi));
     return GM_OK;
 }
 int GM_CDECL gmf_RANDOM_GetRandomBoolean(gmThread* a_thread) {
-    a_thread->PushInt((std::rand() % 2) ? 1 : 0);
+    a_thread->PushInt((g_globalRandom.generator() & 0x10u) == 0u);
+    return GM_OK;
+}
+int GM_CDECL gmf_RANDOM_GetRandomSign(gmThread* thread) {
+    thread->PushFloat((g_globalRandom.generator() & 0x80000000u) ? -1.0f : 1.0f);
     return GM_OK;
 }
 
@@ -589,6 +691,12 @@ int GM_CDECL gmf_drawTexture(gmThread* a_thread) {
 
 void RegisterScriptCompatBindings(gmMachine& a_machine) {
     // Global random functions
+    g_globalRandom = RandomState{1};
+    g_randomType = a_machine.CreateUserType("RANDOM");
+    a_machine.RegisterTypeLibrary(g_randomType, s_randomMethods, sizeof(s_randomMethods) / sizeof(s_randomMethods[0]));
+    a_machine.RegisterUserCallbacks(g_randomType, nullptr, RandomGCDestruct, nullptr);
+    a_machine.RegisterLibraryFunction("RANDOM", gmf_randomConstructor);
+    a_machine.RegisterLibraryFunction("RANDOM_GetRandomSign", gmf_RANDOM_GetRandomSign);
     a_machine.GetGlobals()->Set(&a_machine, "RANDOM_GetRandomReal",
         gmVariable(a_machine.AllocFunctionObject(gmf_RANDOM_GetRandomReal)));
     a_machine.GetGlobals()->Set(&a_machine, "RANDOM_GetRandomInteger",

@@ -1587,7 +1587,7 @@ void Renderer::DrawTexturedQuad(float a_x0, float a_y0, float a_x1, float a_y1,
     glActiveTexture((GLenum)previousActiveTexture);
 }
 
-void Renderer::DrawPolygon(unsigned int a_glPrimitiveMode, const float* a_xy, int a_count, float a_z) {
+void Renderer::DrawPolygon(unsigned int a_glPrimitiveMode, const float* a_xy, int a_count, float a_z, const float* a_vertexZ) {
     if (a_count <= 0) return;
 
     const float* xy = a_xy;
@@ -1613,15 +1613,15 @@ void Renderer::DrawPolygon(unsigned int a_glPrimitiveMode, const float* a_xy, in
 
     glBegin(a_glPrimitiveMode);
     for (int i = 0; i < a_count; ++i) {
-        glVertex3f(xy[i * 2 + 0], xy[i * 2 + 1], a_z);
+        glVertex3f(xy[i * 2 + 0], xy[i * 2 + 1], a_z + (a_vertexZ ? a_vertexZ[i] : 0.0f));
     }
     glEnd();
 }
 
 void Renderer::DrawPolygonDefaultTrans(unsigned int a_glPrimitiveMode,
-                                       const float* a_xy, int a_count, float a_z) {
+                                       const float* a_xy, int a_count, float a_z, const float* a_vertexZ) {
     if (!m_defaultTransShaderReady || a_count <= 0) {
-        DrawPolygon(a_glPrimitiveMode, a_xy, a_count, a_z);
+        DrawPolygon(a_glPrimitiveMode, a_xy, a_count, a_z, a_vertexZ);
         return;
     }
 
@@ -1648,7 +1648,7 @@ void Renderer::DrawPolygonDefaultTrans(unsigned int a_glPrimitiveMode,
 
     glBegin(a_glPrimitiveMode);
     for (int i = 0; i < a_count; ++i)
-        glVertex3f(a_xy[i * 2], a_xy[i * 2 + 1], a_z);
+        glVertex3f(a_xy[i * 2], a_xy[i * 2 + 1], a_z + (a_vertexZ ? a_vertexZ[i] : 0.0f));
     glEnd();
 
     glUseProgram(static_cast<GLuint>(previousProgram));
@@ -1683,7 +1683,8 @@ void Renderer::DrawPolygonGradient(unsigned int a_glPrimitiveMode, const float* 
                                     const float* a_uv, int a_count, unsigned int a_textureHandle, float a_z,
                                     bool a_uvAlreadyIncludesTextureExtent,
                                     bool a_distanceTexture, float a_distanceDiscardLevel,
-                                    float a_distanceSmoothLevel, int a_textureShaderType) {
+                                    float a_distanceSmoothLevel, int a_textureShaderType,
+                                    const float* a_vertexZ) {
     if (a_count <= 0) return;
 
     if (std::getenv("GE3_TRACE_UI_QUADS")) {
@@ -1860,7 +1861,7 @@ void Renderer::DrawPolygonGradient(unsigned int a_glPrimitiveMode, const float* 
             r *= m_colour[0]; g *= m_colour[1]; b *= m_colour[2]; alpha *= m_colour[3];
         }
         glColor4f(r, g, b, alpha);
-        glVertex3f(x, y, a_z);
+        glVertex3f(x, y, a_z + (a_vertexZ ? a_vertexZ[i] : 0.0f));
     }
     glEnd();
 

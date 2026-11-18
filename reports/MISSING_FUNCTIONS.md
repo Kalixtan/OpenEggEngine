@@ -6,6 +6,10 @@ Compared retail symbol names with quoted names in `src` and calls in the locally
 
 143 candidate names. Script calls may occur in block comments or unreachable code. The local game-data set may differ from other releases.
 
+The two `Video.getNumCells*` rows below were misclassified: retail registers
+them on `Platformer_Main`. They are now implemented and tested; see
+[PROCESS.md](PROCESS.md).
+
 | Retail symbol | PS3 wrapper | Script definition found | Script call matches |
 | --- | --- | --- | ---: |
 | `AIHelper.face` | `0x0009e000` | not found | 0 |
@@ -20,17 +24,15 @@ Compared retail symbol names with quoted names in `src` and calls in the locally
 | `ColourScheme.COLOURSCHEME_SetTexturePaletteColour` | `0x001d2e34` | not found | 1 |
 | `ColourScheme.COLOURSCHEME_SetTransitionTime` | `0x001d1f80` | not found | 0 |
 | `Debug.forAllProcesses` | `0x001af5bc` | not found | 0 |
-| `Entity.forceDraw` | `0x0009b828` | not found | 0 |
-| `Entity.freeze` | `0x0009a6d8` | not found | 1 |
-| `Entity.getLifePercentage` | `0x0009cb90` | not found | 0 |
-| `Entity.getMaxTimeToLive` | `0x0009ce08` | not found | 0 |
-| `Entity.getTimeToLive` | `0x0009cccc` | not found | 0 |
-| `Entity.isCanCollideWith` | `0x0009bba8` | not found | 0 |
-| `Entity.isDoneTransitioning` | `0x0009f094` | not found | 0 |
-| `Entity.setExponentialTransition` | `0x0009f004` | not found | 0 |
-| `Entity.setLinearTransition` | `0x0009ef74` | not found | 0 |
-| `Entity.setMaxTimeToLive` | `0x0009cd78` | not found | 0 |
-| `Entity.setTimeToLive` | `0x0009cc3c` | not found | 0 |
+| `Entity.freeze` | `0x0009a6d8` | partial: body reset and scheduling | 1 |
+| `Particle.getLifePercentage` | `0x0009cb90` | not found | 0 |
+| `Particle.getMaxTimeToLive` | `0x0009ce08` | not found | 0 |
+| `Particle.getTimeToLive` | `0x0009cccc` | not found | 0 |
+| `ColourManager.isDoneTransitioning` | `0x0009f094` | not found | 0 |
+| `ColourManager.setExponentialTransition` | `0x0009f004` | not found | 0 |
+| `ColourManager.setLinearTransition` | `0x0009ef74` | not found | 0 |
+| `Particle.setMaxTimeToLive` | `0x0009cd78` | not found | 0 |
+| `Particle.setTimeToLive` | `0x0009cc3c` | not found | 0 |
 | `EntityBase.ENTITYBASE_GetMixerChannelIDList` | `0x001c5144` | not found | 2 |
 | `EntityBase.ENTITYBASE_GetMixerIDList` | `0x001c52c4` | not found | 1 |
 | `EntityBase.getStepHeight` | `0x001c5b3c` | not found | 0 |
@@ -146,8 +148,17 @@ Compared retail symbol names with quoted names in `src` and calls in the locally
 | `String.Upper` | `0x000ef6c0` | not found | 0 |
 | `Video.getNumCellsX` | `0x0019f368` | yes | 9 |
 | `Video.getNumCellsY` | `0x0019f3e8` | yes | 9 |
-| `VideoHelper.VIDEOHELPER_DrawLine` | `0x001b3f88` | yes | 29 |
-| `VideoHelper.VIDEOHELPER_DrawPolygon` | `0x001b62c0` | yes | 0 |
-| `VideoHelper.VIDEOHELPER_DrawThickRect` | `0x001b5450` | yes | 7 |
-| `VideoHelper.VIDEOHELPER_DrawThickRectCentered` | `0x001b5860` | yes | 0 |
-| `VideoHelper.VIDEOHELPER_ShowDisplaySafeAreaSettings` | `0x001b85ec` | not found | 1 |
+| `VideoHelper.VIDEOHELPER_DrawLine` | `0x001b3f88` | partial | 29 |
+| `VideoHelper.VIDEOHELPER_DrawPolygon` | `0x001b62c0` | partial | 0 |
+| `VideoHelper.VIDEOHELPER_DrawThickRect` | `0x001b5450` | partial | 7 |
+| `VideoHelper.VIDEOHELPER_DrawThickRectCentered` | `0x001b5860` | partial | 0 |
+
+`Entity.isCanCollideWith` is implemented; six collision-filter scenarios matched retail. The particle lifetime and colour-manager transition entries were previously labelled as Entity methods; their PS3 registration tables identify their actual types.
+
+`Entity.forceDraw` invokes the entity draw callback. Consecutive calls and an invisible entity matched PS3 callback counts. A two-shape nested draw-list scene renders on both engines, with edge differences documented in [DRAWLIST.md](DRAWLIST.md); broader coverage remains.
+
+`Entity.freeze` clears body motion, suspends entity updates and owned animations, and retains the enabled flag. Calling `setIsEnabled(1)` resumes updates and animations. Immediate, multi-frame and animation probes match retail. Other associated objects and manager interactions need further coverage, so the function stays on the missing list. The available scripts call it from the editor movement-sync path while moving or copying entities. No direct script calls to `forceDraw` or `isCanCollideWith` were found in the available game data.
+
+The PS3 safe-area helper calls an immediate return and is now bound. The line, polygon and thick-rectangle helpers have native implementations; the tested return values and vertex counts match retail. They remain partial: a textured unequal-depth line now preserves vertex depth and shows the same half-line occlusion as retail, but its line width and sampled colours differ. Polygon and thick-rectangle cached overflow report the retail error and preserve the exposed vertex count, but the out-of-bounds draw result is not reproduced. The visual comparisons in [DRAWLIST.md](DRAWLIST.md) show differences.
+
+A separate retail probe covers 12 existing shape helpers and nine cached forms. Filled-circle and filled-donut cached calls returned a shape locally but null on retail; both now return null and preserve the cached primitive. Quality 0 and 1 counts also match the tested retail cases. These probes check return values and counts, not complete geometry parity.

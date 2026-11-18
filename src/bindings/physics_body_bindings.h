@@ -82,6 +82,8 @@ bool AppendEditSensorBox(gmMachine& a_machine, const gmVariable& a_bodyVar,
 // normal screen registration from one whose screen-change cleanup has
 // already removed every body.
 bool PhysicsDataHasBodies(gmMachine& a_machine, const gmVariable& a_physicsDataVar);
+bool PhysicsDataCanCollide(gmMachine& machine, const gmVariable& a, const gmVariable& b);
+void FreezePhysicsDataBodies(gmMachine& machine, const gmVariable& physics);
 
 void SetPhysicsDataAwake(gmMachine& a_machine, const gmVariable& a_physicsDataVar,
                          bool a_awake);

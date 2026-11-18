@@ -73,8 +73,45 @@ rendering differences. Some older capture gates requested all
 screenshots during the same update; that does not prove stability across frames.
 Their results require independent-frame checks before claiming parity.
 
+For the donut capture, all 2,320 differing pixels are intermediate retail
+edge colours versus solid OpenEgg colours. This includes 216 pixels on the
+red rectangle control, so the difference is not limited to donut geometry.
+The retail screenshot routine reads a separate framebuffer and contains an
+averaging path; the captured evidence does not establish whether screenshot
+readback or rasterization causes these differences. Both captures used MSAA
+disabled. No pixels are removed from the full-frame score.
+
+For the textured helper line, retail `drawShapeWithTexture` selects a texture
+render configuration for the existing shape. Its draw submission binds
+vertex attributes using that configuration and the shape's original stride.
+The helper's line vertices contain positions only; how the texture attributes
+are read from that buffer needs further tracing. The explicit-UV line is a
+separate control and does not establish the helper's texture behaviour.
+The PS3 line writer stores two 12-byte position records; the draw submission
+uses shader attribute sizes to advance through the same buffer. A diagnostic
+using the second position as the first UV and zero for the final UV reproduced
+the sampled texture transition and reduced raw differences from 3,633 to
+3,367. The final UV reads beyond the written records, so zero is an unverified
+assumption and the diagnostic is not a production fix. Those results used
+the previous one-pixel OpenEgg line width. Two independent
+retail boots produced identical captures for this scene.
+Reusing a line after plotting a third position produced the same retail image
+as the fresh-line case. That control does not confirm the diagnostic UV
+explanation; shader attribute bindings and buffer contents still need tracing.
+Separate buffer probes matched retail vertex counts and overflow reports for
+the one-, four-, and six-argument `plotVertex` forms.
+
 | Function / scene | Result | Renderer | Full frame | Nonblack pixels | Interior nonblack | Excluded foreground | Unexplained differences |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `VIDEOHELPER_DrawLine` — unequal endpoint depth and occlusion | FAIL | software | 99.872396% | — | — | — | 2646 raw pixels |
+| `VIDEOHELPER_DrawLine` — textured unequal-depth line | FAIL | software | 99.841917% | — | — | — | 3278 raw pixels |
+| `VMSHAPE.plotVertex` — textured line with explicit UV and unequal depth | FAIL | software | 99.868248% | — | — | — | 2732 raw pixels |
+| `VMSHAPE.plotVertex` — four-argument textured line | FAIL | software | 99.799479% | — | — | — | 4158 raw pixels |
+| `VIDEOHELPER_DrawPolygon` — triangle outline | FAIL | software | 99.671827% | — | — | — | 6805 raw pixels |
+| `VIDEOHELPER_DrawThickRect` — fresh and cached shapes | FAIL | software | 99.706115% | — | — | — | 6094 raw pixels |
+| `VIDEOHELPER_DrawThickLine2D` — diagonal line | FAIL | software | 99.929784% | — | — | — | 1456 raw pixels |
+| `VIDEOHELPER_DrawFilledDonut` — fresh eight-segment shape | FAIL (edges) | software | 99.888117% | — | 100.000000% | 10884 | 2320 raw edge pixels |
+| `Entity.forceDraw` — two shapes through a nested draw list | FAIL (edges) | software | 99.875000% | 99.875000% | 100.000000% | 9016 | 2592 raw edge pixels |
 | `drawShape` — tutorial loading mask at 0% | UNVERIFIED | software | 99.426022% | — | — | — | 11,902 raw pixels |
 | `drawShape` — tutorial loading mask at 25% | UNVERIFIED | software | 99.421103% | — | — | — | 12,004 raw pixels |
 | `drawShape` — tutorial loading mask at 50% | UNVERIFIED | software | 99.398341% | — | — | — | 12,476 raw pixels |
@@ -899,3 +936,9 @@ Both PS3 split wrappers (`0x81e38` and `0x821e0`) copy their input through
 bytes and terminates the buffer. OpenEgg now applies the same byte limit;
 local tests cover both wrappers and a UTF-8 sequence cut at the limit. Retail
 runtime behavior for a truncated multibyte sequence has not been captured.
+
+The `Entity.forceDraw` scene records two coloured shapes into a standalone draw list from two forced callbacks, then submits that list through a process draw list. The entity is enabled and marked visible; automatic entity drawing is disabled. At 1920×1080 with MSAA off, two independent retail frames are identical. A no-call control is solid blue on both engines, and the forced scene renders both shapes on both. The forced full frames differ at 2,592 pixels on shape edges; all other pixels match. The interior result excludes 9,016 pixels around edges and does not establish their cause or full parity. The test rejects unstable retail frames and checks the control before reporting. Harness, captures and logs are in ignored `networking/agent-work/graphics-parity/`; run `python3 networking/agent-work/graphics-parity/test_entity_force_draw.py`.
+
+The polygon and thick-rectangle scenes use 1920×1080, MSAA off, and two identical consecutive retail frames. The polygon outline is substantially wider on retail in this setup; `Video.setLineWidth(1)` did not change the retail capture. The thick-rectangle fixture uses a 24-vertex cache: a previous six-vertex cache overflowed on retail and that capture was discarded. The causes of the remaining raster and edge differences are not established. Captures and scripts are in ignored `tests/drawlist/videohelper_*` and `networking/agent-work/graphics-parity/captures/`.
+
+The unequal-depth line scene uses a depth-writing rectangle to hide part of a line. Two independent retail captures match; both engines show the same visible half of the line. Retail shows a four-pixel-wide line in this setup, while OpenEgg draws one pixel, accounting for part of the raw difference. Changing `Video.setLineWidth` did not change the polygon control on retail. The cause of the line-width mismatch is unverified. The retained shape now preserves both endpoint depths on its plain draw path; textured and shader-bound cache variants are unverified.
