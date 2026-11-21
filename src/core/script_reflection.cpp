@@ -35,9 +35,8 @@ constexpr ScriptType kScriptTypes[] = {
 
 int ScriptId(gmMachine& machine, gmType host) {
     const char* name = machine.GetTypeName(host);
-    for (const auto& type : kScriptTypes) {
-        if (std::strcmp(name, type.name) == 0) return type.id;
-    }
+    const int id = RetailScriptTypeId(name);
+    if (id >= 0) return id;
     // Desktop-only objects remain reflectable without taking a PS3 ID.
     return -1 - host;
 }
@@ -94,6 +93,14 @@ void GM_CDECL ReadTableMember(gmThread* thread, gmVariable* operands) {
 }
 
 } // namespace
+
+int RetailScriptTypeId(const char* name) {
+    if (!name) return -1;
+    for (const auto& type : kScriptTypes) {
+        if (std::strcmp(name, type.name) == 0) return type.id;
+    }
+    return -1;
+}
 
 void RegisterScriptReflection(gmMachine& machine) {
     machine.RegisterLibraryFunction("typeId", TypeId);

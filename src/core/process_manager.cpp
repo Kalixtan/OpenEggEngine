@@ -86,6 +86,8 @@ bool ProcessManager::TryAutoLoadScript(const std::string& a_processName) {
     std::string path = flatPath;
     if (GetEngineContext().fileHelper->ReadTextFile(path, source)) {
         int errors = m_machine.ExecuteString(source.c_str(), nullptr, true, path.c_str());
+        if (errors) RecordGameMonkeyScriptCompilationError(m_machine, path);
+        if (!errors) RememberGameMonkeyScriptLoaded(path);
         return errors == 0;
     }
     if (hasPrefix) {
@@ -94,6 +96,8 @@ bool ProcessManager::TryAutoLoadScript(const std::string& a_processName) {
         path = "Platformer/" + nested + ".gm";
         if (path != flatPath && GetEngineContext().fileHelper->ReadTextFile(path, source)) {
             int errors = m_machine.ExecuteString(source.c_str(), nullptr, true, path.c_str());
+            if (errors) RecordGameMonkeyScriptCompilationError(m_machine, path);
+            if (!errors) RememberGameMonkeyScriptLoaded(path);
             return errors == 0;
         }
         return false;
@@ -106,6 +110,8 @@ bool ProcessManager::TryAutoLoadScript(const std::string& a_processName) {
         std::string tryPath = candidate + ".gm";
         if (GetEngineContext().fileHelper->ReadTextFile(tryPath, source)) {
             int errors = m_machine.ExecuteString(source.c_str(), nullptr, true, tryPath.c_str());
+            if (errors) RecordGameMonkeyScriptCompilationError(m_machine, tryPath);
+            if (!errors) RememberGameMonkeyScriptLoaded(tryPath);
             return errors == 0;
         }
     }

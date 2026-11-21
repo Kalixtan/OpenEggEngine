@@ -3,6 +3,7 @@
 #include "gmStringLib.h"
 #include "gmFunctionObject.h"
 #include "gmTableObject.h"
+#include "../bindings/gamemonkeyscript_bindings.h"
 #include "system_config.h"
 #include "save_data.h"
 #include <algorithm>
@@ -193,11 +194,13 @@ bool GmVm::LoadScript(const std::string& a_relativePath) {
     }
 
     int errors = m_machine.ExecuteString(source.c_str(), nullptr, true, a_relativePath.c_str());
+    if (errors) RecordGameMonkeyScriptCompilationError(m_machine, a_relativePath);
     FlushLog();
     if (errors) {
         std::fprintf(stderr, "GmVm::LoadScript: %d compile error(s) in '%s'\n", errors, a_relativePath.c_str());
         return false;
     }
+    RememberGameMonkeyScriptLoaded(a_relativePath);
     return true;
 }
 

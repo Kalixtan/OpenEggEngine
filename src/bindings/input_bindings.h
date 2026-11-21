@@ -8,6 +8,8 @@
 // Retail registers INPUT as a 49-method native type; this port exposes a
 // library table while its native method coverage is being reconstructed.
 void RegisterInputBindings(gmMachine& a_machine, PlatformFrontend& a_frontend);
+float GetInputTypeRate();
+float GetInputTypeDelay();
 
 // Virtual (script-injected) key state, used by the headless harness
 // (platform/headless_harness.h) so a scripted key press is visible to

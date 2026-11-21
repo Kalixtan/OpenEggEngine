@@ -325,7 +325,10 @@ bool BitmapFont::Load(const std::string& a_jsonPath, const std::string& a_imageD
                         const unsigned char value = (unsigned char)std::clamp(
                             (int)std::lround((0.5 + signedDistance / (2.0 * kSpread)) * 255.0),
                             0, 255);
-                        distance[(size_t)(y0 + y) * atlasW + x0 + x] = value;
+                        // JSON atlas coordinates use the GL origin. The
+                        // memory texture loader flips rows on upload, so put
+                        // each generated glyph cell in the opposite row.
+                        distance[(size_t)(atlasH - y0 - height + y) * atlasW + x0 + x] = value;
                     }
                 }
             }

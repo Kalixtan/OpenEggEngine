@@ -82,6 +82,13 @@ bool SdlFrontend::Create(int width, int height, const char* title, bool hidden) 
         if (!overrideValue || std::strcmp(overrideValue, "ini") != 0)
             useMsaa = overrideValue && std::strcmp(overrideValue, "1") == 0;
     }
+    if (useMsaa) {
+        // Static-surface depth and stencil currently cannot be transferred
+        // to a multisampled default framebuffer. Use a single-sample target
+        // until that path can preserve them correctly.
+        std::fprintf(stderr, "Renderer: MSAA disabled; static-surface depth transfer is not supported\n");
+        useMsaa = false;
+    }
     const int sampleCounts[] = {useMsaa ? 4 : 0, useMsaa ? 2 : 0, 0};
     for (int samples : sampleCounts) {
         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);

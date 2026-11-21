@@ -38,7 +38,8 @@ cmake --build build -j
 
 The executable is `build/OpenEgg`.
 For a source build, copy `OpenEgg.ini.example` to `build/OpenEgg.ini`.
-Set `msaa = false` under `[system]` to disable multisample antialiasing.
+MSAA is temporarily disabled while static-surface depth transfer is fixed.
+F1 opens or closes the original scripted console when it is present in the game data.
 See [PLATFORM_BACKENDS.md](PLATFORM_BACKENDS.md) for other build options.
 
 Release ZIPs include a preconfigured `OpenEgg.ini` and a blank `login.ini`.

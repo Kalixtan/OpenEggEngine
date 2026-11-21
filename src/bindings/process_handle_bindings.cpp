@@ -796,6 +796,7 @@ void RegisterProcessHandleBindings(gmMachine& a_machine) {
 
 gmVariable CreateProcessHandle(gmMachine& a_machine, int a_processId) {
     gmTableObject* table = a_machine.AllocTableObject();
+    table->SetNativeTypeName("PROCESS");
     InjectProcessHandleMethods(a_machine, table, a_processId);
     // ENGINE PATCH: this handle is entirely C++-built (unlike a process's own
     // returned behavior table, which is script-authored and must stay

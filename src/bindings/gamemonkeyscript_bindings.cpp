@@ -4,20 +4,29 @@
 #include "gmStringObject.h"
 #include "gmIncGC.h"
 #include "savedata_bindings.h"
+#include "vector2d_bindings.h"
+#include "entity_handle.h"
+#include "process_handle_bindings.h"
 #include "../core/engine_context.h"
+#include "../core/process_manager.h"
 #include "../core/gamemonkey_json.h"
 #include "../core/save_data.h"
+#include "../core/script_reflection.h"
 #include "tinyxml2.h"
+#include "gmCall.h"
+#include "gmFunctionObject.h"
 #include "rapidjson/document.h"
 #include "rapidjson/prettywriter.h"
+#include "rapidjson/writer.h"
 #include "rapidjson/stringbuffer.h"
 #include <algorithm>
+#include <array>
+#include <iomanip>
 #include <zlib.h>
 #include <cctype>
 #include <cstdint>
 #include <climits>
 #include <cstdio>
-#include <cstdlib>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -25,10 +34,171 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <unordered_map>
 
 namespace {
 
 int g_cleanPassesRemaining = 0;
+std::string g_errorFilename;
+int g_errorLine = 0;
+int g_errorColumn = 0;
+constexpr std::size_t kLoggerSlots = 512;
+constexpr std::size_t kLoggerSlotSize = 64;
+// Retail's continuation writes can extend four bytes into the next slot.
+// The guard keeps the last slot's overflow inside the logger allocation.
+std::array<char, kLoggerSlots * kLoggerSlotSize + kLoggerSlotSize> g_loggerBytes{};
+std::uint32_t g_loggerHead = 0;
+std::uint32_t g_loggerChangeId = 0;
+std::unordered_map<std::string, bool> g_loadedScripts;
+
+int GM_CDECL gmf_GameMonkeyScript_enableGC(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    a_thread->GetMachine()->EnableGC(a_thread->Param(0).m_value.m_int != 0);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_GameMonkeyScript_clearErrorFileStuff(gmThread*) {
+    g_errorFilename.clear();
+    g_errorLine = 0;
+    g_errorColumn = 0;
+    return GM_OK;
+}
+
+int GM_CDECL gmf_GameMonkeyScript_getErrorFilename(gmThread* a_thread) {
+    a_thread->PushNewString(g_errorFilename.c_str());
+    return GM_OK;
+}
+
+int GM_CDECL gmf_GameMonkeyScript_getErrorFileLine(gmThread* a_thread) {
+    a_thread->PushInt(g_errorLine);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_GameMonkeyScript_getErrorFileCol(gmThread* a_thread) {
+    a_thread->PushInt(g_errorColumn);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_Logger_reset(gmThread*) {
+    g_loggerBytes.fill(0);
+    ++g_loggerChangeId;
+    return GM_OK;
+}
+
+int GM_CDECL gmf_Logger_getChangeID(gmThread* a_thread) {
+    a_thread->PushInt(static_cast<gmint>(g_loggerChangeId));
+    return GM_OK;
+}
+
+int GM_CDECL gmf_Logger_getOutput(gmThread* a_thread) {
+    gmMachine& machine = *a_thread->GetMachine();
+    gmTableObject* result = machine.AllocTableObject();
+    for (int i = 0; i < 512; ++i) {
+        const char* line = &g_loggerBytes[((g_loggerHead + i) & 511u) * kLoggerSlotSize];
+        result->Set(&machine, i, gmVariable(machine.AllocStringObject(line)));
+    }
+    result->Set(&machine, "size", gmVariable(static_cast<gmint>(512)));
+    a_thread->Push(gmVariable(result));
+    return GM_OK;
+}
+
+void LoggerWrite(const std::string& message, unsigned int initialIndent = 0) {
+    std::fprintf(stdout, "%s\n", message.c_str());
+    if (message.empty()) {
+        char* slot = &g_loggerBytes[g_loggerHead * kLoggerSlotSize];
+        slot[0] = '\n';
+        slot[1] = '\0';
+        g_loggerHead = (g_loggerHead + 1) & 511u;
+        ++g_loggerChangeId;
+        return;
+    }
+    std::size_t pos = 0;
+    bool continuation = false;
+    initialIndent = std::min(initialIndent, 8u);
+    const std::size_t maxText = 63 - initialIndent * 4;
+    do {
+        const std::size_t newline = message.find('\n', pos);
+        const std::size_t remaining = (newline == std::string::npos ? message.size() : newline) - pos;
+        const std::size_t count = std::min(remaining, maxText);
+        char* slot = &g_loggerBytes[g_loggerHead * kLoggerSlotSize];
+        const std::size_t indent = initialIndent ? initialIndent * 4 : (continuation ? 4 : 0);
+        if (indent) std::memset(slot, ' ', indent);
+        std::memcpy(slot + indent, message.data() + pos, count);
+        slot[indent + count] = '\0';
+        g_loggerHead = (g_loggerHead + 1) & 511u;
+        pos += count;
+        if (pos < message.size() && message[pos] == '\n') ++pos;
+        continuation = true;
+    } while (pos < message.size());
+    ++g_loggerChangeId;
+}
+
+int GM_CDECL gmf_Logger_logText(gmThread* a_thread) {
+    std::ostringstream text;
+    text << std::showpoint << std::setprecision(6);
+    char buffer[256];
+    for (int i = 0; i < a_thread->GetNumParams(); ++i) {
+        const gmVariable value = a_thread->Param(i);
+        float x = 0.0f, y = 0.0f;
+        if (value.m_type == GM_NULL) text << "<null 0>";
+        else if (value.m_type == GM_FLOAT) text << value.m_value.m_float;
+        else if (value.m_type == GM_INT) text << value.m_value.m_int;
+        else if (value.m_type == GM_STRING) text << value.GetStringObjectSafe()->GetString();
+        else if (GetVector2D(*a_thread->GetMachine(), value, x, y)) text << "v(" << x << "," << y << ")";
+        else {
+            gmMachine& machine = *a_thread->GetMachine();
+            const char* name = nullptr;
+            if (value.m_type == GM_TABLE) name = value.GetTableObjectSafe()->GetNativeTypeName();
+            if (!name) name = machine.GetTypeName(value.m_type);
+            const int retailType = RetailScriptTypeId(name);
+            if (retailType == 63 && IsEntityHandle(value)) {
+                gmTableObject* entity = EntityHandleStorage(value);
+                const gmVariable id = entity->Get(&machine, "__objectID");
+                const gmVariable type = entity->Get(&machine, "__typeName");
+                const gmVariable player = entity->Get(&machine, "__isPlayer");
+                const char* entityType = type.m_type == GM_STRING ? type.GetStringObjectSafe()->GetString() : "";
+                text << "<ENTITY id=" << id.GetIntSafe() << " type="
+                     << (*entityType ? entityType : "UNDEFINED_ENTITY")
+                     << " player=" << (player.GetIntSafe() ? "yes" : "no") << '>';
+            } else if (retailType >= 0) text << '<' << name << ' ' << retailType << '>';
+            else text << value.AsString(&machine, buffer, sizeof(buffer));
+        }
+    }
+    LoggerWrite(text.str());
+    return GM_OK;
+}
+
+int GM_CDECL gmf_Logger_outputToFile(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    GM_CHECK_STRING_PARAM(filename, 0);
+    LoggerWrite(std::string("Writing output to ") + filename);
+    std::ofstream file(std::filesystem::u8path(filename), std::ios::binary | std::ios::trunc);
+    if (file) {
+        for (std::size_t i = 0; i < kLoggerSlots; ++i)
+            file << &g_loggerBytes[((g_loggerHead + i) & 511u) * kLoggerSlotSize] << '\n';
+    }
+    return GM_OK;
+}
+
+int GM_CDECL gmf_forAllProcesses(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    GM_CHECK_FUNCTION_PARAM(callback, 0);
+    gmMachine& machine = *a_thread->GetMachine();
+    ProcessManager* processes = GetEngineContext().processManager;
+    if (!processes) return GM_OK;
+
+    for (int i = 0; i < processes->GetCount(); ++i) {
+        Process* process = processes->GetByIndex(i);
+        if (!process) continue;
+        gmVariable handle = CreateProcessHandle(machine, process->id);
+        gmCall call;
+        if (call.BeginFunction(&machine, callback, *a_thread->GetThis())) {
+            call.AddParam(handle);
+            call.End();
+        }
+    }
+    return GM_OK;
+}
 
 // Retail has separate raw and compressed table loaders. The compressed
 // wrappers always enter the zlib path; do not infer compression from bytes.
@@ -141,7 +311,11 @@ gmTableObject* ParseXmlTable(gmMachine& a_machine, const std::string& a_text,
 // literal host path, matching system_bindings.cpp's FILEHELPER_AREA_HOST path.
 bool ReadGameMonkeyScriptFile(int a_area, const std::string& a_path,
                               std::string& a_out) {
-    if (a_area == 0) return SaveData::ReadFile(a_path, a_out);
+    if (a_area == 0) {
+        if (SaveData::ReadFile(a_path, a_out)) return true;
+        const std::string normalized = SaveData::FindLegacyFile(a_path);
+        return !normalized.empty() && SaveData::ReadFile(normalized, a_out);
+    }
     if (a_area == 1) {
         FileHelper* files = GetEngineContext().fileHelper;
         return files && files->ReadTextFile(a_path, a_out);
@@ -189,28 +363,59 @@ gmVariable JsonToGmVariable(gmMachine& a_machine, const rapidjson::Value& a_v) {
 
 int GM_CDECL gmf_GameMonkeyScript_loadScript(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
+    if (a_thread->GetNumParams() > 2) return GM_EXCEPTION;
     GM_STRING_PARAM(path, 0, "");
+    const std::string scriptPath(path);
+    const auto existing = g_loadedScripts.find(scriptPath);
+    const bool force = a_thread->GetNumParams() == 2 && a_thread->Param(1).m_value.m_int != 0;
+    if (existing != g_loadedScripts.end() && !existing->second && !force) return GM_OK;
 
     EngineContext& ctx = GetEngineContext();
     std::string source;
     if (!ctx.fileHelper->ReadTextFile(path, source)) {
-        GM_EXCEPTION_MSG("GameMonkeyScript.loadScript: could not find '%s'", path);
-        a_thread->PushInt(0);
+        LoggerWrite(std::string("ERROR: Could not load script ") + path + " because file does not exist.");
         return GM_OK;
     }
 
     int errors = a_thread->GetMachine()->ExecuteString(source.c_str(), nullptr, true, path);
+    if (errors) RecordGameMonkeyScriptCompilationError(*a_thread->GetMachine(), scriptPath);
+    if (errors) LoggerWrite("In " + scriptPath + ":");
     // Runtime exceptions go to GetLog(), not the return value.
     // Flush it even when ExecuteString reports no compile errors.
     {
         bool first = true;
         const char* entry;
-        while ((entry = a_thread->GetMachine()->GetLog().GetEntry(first)) != nullptr) {
+        int sourceLine = -1;
+        while ((entry = a_thread->GetMachine()->GetLog().GetEntry(first, &sourceLine)) != nullptr) {
+            if (errors) {
+                std::string message(entry);
+                if (!message.empty() && message.back() == '\n') message.pop_back();
+                if (!message.empty() && message.back() == '\r') message.pop_back();
+                if (sourceLine >= 0) {
+                    const auto end = message.find(") ");
+                    if (end != std::string::npos)
+                        message.replace(0, end + 2, "error (" + scriptPath + ":" + std::to_string(sourceLine) + ") ");
+                }
+                LoggerWrite(message, 1);
+            }
             std::fprintf(stderr, "[gm] %s: %s\n", path, entry);
         }
         a_thread->GetMachine()->GetLog().Reset();
     }
-    a_thread->PushInt(errors == 0 ? 1 : 0);
+    if (!errors) g_loadedScripts.emplace(scriptPath, false);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_GameMonkeyScript_setAlwaysReloadScript(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(2);
+    GM_CHECK_STRING_PARAM(path, 0);
+    const auto found = g_loadedScripts.find(path);
+    if (found != g_loadedScripts.end()) {
+        const gmVariable value = a_thread->Param(1);
+        const int enabled = value.m_type == GM_FLOAT ? static_cast<int>(value.m_value.m_float)
+                                                    : value.m_value.m_int;
+        found->second = enabled != 0;
+    }
     return GM_OK;
 }
 
@@ -348,123 +553,92 @@ int GM_CDECL gmf_GameMonkeyScript_loadTableFromJsonString(gmThread* a_thread) {
 
 // --- save-data JSON read/write (GmVariableToJson / GmTableToJsonString) ---
 //
-// Reverse of JsonToGmVariable above -- needed for
-// GameMonkeyScript.saveTableToJsonSaveRequest, the write half of the save
-// path (see core/save_data.h for why save data is plain JSON on disk rather
-// than retail's opaque PS3 SaveData block). Mirrors JsonToGmVariable's own
-// array/object convention so a save/load round-trip is lossless: a table
-// whose keys are exactly the ints 0..count-1 serializes as a JSON array
-// (matching how JsonToGmVariable turns a JSON array back into exactly that
-// shape of table); everything else -- string keys, sparse/non-zero-based int
-// keys -- serializes as a JSON object with stringified keys.
+// Retail 0x115f0 checks table entries in iteration order. An empty table
+// qualifies as an array; object keys that are not strings are omitted.
 bool IsArrayLikeTable(gmTableObject* a_table, int& a_outCount) {
     int count = 0;
-    gmTableIterator countIt;
-    for (gmTableNode* node = a_table->GetFirst(countIt); !a_table->IsNull(countIt); node = a_table->GetNext(countIt)) {
-        if (node->m_key.m_type != GM_INT) return false;
-        ++count;
-    }
-    // Non-empty tables can be recognized from their contiguous integer keys.
-    // An empty GM table has no keys to inspect, so retain the kind when it
-    // came from a parsed JSON array.
-    if (count == 0) return a_table->IsJsonArray();
-
-    std::vector<bool> seen(count, false);
     gmTableIterator it;
     for (gmTableNode* node = a_table->GetFirst(it); !a_table->IsNull(it); node = a_table->GetNext(it)) {
-        gmint k = node->m_key.m_value.m_int;
-        if (k < 0 || k >= count || seen[(size_t)k]) return false;
-        seen[(size_t)k] = true;
+        if (node->m_key.m_type != GM_INT || node->m_key.m_value.m_int != count) return false;
+        ++count;
     }
     a_outCount = count;
     return true;
 }
 
-void GmVariableToJson(gmMachine& a_machine, const gmVariable& a_var, rapidjson::Value& a_out,
-                       rapidjson::Document::AllocatorType& a_alloc) {
-    switch (a_var.m_type) {
+template<typename Writer>
+void WriteGmJson(gmMachine& machine, const gmVariable& value, Writer& writer) {
+    switch (value.m_type) {
+    case GM_NULL:
+        writer.Null();
+        return;
     case GM_INT:
-        a_out.SetInt(a_var.m_value.m_int);
+        writer.Int(value.m_value.m_int);
         return;
     case GM_FLOAT: {
-        // GM_FLOAT is a 32-bit float; widening it straight to double (as
-        // SetDouble((double)f) would) prints the double's full,
-        // not-actually-more-precise expansion (2.7f -> "2.700000047683716"),
-        // real noise a hand-editor has to wade through for no benefit -- the
-        // value read back is bit-identical either way (JsonToGmVariable
-        // narrows back to gmfloat on load). Try the shortest decimal
-        // precision that still round-trips to the exact same float bit
-        // pattern (6 sig figs covers most values; up to 9 is the IEEE 754
-        // guarantee for the rare ones that need it) and use that instead --
-        // "2.7", not "2.70000005" or "2.700000047683716".
-        float original = a_var.m_value.m_float;
-        char buf[32];
-        for (int precision = 6; precision <= 9; ++precision) {
-            std::snprintf(buf, sizeof(buf), "%.*g", precision, (double)original);
-            if (std::strtof(buf, nullptr) == original) break;
-        }
-        a_out.SetDouble(std::strtod(buf, nullptr));
+        // Retail's JSON writer formats floats with %.5g (0x179c14).
+        char buffer[32];
+        std::snprintf(buffer, sizeof(buffer), "%.5g", static_cast<double>(value.m_value.m_float));
+        writer.RawValue(buffer, static_cast<rapidjson::SizeType>(std::strlen(buffer)), rapidjson::kNumberType);
         return;
     }
-    case GM_STRING: {
-        char buf[1024];
-        const char* s = a_var.AsString(&a_machine, buf, sizeof(buf));
-        a_out.SetString(s ? s : "", a_alloc);
+    case GM_STRING:
+        writer.String(value.GetStringObjectSafe()->GetString());
         return;
-    }
     case GM_TABLE: {
-        gmTableObject* table = (gmTableObject*)a_machine.GetObject(a_var.m_value.m_ref);
+        gmTableObject* table = value.GetTableObjectSafe();
         int count = 0;
+        gmTableIterator it;
         if (IsArrayLikeTable(table, count)) {
-            std::vector<gmVariable> ordered((size_t)count);
-            gmTableIterator it;
-            for (gmTableNode* node = table->GetFirst(it); !table->IsNull(it); node = table->GetNext(it)) {
-                ordered[(size_t)node->m_key.m_value.m_int] = node->m_value;
-            }
-            a_out.SetArray();
-            a_out.Reserve((rapidjson::SizeType)count, a_alloc);
-            for (const gmVariable& elem : ordered) {
-                rapidjson::Value v;
-                GmVariableToJson(a_machine, elem, v, a_alloc);
-                a_out.PushBack(v, a_alloc);
-            }
+            writer.StartArray();
+            for (gmTableNode* node = table->GetFirst(it); !table->IsNull(it); node = table->GetNext(it))
+                WriteGmJson(machine, node->m_value, writer);
+            writer.EndArray();
         } else {
-            a_out.SetObject();
-            gmTableIterator it;
-            char intKeyBuf[32];
+            writer.StartObject();
             for (gmTableNode* node = table->GetFirst(it); !table->IsNull(it); node = table->GetNext(it)) {
-                std::string keyStr;
-                if (node->m_key.m_type == GM_STRING) {
-                    char buf[256];
-                    const char* s = node->m_key.AsString(&a_machine, buf, sizeof(buf));
-                    keyStr = s ? s : "";
-                } else if (node->m_key.m_type == GM_INT) {
-                    std::snprintf(intKeyBuf, sizeof(intKeyBuf), "%d", node->m_key.m_value.m_int);
-                    keyStr = intKeyBuf;
-                } else {
-                    continue; // no observed real usage of a non-int/string table key
-                }
-                rapidjson::Value v;
-                GmVariableToJson(a_machine, node->m_value, v, a_alloc);
-                rapidjson::Value key(keyStr.c_str(), (rapidjson::SizeType)keyStr.size(), a_alloc);
-                a_out.AddMember(key, v, a_alloc);
+                if (node->m_key.m_type != GM_STRING) continue;
+                writer.Key(node->m_key.GetStringObjectSafe()->GetString());
+                WriteGmJson(machine, node->m_value, writer);
             }
+            writer.EndObject();
         }
         return;
     }
     default:
-        a_out.SetNull();
+        writer.Null();
         return;
     }
 }
 
-std::string GmTableToJsonString(gmMachine& a_machine, const gmVariable& a_var) {
-    rapidjson::Document doc;
-    GmVariableToJson(a_machine, a_var, doc, doc.GetAllocator());
-    rapidjson::StringBuffer buf;
-    rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buf);
-    doc.Accept(writer);
-    return buf.GetString();
+std::string GmTableToJsonString(gmMachine& machine, const gmVariable& value, bool compact = false) {
+    rapidjson::StringBuffer buffer;
+    if (compact) {
+        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+        WriteGmJson(machine, value, writer);
+    } else {
+        rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buffer);
+        WriteGmJson(machine, value, writer);
+    }
+    return buffer.GetString();
+}
+
+int SaveTableToJsonFile(gmThread* a_thread, bool compressed) {
+    GM_CHECK_NUM_PARAMS(2);
+    if (a_thread->GetNumParams() > 3) return GM_EXCEPTION;
+    GM_STRING_PARAM(filename, 0, "");
+    const int area = a_thread->GetNumParams() == 3 ? a_thread->Param(2).m_value.m_int : 1;
+    const std::string json = GmTableToJsonString(*a_thread->GetMachine(), a_thread->Param(1), true);
+    a_thread->PushInt(SaveData::QueueLegacyString(filename, json, compressed, area) ? 1 : 0);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_GameMonkeyScript_saveTableToJsonFile(gmThread* a_thread) {
+    return SaveTableToJsonFile(a_thread, false);
+}
+
+int GM_CDECL gmf_GameMonkeyScript_saveTableToCompressedJsonFile(gmThread* a_thread) {
+    return SaveTableToJsonFile(a_thread, true);
 }
 
 int GM_CDECL gmf_GameMonkeyScript_saveTableToJsonSaveRequest(gmThread* a_thread) {
@@ -556,9 +730,16 @@ int GM_CDECL gmf_GameMonkeyScript_getNumObjectsInGC(gmThread* a_thread) {
 
 gmFunctionEntry s_gameMonkeyScriptLib[] = {
     {"loadScript", gmf_GameMonkeyScript_loadScript, nullptr},
+    {"setAlwaysReloadScript", gmf_GameMonkeyScript_setAlwaysReloadScript, nullptr},
+    {"enableGC", gmf_GameMonkeyScript_enableGC, nullptr},
+    {"clearErrorFileStuff", gmf_GameMonkeyScript_clearErrorFileStuff, nullptr},
+    {"getErrorFilename", gmf_GameMonkeyScript_getErrorFilename, nullptr},
+    {"getErrorFileLine", gmf_GameMonkeyScript_getErrorFileLine, nullptr},
+    {"getErrorFileCol", gmf_GameMonkeyScript_getErrorFileCol, nullptr},
     {"setIsCheckingInfiniteLoop", gmf_GameMonkeyScript_setIsCheckingInfiniteLoop, nullptr},
     {"setScriptCheckpoint", gmf_GameMonkeyScript_scriptCheckpointNoop, nullptr},
     {"restoreScriptCheckpoint", gmf_GameMonkeyScript_scriptCheckpointNoop, nullptr},
+    {"traceInfo", gmf_GameMonkeyScript_scriptCheckpointNoop, nullptr},
     {"clean", gmf_GameMonkeyScript_clean, nullptr},
     {"isCollectingGarbage", gmf_GameMonkeyScript_isCollectingGarbage, nullptr},
     {"getNumObjectsInGC", gmf_GameMonkeyScript_getNumObjectsInGC, nullptr},
@@ -569,13 +750,42 @@ gmFunctionEntry s_gameMonkeyScriptLib[] = {
     {"loadTableFromJsonFile", gmf_GameMonkeyScript_loadTableFromJsonFile, nullptr},
     {"loadTableFromCompressedJsonFile", gmf_GameMonkeyScript_loadTableFromCompressedJsonFile, nullptr},
     {"loadTableFromJsonString", gmf_GameMonkeyScript_loadTableFromJsonString, nullptr},
+    {"saveTableToJsonFile", gmf_GameMonkeyScript_saveTableToJsonFile, nullptr},
+    {"saveTableToCompressedJsonFile", gmf_GameMonkeyScript_saveTableToCompressedJsonFile, nullptr},
     {"saveTableToJsonSaveRequest", gmf_GameMonkeyScript_saveTableToJsonSaveRequest, nullptr},
     {"saveTableToCompressedJsonSaveRequest", gmf_GameMonkeyScript_saveTableToCompressedJsonSaveRequest, nullptr},
     {"loadTableFromJsonSaveRequest", gmf_GameMonkeyScript_loadTableFromJsonSaveRequest, nullptr},
     {"loadTableFromCompressedJsonSaveRequest", gmf_GameMonkeyScript_loadTableFromCompressedJsonSaveRequest, nullptr},
 };
 
+gmFunctionEntry s_loggerLib[] = {
+    {"logText", gmf_Logger_logText, nullptr},
+    {"reset", gmf_Logger_reset, nullptr},
+    {"getOutput", gmf_Logger_getOutput, nullptr},
+    {"getChangeID", gmf_Logger_getChangeID, nullptr},
+    {"outputToFile", gmf_Logger_outputToFile, nullptr},
+};
+
 } // namespace
+
+void RememberGameMonkeyScriptLoaded(const std::string& path) {
+    g_loadedScripts.emplace(path, false);
+}
+
+void RecordGameMonkeyScriptCompilationError(gmMachine& machine, const std::string& path) {
+    if (!g_errorFilename.empty()) return;
+    bool first = true;
+    const char* entry;
+    int line = -1;
+    while ((entry = machine.GetLog().GetEntry(first, &line)) != nullptr) {
+        if (line >= 0) {
+            g_errorFilename = path;
+            g_errorLine = line;
+            g_errorColumn = 0;
+            return;
+        }
+    }
+}
 
 void RequestGameMonkeyScriptCleanPasses(int a_passes) {
     g_cleanPassesRemaining = std::max(a_passes, 1);
@@ -613,5 +823,14 @@ std::string GmVariableToJsonString(gmMachine& a_machine, const gmVariable& a_var
 }
 
 void RegisterGameMonkeyScriptBindings(gmMachine& a_machine) {
+    g_loadedScripts.clear();
+    g_errorFilename.clear();
+    g_errorLine = 0;
+    g_errorColumn = 0;
+    g_loggerBytes.fill(0);
+    g_loggerHead = 0;
+    g_loggerChangeId = 0;
     a_machine.RegisterLibrary(s_gameMonkeyScriptLib, sizeof(s_gameMonkeyScriptLib) / sizeof(s_gameMonkeyScriptLib[0]), "GameMonkeyScript");
+    a_machine.RegisterLibrary(s_loggerLib, sizeof(s_loggerLib) / sizeof(s_loggerLib[0]), "Logger");
+    a_machine.RegisterLibraryFunction("forAllProcesses", gmf_forAllProcesses);
 }

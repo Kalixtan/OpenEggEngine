@@ -8,7 +8,7 @@
 // here grabs the host input devices or a host window -- synthetic key events
 // are injected straight into the same dispatch path frontend events use, and the
 // held-key set the harness maintains is OR'd into the physical keyboard
-// state so level-triggered onKeyType sees held virtual keys too.
+// state so timed onKeyType repeats see held virtual keys too.
 //
 // Enable with GE3_HARNESS=<script path>. Pair with GE3_HEADLESS=1 to render
 // into the frontend's hidden-window mode (no window appears on the host) and
@@ -46,8 +46,7 @@ public:
     void BeginFrame(std::vector<int>& a_keyDown, std::vector<int>& a_keyUp,
                     std::vector<int>& a_mouseDown, std::vector<int>& a_mouseUp);
 
-    // Scancodes currently held by the script -- dispatch onKeyType for these
-    // in addition to the ones the frontend reports as physically down.
+    // Scancodes held by the script, in addition to physical keyboard state.
     const std::vector<int>& HeldKeys() const { return m_held; }
 
     // Non-empty if a `shot` command fired this frame: save the rendered

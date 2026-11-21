@@ -11,6 +11,7 @@
 
 #include "gmConfig.h"
 #include "gmCodeTree.h"
+#include <string>
 
 gmCodeTreeNode * g_codeTree = NULL;
 
@@ -555,7 +556,33 @@ int gmerror(const char * a_message)
   gmCodeTree & ct = gmCodeTree::Get();
   if(ct.GetLog())
   {
-    ct.GetLog()->LogEntry("error (%d) %s", gmlineno, a_message);
+    // Retail's older parser reports expected tokens but omits the unexpected
+    // token. Bison's current parser provides both in its diagnostic.
+    const std::string diagnostic(a_message);
+    if(diagnostic.compare(0, 12, "syntax error") != 0)
+    {
+      ct.GetLog()->LogSourceError(gmlineno, a_message);
+      return 0;
+    }
+    std::string message = "parse error";
+    const std::string marker = ", expecting ";
+    const size_t start = diagnostic.find(marker);
+    if(start != std::string::npos)
+    {
+      message += marker;
+      size_t pos = start + marker.size();
+      while(pos < diagnostic.size())
+      {
+        const size_t end = diagnostic.find(" or ", pos);
+        message += '`';
+        message += diagnostic.substr(pos, end == std::string::npos ? end : end - pos);
+        message += '\'';
+        if(end == std::string::npos) break;
+        message += " or ";
+        pos = end + 4;
+      }
+    }
+    ct.GetLog()->LogSourceError(gmlineno, message.c_str());
   }
   return 0;
 }

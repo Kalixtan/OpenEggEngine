@@ -27,7 +27,7 @@ dlc_available_packs =
 letterbox = true
 
 ; Enable multisample antialiasing when supported.
-msaa = true
+msaa = false
 
 ; Optional GLSL 1.20 fragment shader, relative to this INI file.
 frame_shader =

@@ -464,6 +464,24 @@ int GM_CDECL gmf_openConsole(gmThread* a_thread) {
     return GM_OK;
 }
 
+bool g_shouldPauseOnTaskSwitch = false;
+
+int GM_CDECL gmf_isConsoleOpen(gmThread* thread) {
+    thread->PushInt(0);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_isShouldPauseOnTaskSwitch(gmThread* thread) {
+    thread->PushInt(g_shouldPauseOnTaskSwitch ? 1 : 0);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_setShouldPauseOnTaskSwitch(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    g_shouldPauseOnTaskSwitch = a_thread->Param(0).m_value.m_int != 0;
+    return GM_OK;
+}
+
 
 int GM_CDECL gmf_resetSimulationTimer(gmThread* a_thread) {
     (void)a_thread;
@@ -687,6 +705,12 @@ gmFunctionEntry s_gameSystemLib[] = {
     {"getProcessByIndex", gmf_getProcessByIndex, nullptr},
     {"quit", gmf_quit, nullptr},
     {"openConsole", gmf_openConsole, nullptr},
+    {"isConsoleOpen", gmf_isConsoleOpen, nullptr},
+    {"isShouldPauseOnTaskSwitch", gmf_isShouldPauseOnTaskSwitch, nullptr},
+    {"setShouldPauseOnTaskSwitch", gmf_setShouldPauseOnTaskSwitch, nullptr},
+    {"closeConsole", gmf_openConsole, nullptr},
+    {"PS3ReloadAnims", gmf_openConsole, nullptr},
+    {"check", gmf_openConsole, nullptr},
     {"resetSimulationTimer", gmf_resetSimulationTimer, nullptr},
     {"getMSAlive", gmf_getMSAlive, nullptr},
     {"getMSSincePlayStart", gmf_getMSSincePlayStart, nullptr},
@@ -785,6 +809,7 @@ int GM_CDECL gmf_Watermelon_Clear_Prepared_Screenshot(gmThread* a_thread) {
 } // namespace
 
 void RegisterGameSystemBindings(gmMachine& a_machine) {
+    g_shouldPauseOnTaskSwitch = false;
     g_processListRefType = a_machine.CreateUserType("PROCESSLISTREFCONTAINER");
     a_machine.RegisterTypeLibrary(g_processListRefType, s_processListRefLib,
                                   sizeof(s_processListRefLib) / sizeof(s_processListRefLib[0]));

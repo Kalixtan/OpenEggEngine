@@ -201,7 +201,7 @@ long long FileSize(const std::string& a_relativePath) {
     return ec ? -1 : (long long)sz;
 }
 
-std::string FindDeleteTarget(const std::string& filename) {
+std::string FindLegacyFile(const std::string& filename) {
     std::lock_guard<std::recursive_mutex> lock(g_saveDataMutex);
     const fs::path root = fs::u8path(Dir());
     std::error_code error;
@@ -222,6 +222,10 @@ std::string FindDeleteTarget(const std::string& filename) {
     if (inSaveDirectory(normalized)) return normalized;
     if (filename != normalized && inSaveDirectory(filename)) return filename;
     return {};
+}
+
+std::string FindDeleteTarget(const std::string& filename) {
+    return FindLegacyFile(filename);
 }
 
 bool DeleteFile(const std::string& a_relativePath) {

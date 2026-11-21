@@ -32,8 +32,9 @@ long long FileSize(const std::string& a_relativePath);
 
 bool DeleteFile(const std::string& a_relativePath);
 
-// Resolve an existing save file for a PS3 delete ticket. Older desktop saves
-// may use the original relative path instead of its normalized PS3 filename.
+// Older desktop saves may use the original relative path instead of the
+// normalized PS3 filename.
+std::string FindLegacyFile(const std::string& filename);
 std::string FindDeleteTarget(const std::string& filename);
 
 // Legacy game save calls queue plain or zlib-compressed strings until

@@ -104,9 +104,7 @@ static int GM_CDECL gmGetCurrentMemoryUsage(gmThread * a_thread) // returns curr
 static int GM_CDECL gmSetDesiredMemoryUsageHard(gmThread * a_thread) // mem usage in bytes
 {
   GM_CHECK_NUM_PARAMS(1);
-  GM_CHECK_INT_PARAM(mem, 0);
-
-  a_thread->GetMachine()->SetDesiredByteMemoryUsageHard((int)mem);
+  a_thread->GetMachine()->SetDesiredByteMemoryUsageHard(a_thread->Param(0).m_value.m_int);
   return GM_OK;
 }
 
@@ -114,9 +112,7 @@ static int GM_CDECL gmSetDesiredMemoryUsageHard(gmThread * a_thread) // mem usag
 static int GM_CDECL gmSetDesiredMemoryUsageSoft(gmThread * a_thread) // mem usage in bytes
 {
   GM_CHECK_NUM_PARAMS(1);
-  GM_CHECK_INT_PARAM(mem, 0);
-
-  a_thread->GetMachine()->SetDesiredByteMemoryUsageSoft((int)mem);
+  a_thread->GetMachine()->SetDesiredByteMemoryUsageSoft(a_thread->Param(0).m_value.m_int);
   return GM_OK;
 }
 
@@ -138,9 +134,7 @@ static int GM_CDECL gmGetDesiredMemoryUsageSoft(gmThread * a_thread)
 static int GM_CDECL gmSetDesiredMemoryUsageAuto(gmThread * a_thread) // mem usage in bytes
 {
   GM_CHECK_NUM_PARAMS(1);
-  GM_CHECK_INT_PARAM(autoEnable, 0);
-
-  a_thread->GetMachine()->SetAutoMemoryUsage(autoEnable != 0);
+  a_thread->GetMachine()->SetAutoMemoryUsage(a_thread->Param(0).m_value.m_int != 0);
   return GM_OK;
 }
 
@@ -731,6 +725,20 @@ static int GM_CDECL gmTableCount(gmThread * a_thread)
   return GM_OK;
 }
 
+static int GM_CDECL gmTableClear(gmThread * a_thread)
+{
+  GM_CHECK_NUM_PARAMS(1);
+  GM_CHECK_TABLE_PARAM(table, 0);
+  gmMachine * machine = a_thread->GetMachine();
+  gmTableIterator it;
+  while(gmTableNode * node = table->GetFirst(it))
+  {
+    gmVariable key = node->m_key;
+    table->Set(machine, key, gmVariable::s_null);
+  }
+  return GM_OK;
+}
+
 static int GM_CDECL gmTableDuplicate(gmThread * a_thread)
 {
   GM_CHECK_NUM_PARAMS(1);
@@ -1275,6 +1283,7 @@ static gmFunctionEntry s_binding[] =
     \return int
   */
   {"tableCount", gmTableCount},
+  {"tableClear", gmTableClear},
   /*gm
     \function tableDuplicate
     \brief tableDuplicate will duplicate the passed table object

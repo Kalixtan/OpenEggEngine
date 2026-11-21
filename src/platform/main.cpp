@@ -21,6 +21,7 @@
 #include "../core/process_manager.h"
 #include "../core/engine_context.h"
 #include "../core/system_config.h"
+#include "../core/input_repeat.h"
 #include "../core/localization.h"
 #include "../render/renderer.h"
 #include "../render/bitmap_font.h"
@@ -57,12 +58,27 @@
 #include "../bindings/videohelper_bindings.h"
 #include "headless_harness.h"
 #include "frontend_factory.h"
+#include "gmCall.h"
+
+static int GM_CDECL ConsoleTrace(gmThread*) { return GM_OK; }
+
+static void OpenScriptConsole(ProcessManager& processes, gmMachine& machine) {
+    if (Process* process = processes.GetByName("ConsoleProcess")) {
+        gmTableObject* table = process->table.GetTableObjectSafe();
+        gmCall call;
+        if (table && call.BeginTableFunction(&machine, "onCloseConsole", table, process->table))
+            call.End();
+        return;
+    }
+    if (machine.GetGlobals()->Get(&machine, "trace").m_type == GM_NULL)
+        machine.RegisterLibraryFunction("trace", ConsoleTrace);
+    processes.RunProcess("ConsoleProcess");
+}
 #include "../bindings/process_handle_bindings.h"
 #include "../bindings/audio_bindings.h"
 #include "../bindings/mathutil_bindings.h"
 #include "../bindings/math_bindings.h"
 #include "../bindings/script_compat_bindings.h"
-#include "gmCall.h"
 
 namespace {
 bool SetEnvironmentIfUnset(const char* a_name, const char* a_value) {
@@ -476,6 +492,7 @@ int main(int argc, char** argv) {
     const uint64_t performanceFrequency = hostFrontend->PerformanceFrequency();
     uint64_t lastPerformanceCounter = hostFrontend->PerformanceCounter();
     unsigned int simulationTickCount = 0;
+    InputRepeat inputRepeat;
     float simulationAccumulatorMs = 0.0f;
     constexpr float kRetailSimulationStepMs = 16.666666f;
     constexpr float kRetailSimulationDeltaCapMs = 50.0000038f;
@@ -513,6 +530,10 @@ int main(int argc, char** argv) {
         std::vector<int> hKeyDown, hKeyUp, hMouseDown, hMouseUp;
         harness.BeginFrame(hKeyDown, hKeyUp, hMouseDown, hMouseUp);
         for (int sc : hKeyDown) {
+            if (sc == KeyCode::F1) {
+                OpenScriptConsole(processManager, vm.Machine());
+                continue;
+            }
             processManager.DispatchKeyEvent(sc, true);
             DispatchKeyEventToEntities(sc, true);
             int aliases[32];
@@ -558,6 +579,10 @@ int main(int argc, char** argv) {
                     running = false;
                     break;
                 case PlatformEventType::KeyDown:
+                    if (event.code == KeyCode::F1 && !event.repeat) {
+                        OpenScriptConsole(processManager, vm.Machine());
+                        break;
+                    }
                     if (HandleImeKeyDown(event.code)) break;
                     // Escape is an in-game cancel action; close the host
                     // window to quit rather than swallowing that key.
@@ -624,35 +649,33 @@ int main(int argc, char** argv) {
             }
         }
 
-        // onKeyType: level-triggered, fired every frame for every key
-        // currently held -- see ProcessManager::DispatchKeyEvent's header
-        // comment. Cheap: only iterates scancodes actually down right now.
+        // Collect held keys once; retail dispatches onKeyType from its
+        // input-update timer rather than once per rendered frame.
+        std::vector<int> heldKeys;
         int keyCount = 0;
         const uint8_t* keyState = hostFrontend->KeyboardState(keyCount);
         for (int sc = 0; sc < keyCount; ++sc) {
             if (keyState[sc]) {
-                processManager.DispatchKeyEvent(sc, false);
+                heldKeys.push_back(sc);
                 int aliases[32];
                 int count = KeyboardJoystickAliasCodes(sc, aliases, 32);
-                for (int i = 0; i < count; ++i) processManager.DispatchKeyEvent(aliases[i], false);
+                for (int i = 0; i < count; ++i) heldKeys.push_back(aliases[i]);
             }
         }
-        // Keys held by the harness script aren't in the physical keyboard
-        // state, so they need their own onKeyType pass -- without this a
-        // scripted `keydown Right` would fire once and then look released to
-        // anything level-triggered (which is most movement code).
         for (int sc : harness.HeldKeys()) {
-            if (!keyState[sc]) {
-                processManager.DispatchKeyEvent(sc, false);
+            if (sc >= 0 && (sc >= keyCount || !keyState[sc])) {
+                heldKeys.push_back(sc);
                 int aliases[32];
                 int count = KeyboardJoystickAliasCodes(sc, aliases, 32);
-                for (int i = 0; i < count; ++i) processManager.DispatchKeyEvent(aliases[i], false);
+                for (int i = 0; i < count; ++i) heldKeys.push_back(aliases[i]);
             }
         }
         int heldControllerCodes[64];
         int heldControllerCount = HeldControllerCodes(heldControllerCodes, 64);
         for (int i = 0; i < heldControllerCount; ++i)
-            processManager.DispatchKeyEvent(heldControllerCodes[i], false);
+            heldKeys.push_back(heldControllerCodes[i]);
+        std::sort(heldKeys.begin(), heldKeys.end());
+        heldKeys.erase(std::unique(heldKeys.begin(), heldKeys.end()), heldKeys.end());
 
         uint32_t nowTicks = hostFrontend->Milliseconds();
         const uint64_t nowPerformanceCounter = hostFrontend->PerformanceCounter();
@@ -682,6 +705,9 @@ int main(int argc, char** argv) {
         recordPhase(0); // frontend input and event dispatch
         while (simulationAccumulatorMs >= kRetailSimulationStepMs) {
             const float simDtMs = kRetailSimulationStepMs;
+            for (int code : inputRepeat.Advance(heldKeys, simDtMs,
+                                                GetInputTypeDelay(), GetInputTypeRate()))
+                processManager.DispatchKeyEvent(code, false);
             // The vendored GameMonkey scheduler takes integer milliseconds;
             // distribute the retail 50 ms / 3 tick cadence as 17,17,16 so
             // its cumulative clock does not run 2% fast from rounding every

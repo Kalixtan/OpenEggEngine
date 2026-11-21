@@ -4,6 +4,7 @@
 #include "gmCall.h"
 #include "entity_bindings.h"
 #include "entity_handle.h"
+#include "gamemonkeyscript_bindings.h"
 #include "gmTableObject.h"
 #include "gmStringObject.h"
 #include "gmUserObject.h"
@@ -3191,6 +3192,8 @@ bool TryAutoLoadEntityScript(gmMachine& a_machine, const std::string& a_typeName
     std::string path = flatPath;
     if (GetEngineContext().fileHelper->ReadTextFile(path, source)) {
         int errors = a_machine.ExecuteString(source.c_str(), nullptr, true, path.c_str());
+        if (errors) RecordGameMonkeyScriptCompilationError(a_machine, path);
+        if (!errors) RememberGameMonkeyScriptLoaded(path);
         return errors == 0;
     }
     if (hasPrefix) {
@@ -3199,6 +3202,8 @@ bool TryAutoLoadEntityScript(gmMachine& a_machine, const std::string& a_typeName
         path = "Platformer/" + nested + ".gm";
         if (path != flatPath && GetEngineContext().fileHelper->ReadTextFile(path, source)) {
             int errors = a_machine.ExecuteString(source.c_str(), nullptr, true, path.c_str());
+            if (errors) RecordGameMonkeyScriptCompilationError(a_machine, path);
+            if (!errors) RememberGameMonkeyScriptLoaded(path);
             return errors == 0;
         }
         return false;
@@ -3211,6 +3216,8 @@ bool TryAutoLoadEntityScript(gmMachine& a_machine, const std::string& a_typeName
         std::string tryPath = candidate + ".gm";
         if (GetEngineContext().fileHelper->ReadTextFile(tryPath, source)) {
             int errors = a_machine.ExecuteString(source.c_str(), nullptr, true, tryPath.c_str());
+            if (errors) RecordGameMonkeyScriptCompilationError(a_machine, tryPath);
+            if (!errors) RememberGameMonkeyScriptLoaded(tryPath);
             return errors == 0;
         }
     }

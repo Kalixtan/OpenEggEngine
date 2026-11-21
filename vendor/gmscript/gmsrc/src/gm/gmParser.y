@@ -98,6 +98,7 @@ gmCodeTreeNode * CreateAsignExpression(int a_subTypeType, gmCodeTreeNode * a_lef
 %token CONSTANT_BINARY
 %token CONSTANT_INT
 %token CONSTANT_CHAR
+%define parse.error verbose
 %token CONSTANT_FLOAT
 %token CONSTANT_FLOAT
 %token CONSTANT_STRING

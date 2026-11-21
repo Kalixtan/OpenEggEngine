@@ -76,6 +76,7 @@ void GM_CDECL gmLog::LogEntry(const char * a_format, ...)
       strcpy(text, buffer);
       entry->m_text = text;
       entry->m_next = NULL;
+      entry->m_sourceLine = -1;
       if(m_last)
       {
         m_last->m_next = entry;
@@ -89,9 +90,14 @@ void GM_CDECL gmLog::LogEntry(const char * a_format, ...)
   }
 }
 
+void gmLog::LogSourceError(int a_line, const char * a_message)
+{
+  Entry * previous = m_last;
+  LogEntry("error (%d) %s", a_line, a_message);
+  if(m_last && m_last != previous) m_last->m_sourceLine = a_line;
+}
 
-
-const char * gmLog::GetEntry(bool &a_first)
+const char * gmLog::GetEntry(bool &a_first, int * a_sourceLine)
 {
   if(a_first == true)
   {
@@ -102,6 +108,7 @@ const char * gmLog::GetEntry(bool &a_first)
   if(m_curr)
   {
     const char * text = m_curr->m_text;
+    if(a_sourceLine) *a_sourceLine = m_curr->m_sourceLine;
     m_curr = m_curr->m_next;
     return text;
   }

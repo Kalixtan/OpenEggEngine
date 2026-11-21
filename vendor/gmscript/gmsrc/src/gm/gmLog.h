@@ -32,11 +32,12 @@ public:
   /// \brief LogEntry() will log an entry to the log.  the length of log must not exceed GMLOG_CHAINSIZE
   /// \param a_format
   void GM_CDECL LogEntry(const char * a_format, ...);
+  void LogSourceError(int a_line, const char * a_message);
 
   /// \brief GetEntry() will return a log entry, or NULL if there are no more entries.
   /// \param a_first is true for the first call to get entry, this will be set to false for successive calls.
   /// \return a log entry, or NULL if no more entries exist
-  const char * GetEntry(bool &a_first);
+  const char * GetEntry(bool &a_first, int * a_sourceLine = NULL);
 
   /// \brief Set approximate memory limit for error logs.
   /// \param a_limit The approximate memory limit in bytes or <= 0 for no limit.
@@ -48,6 +49,7 @@ private:
   {
     const char * m_text;
     Entry * m_next;
+    int m_sourceLine;
   };
 
   Entry * m_first;                                ///< Message list first ptr

@@ -199,8 +199,8 @@ bool g_virtualMouseButtons[3] = {false, false, false};
 bool g_inputEnabled = true;
 bool g_disabledUntilAllKeysUp = false;
 bool g_doingRealtimeUpdate = false;
-float g_typeRate = 0.0f;
-float g_typeDelay = 0.0f;
+float g_typeRate = 38.0f;
+float g_typeDelay = 200.0f;
 float g_joystickDeadzone = 0.0f;
 float g_joystickAsButtonThreshold = 0.0f;
 PlatformFrontend* g_frontend = nullptr;
@@ -659,6 +659,8 @@ int HeldControllerCodes(int* codes, int capacity) {
 }
 
 void RegisterInputBindings(gmMachine& a_machine, PlatformFrontend& a_frontend) {
+    g_typeRate = 38.0f;
+    g_typeDelay = 200.0f;
     g_frontend = &a_frontend;
     a_machine.RegisterLibrary(s_inputLib, sizeof(s_inputLib) / sizeof(s_inputLib[0]), "Input");
 
@@ -744,6 +746,9 @@ void RegisterInputBindings(gmMachine& a_machine, PlatformFrontend& a_frontend) {
     };
     for (auto& k : kKeys) { g->Set(&a_machine, k.name, gmVariable((gmint)k.code)); }
 }
+
+float GetInputTypeRate() { return g_typeRate; }
+float GetInputTypeDelay() { return g_typeDelay; }
 
 void SetVirtualKeyDown(int a_scancode, bool a_down) {
     if (a_scancode <= KeyCode::Unknown || a_scancode >= KeyCode::Count) return;
