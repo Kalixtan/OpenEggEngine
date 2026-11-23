@@ -167,7 +167,7 @@ static int GM_CDECL gmSysIsGCRunning(gmThread * a_thread)
 }
 
 
-static int GM_CDECL gmDoString(gmThread * a_thread) // string, now(int), returns thread id, null on error, exception on compile error
+static int GM_CDECL gmDoString(gmThread * a_thread) // string, now(int), returns thread id or null on compile error
 {
   GM_CHECK_NUM_PARAMS(1); // Need at least 1 parameter
   GM_CHECK_STRING_PARAM(script, 0); // 1st param is script string
@@ -180,7 +180,8 @@ static int GM_CDECL gmDoString(gmThread * a_thread) // string, now(int), returns
     int errors = a_thread->GetMachine()->ExecuteString(script, &id, (now) ? true : false, NULL, &paramThis);
     if( errors )
     {
-      return GM_EXCEPTION;
+      a_thread->PushNull();
+      return GM_OK;
     }
     a_thread->PushInt(id);
   }

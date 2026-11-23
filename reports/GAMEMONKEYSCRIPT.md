@@ -1,5 +1,9 @@
 # GameMonkeyScript and Logger
 
+The current headless regression run passes 16 retail comparisons covering
+logging, script errors, reloads and process/entity callbacks. Startup logging
+and the unexecuted post-update probe remain open below.
+
 Retail exposes `format`, `globals` and `gmVersion` as global functions;
 OpenEgg already provides them. Retail reports version 1.28. OpenEgg reports
 the bundled GameMonkey version, 1.29.
@@ -13,13 +17,28 @@ Two file compilation errors matched retail's filename, line, zero column,
 first-error retention and clear behavior. The retail probe skipped only the
 error confirmation dialogs. An automatically loaded process compilation
 error also matched. Dynamic-code and runtime-error probes left these fields
-empty on both engines. A duplicate-parameter compiler error also left them
+empty on both engines. A `doString` syntax error returns null and the calling
+process continues on both engines; this now also matches after callback error
+handling was added. A duplicate-parameter compiler error also left them
 empty; parser errors carry source locations, while that compiler error does
 not. Further error forms may need comparison.
+A `doString` syntax error followed by a runtime exception matches the retail
+error-file readings and complete logger ring. The retail probe bypasses error
+dialogs; without that patch, the emulator waits for a confirmation and the
+monitor cannot finish. The earlier apparent timing difference came from using
+the unpatched ELF, not a verified callback mismatch.
+Paths containing `./`, `..` and repeated slashes retained their original
+spelling and matched retail's filename and line readings.
 
 `loadScript` caches successfully loaded files. The force argument and
 `setAlwaysReloadScript` matched retail in ten readings, including setting
 the flag before a file exists and converting float flags.
+An exception while executing a loaded script now reaches the calling process's
+logger without stopping that process; the tested log and error getters match.
+If a compile error follows that exception in the same call, retail groups both
+under the compile error. The combined log and error getters now match too.
+The reverse order also matches. A script that compiles but raises at runtime
+is cached on both engines, so a second ordinary load does not execute it again.
 
 The plain and compressed JSON file writers queue data until
 `SAVEDATA_SaveAll`. A nested table round trip matched retail in 13 readings.
@@ -34,7 +53,11 @@ numeric keys from objects and formats floats with five significant digits.
 Arrays with 20 entries also matched for ascending, descending and scrambled
 insertion order.
 Function, vector and process values do not serialize like retail and are not
-normal JSON data. Additional save areas and data types still need tests.
+normal JSON data. The unsupported-value probe checks saved contents as well as
+return values: all three files differ. Retail skips unsupported values while
+writing; OpenEgg writes null. Process handles now also write null instead of
+serializing their internal fields. Additional save areas and data types still
+need tests.
 
 `sysTime` reads the VM's millisecond clock on PS3. Its return type,
 same-tick stability, extra-argument behavior and advancement matched retail.
@@ -44,8 +67,14 @@ Exact frame timing depends on the engine update loop.
 callback count, order, argument type, wrapper identity and return value matched
 a two-process probe. A callback also receives the caller's `this` value, as
 confirmed by a separate retail probe. Creating or terminating a process during the callback
-also matched the tested iteration and later count. Invalid callback arguments
-and other process-list transitions remain unverified.
+also matched the tested iteration and later count. Other process-list
+transitions remain unverified. With live processes,
+`forAllProcesses(17)` crashed the retail emulator at `0x001af5bc`, reading
+address `0x11`; OpenEgg instead raises a script error. The PS3 Ghidra trace
+shows the argument payload being dereferenced without a type check. Other
+invalid arguments and the behaviour with an empty process list are unverified.
+When two callbacks fail, iteration and the caller continue on both engines;
+their complete exported logs and error-file readings now match as well.
 
 `Logger.getOutput` and `getChangeID` use a 512-line native ring on PS3. The
 local ring matches the tested direct writes, multiline wrapping, reset and
@@ -54,22 +83,127 @@ count remain incomplete. In the startup probe retail had change ID 3 and
 included audio and splash messages; OpenEgg had change ID 0 and neither
 message. The missing producers should be connected at their actual lifecycle
 points rather than seeding the logger with startup values.
+The PS3 trace places the audio message after successful FMOD software-channel
+configuration, and the splash message after the native intro completes, before
+Dirac setup. OpenEgg uses SDL audio and does not have those same startup stages;
+emitting the messages unconditionally would report events that did not occur.
+A separate retail probe confirmed that `getOutput` returns a 513-entry snapshot:
+512 indexed strings and `size`. Mutating an earlier snapshot does not alter the
+ring or later snapshots; reset also leaves previously returned tables intact.
 Missing script loads now add the same error text and change count as the PS3
 logger for the tested paths. Other engine log sources remain incomplete.
 File compilation errors also reach the ring. A duplicate-parameter error and
 eight syntax errors matched the retail log file after path normalization.
 Other error paths and parser cases still need testing.
-One runtime-error probe exposed a gap: retail logs a null member-access
-exception and call stack, while OpenEgg currently treats that lookup as null
-and writes no exception to the ring. This needs a VM behavior and logger fix.
-Enabling the exception experimentally also exposed repeated null accesses in
-the local probe's game-update hook; that interaction needs investigation
-before shipping.
+An automatically loaded process script's compile error and a missing process
+script's messages also matched the retail log. Processes whose script is
+missing or fails to compile now match retail's handle, empty table,
+initialization, lookup and termination in the tested cases. Other failed-script
+lifecycle cases still need testing.
+An invalid operation during process-script autoload now logs under the process
+factory, matching the tested retail log and error-file readings.
+When it occurs before the factory is defined, the tested log instead identifies
+global scope, as on retail. The resulting empty process also matched retail's
+initialization, lookup, running state and termination in the tested sequence.
+Pending callback errors are grouped into that global-scope log on both engines.
+Missing and malformed entity scripts also produced matching logger output and
+error-file readings in retail comparisons.
+When an entity factory returns an integer, float, string, explicit null or
+implicit null, both engines return a disabled `ENTITYBASE` with a table
+containing `PhysicsData`. The zero-return case also matches logger output.
+An invalid-operation exception in the factory also keeps the entity and now
+matches retail's full exported log and error-file readings. Other exception
+and return types need separate verification.
+Runtime errors during automatic loading of the entity script also match the
+tested factory log and error-file readings.
+When a factory returns a table after nested callback errors, the tested entity
+does not receive update callbacks on retail or OpenEgg. Other entity callbacks
+after this failure remain unverified.
+If the error occurs before the factory is defined, the tested retail case keeps
+a disabled entity with default physics data and logs the error in global scope.
+The same global-scope batch also matches when callback errors are already pending.
+An invalid operation in the entity's `constructor` likewise keeps the entity
+and matches the retail log and error-file readings. The tested entity receives
+no updates after that constructor fails.
+An exception in `configure` now retains its calling script's stack frames
+across the native wrapper; its log and change count match the tested PS3 case.
+With two additional calling functions, the full log also matches and execution
+stops at the failing call on both engines.
+An invalid operation in an enabled entity's `update` now reaches the logger;
+the exported log, change count and error-file readings match the PS3 probe.
+The tested entity receives no further update callbacks after the exception.
+When the update callback comes from another file, the log uses the entity
+factory's file, as confirmed on retail.
+The corresponding `postUpdate` probe did not execute its callback on either
+engine, so it does not verify post-update exception handling.
+Null member access, null indexing and null arithmetic now raise exceptions as
+they do on retail. This also applies when the access is inside `?`; the
+operator checks the result, not the receiver. The tested errors matched the
+retail logger ring and change count. Ordinary existence checks also matched.
+Previously suppressed null errors may now surface in levels with incomplete
+entity setup; the tutorial and the `vic1_ver2` boot probes showed no script
+exceptions, but other levels still need checking.
+Invalid binary operations in process initialization, update, post-update,
+pre-draw and post-draw now reach the logger. The probes matched retail's full
+exported ring and change count.
+The same comparison passes for process constructors, destructors and the
+entity-deletion callback, including a constructor called from another process.
+An exception in the process factory also logs under the retail global-function
+heading and leaves an initialized process with an empty table in the tested
+case.
+The PS3 trace queues the operation error separately, records the source line,
+then appends the queued errors and call stack before the process forwards the
+log. The tested exception increments the logger change ID by eight. OpenEgg's
+VM keeps its detailed source information on stderr while the logger uses the
+retail release's stripped debug details. Other exception types and process
+callbacks remain unverified. Ordinary process callbacks preserve earlier VM
+entries. Nested process and entity factory failures instead group pending
+callback errors under the factory heading, matching the tested retail logs;
+more nesting needs testing. Successful nested process and entity factories also
+group pending callback errors under their own headings in the tested cases.
+Fresh retail captures also match the duplicate-parameter result and the
+float reload-flag readings added after the original captures.
+The local test fixture's repeated game-update null errors came from running
+hooks before registration. Retail waits for `GAME_RegisterFunctionCallbacks`;
+OpenEgg now does too. Update and post-draw timing matched the registration probe,
+and the tutorial boot smoke test passed. Pre-draw now runs before process
+pre-draw, matching the retail order probe. Cached callbacks remain active until
+re-registration in the tested replacement case.
+An exception in the registered update hook now matches the retail log,
+change count and error-file readings.
+Pre-draw and post-draw errors in the same frame are grouped in the tested
+retail log; OpenEgg now matches that batch. A pre-draw error also matches when
+no post-draw callback is registered. Other missing-hook cases remain unverified.
+After a game pre-draw error, the tested process consumed the pending error and
+stopped receiving script callbacks while remaining running and initialized.
+Its later update and post-draw readings now match. A process's own update error
+also stops subsequent script updates in both engines.
+A process's own pre-draw exception likewise stops later update and post-draw
+callbacks in the tested case, while its native process stays alive.
+The tested post-draw exception also stops later process updates.
+The same holds for the tested process post-update exception; it is logged once.
+A process constructor exception also suppresses its script init and updates,
+while native initialization completes and the process remains running.
+An exception inside init likewise leaves the tested process initialized and
+running, but prevents subsequent script updates.
+The same gate applies when a factory returns a table after nested callback
+errors: retail keeps the process but skips its script init and updates.
+An entity-deletion callback exception also stops later updates in the tested
+sequence; its exported log matches retail. A keyboard press callback exception
+is logged and stops subsequent process updates and release callbacks in the
+headless retail and OpenEgg probes. Separate key-repeat and key-release error
+probes also log the error and stop subsequent process updates on both engines.
+A focused process's key-press exception behaves the same in the tested case.
+An earlier replacement probe without another reference to the old callback
+hit a PS3 emulator access violation; its precise cause remains unverified.
 Direct logger probes also cover null, mixed numbers, empty writes, line
 breaks, vector2D formatting and the 63-byte boundary. Table, function,
 process, raw entity and authored entity formatting also matched retail;
 the entity ID was checked against each engine's getter before comparison.
+Draw-list and colour object formatting also match the tested retail readings.
 Other object formats remain unverified.
+Numeric formatting also matches for small and large exponents, rounding,
+negative zero, the minimum integer and a vector using exponent notation.
 For long continuations, the PS3 ring can overwrite the next slot; a 150-byte
 probe now matches its observed output. OpenEgg bounds writes at the ring's
 end, so any effects outside the retail allocation are not reproduced.
@@ -82,6 +216,14 @@ trailing newlines and text split at 63 and 64 bytes.
 lines, after logging the destination. A retail capture matched the local
 file byte-for-byte after normalizing the platform-specific path. A missing
 parent-directory probe also matched retail's result and log entry.
+The PS3 binding dereferences the filename argument without checking its type.
+Passing null crashed retail in the emulator; OpenEgg warns and raises a script
+error instead. With no argument, one retail probe wrote to `outputToFile` and
+continued, while OpenEgg raised an error. The PS3 trace reads an unchecked
+stack value in that case, so the filename is not established as a default.
+Calling the same function through a local alias without arguments wrote the
+candidate filename `once` and then crashed the retail emulator, confirming
+that the observed no-argument result depends on call context.
 
 ## Additional bindings
 
@@ -111,8 +253,11 @@ orientation is now corrected. This has not yet been pixel-matched to PS3.
 
 Retail exposes the console-open and task-switch settings through `GameSystem`,
 and logging through `Logger`. The PS3 console-open query always returns zero.
-The task-switch flag round-trips, but its effect on task switching is not yet
-implemented. `GameMonkeyScript.traceInfo` is a no-op on PS3.
+The task-switch flag round-trips, but OpenEgg does not act on it and its effect
+on retail task switching is unverified. The PS3 getter and setter access a byte at offset 0x4c in the game
+system; the setter tests raw argument bits, so negative float zero enables it.
+Seven integer, float, null and extra-argument readings match retail.
+`GameMonkeyScript.traceInfo` is a no-op on PS3.
 
 The global memory-limit setters accept raw argument bits in the PS3 build.
 Integer and float argument probes now match. VM memory sizes and collection

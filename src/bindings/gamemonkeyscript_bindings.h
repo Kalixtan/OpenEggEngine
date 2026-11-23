@@ -3,8 +3,18 @@
 #include <string>
 
 void RegisterGameMonkeyScriptBindings(gmMachine& a_machine);
+enum class GameHook { Update, PreDraw, PostDraw };
+void CallRegisteredGameHook(gmMachine& machine, GameHook hook, int argument, bool hasArgument);
+bool FlushPendingGamePreDrawError(gmMachine& machine, const std::string& processPath);
 void RememberGameMonkeyScriptLoaded(const std::string& path);
 void RecordGameMonkeyScriptCompilationError(gmMachine& machine, const std::string& path);
+void LogGameMonkeyScriptCompilationError(gmMachine& machine, const std::string& path);
+void LogMissingScript(const std::string& path, bool fileMissing = false);
+void LogEntityCreationFailure(const std::string& name);
+bool LogProcessRuntimeException(gmMachine& machine, const std::string& path, const gmLog::Marker& marker,
+                                const std::string& globalFunction = {}, bool globalScope = false,
+                                bool includePending = false);
+void LogProcessInitWarning(const std::string& path);
 
 // Services one pending GameMonkeyScript.clean() pass at the native frame
 // update point. Retail consumes one requested pass per frame.

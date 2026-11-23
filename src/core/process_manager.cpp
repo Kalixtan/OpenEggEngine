@@ -8,6 +8,7 @@
 #include "../bindings/texture_bindings.h"
 #include "gmCall.h"
 #include "gmTableObject.h"
+#include "gmFunctionObject.h"
 #include "../bindings/process_base_bindings.h"
 #include "../bindings/process_handle_bindings.h"
 #include "../bindings/script_compat_bindings.h"
@@ -75,7 +76,7 @@ int ProcessManager::StartInitialProcess(const std::string& a_name) {
     return CreateProcess(a_name);
 }
 
-bool ProcessManager::TryAutoLoadScript(const std::string& a_processName) {
+bool ProcessManager::TryAutoLoadScript(const std::string& a_processName, std::string& loadedPath) {
     std::string rest = a_processName;
     const std::string prefix = "Platformer_";
     bool hasPrefix = a_processName.compare(0, prefix.size(), prefix) == 0;
@@ -86,8 +87,12 @@ bool ProcessManager::TryAutoLoadScript(const std::string& a_processName) {
     std::string path = flatPath;
     if (GetEngineContext().fileHelper->ReadTextFile(path, source)) {
         int errors = m_machine.ExecuteString(source.c_str(), nullptr, true, path.c_str());
-        if (errors) RecordGameMonkeyScriptCompilationError(m_machine, path);
-        if (!errors) RememberGameMonkeyScriptLoaded(path);
+        if (errors) {
+            LogGameMonkeyScriptCompilationError(m_machine, path);
+            m_machine.GetLog().Reset();
+            LogMissingScript(path);
+        }
+        if (!errors) { loadedPath = path; RememberGameMonkeyScriptLoaded(path); }
         return errors == 0;
     }
     if (hasPrefix) {
@@ -96,10 +101,15 @@ bool ProcessManager::TryAutoLoadScript(const std::string& a_processName) {
         path = "Platformer/" + nested + ".gm";
         if (path != flatPath && GetEngineContext().fileHelper->ReadTextFile(path, source)) {
             int errors = m_machine.ExecuteString(source.c_str(), nullptr, true, path.c_str());
-            if (errors) RecordGameMonkeyScriptCompilationError(m_machine, path);
-            if (!errors) RememberGameMonkeyScriptLoaded(path);
+            if (errors) {
+                LogGameMonkeyScriptCompilationError(m_machine, path);
+                m_machine.GetLog().Reset();
+                LogMissingScript(path);
+            }
+            if (!errors) { loadedPath = path; RememberGameMonkeyScriptLoaded(path); }
             return errors == 0;
         }
+        LogMissingScript(path, true);
         return false;
     }
 
@@ -110,11 +120,16 @@ bool ProcessManager::TryAutoLoadScript(const std::string& a_processName) {
         std::string tryPath = candidate + ".gm";
         if (GetEngineContext().fileHelper->ReadTextFile(tryPath, source)) {
             int errors = m_machine.ExecuteString(source.c_str(), nullptr, true, tryPath.c_str());
-            if (errors) RecordGameMonkeyScriptCompilationError(m_machine, tryPath);
-            if (!errors) RememberGameMonkeyScriptLoaded(tryPath);
+            if (errors) {
+                LogGameMonkeyScriptCompilationError(m_machine, tryPath);
+                m_machine.GetLog().Reset();
+                LogMissingScript(tryPath);
+            }
+            if (!errors) { loadedPath = tryPath; RememberGameMonkeyScriptLoaded(tryPath); }
             return errors == 0;
         }
     }
+    LogMissingScript(candidate + ".gm", true);
     return false;
 }
 
@@ -136,16 +151,36 @@ int ProcessManager::RunProcess(const std::string& a_name, bool a_replaceExisting
     if (a_replaceExisting) {
         if (Process* existing = GetByName(a_name)) QueueTerminate(existing->id);
     }
-    return CreateProcess(a_name);
+    return CreateProcess(a_name, true);
 }
 
-int ProcessManager::CreateProcess(const std::string& a_name) {
+int ProcessManager::CreateProcess(const std::string& a_name, bool a_keepMissing) {
+    const gmLog::Marker factoryMarker = m_machine.GetLog().GetMarker();
     gmVariable globalFunc = m_machine.GetGlobals()->Get(&m_machine, a_name.c_str());
-    if (globalFunc.m_type != GM_FUNCTION && TryAutoLoadScript(a_name)) {
+    std::string loadedPath;
+    if (globalFunc.m_type != GM_FUNCTION && TryAutoLoadScript(a_name, loadedPath)) {
         globalFunc = m_machine.GetGlobals()->Get(&m_machine, a_name.c_str());
     }
     if (globalFunc.m_type != GM_FUNCTION) {
+        if (!loadedPath.empty()) {
+            gmLog::Marker batchMarker = factoryMarker;
+            batchMarker.tail = nullptr;
+            LogProcessRuntimeException(m_machine, loadedPath, batchMarker, {}, true);
+        }
         std::fprintf(stderr, "ProcessManager::StartNewProcessList: global '%s' is not a function\n", a_name.c_str());
+        if (a_keepMissing) {
+            Process proc;
+            proc.id = static_cast<int>(AllocateRetailObjectId());
+            proc.name = a_name;
+            proc.nativeOnly = true;
+            proc.constructed = true;
+            proc.activationGeneration = m_dispatchGeneration + 1;
+            proc.table = gmVariable(m_machine.AllocTableObject());
+            RootGmVariable(m_machine, proc.table);
+            const int id = proc.id;
+            m_processes.push_back(std::move(proc));
+            return id;
+        }
         return -1;
     }
 
@@ -153,6 +188,13 @@ int ProcessManager::CreateProcess(const std::string& a_name) {
     Process proc;
     proc.id = id;
     proc.name = a_name;
+    const char* source = nullptr;
+    const char* filename = nullptr;
+    gmFunctionObject* factory = globalFunc.GetFunctionObjectSafe();
+    if (factory && m_machine.GetSourceCode(factory->GetSourceId(), source, filename) && filename)
+        proc.scriptPath = filename;
+    else
+        proc.scriptPath = a_name + ".gm";
     proc.activationGeneration = m_dispatchGeneration + 1;
     m_processes.push_back(proc);
 
@@ -178,15 +220,30 @@ int ProcessManager::CreateProcess(const std::string& a_name) {
     }
     call.AddParam(handle);
     call.End();
+    gmLog::Marker batchMarker = factoryMarker;
+    // Retail groups pending VM errors with a failing factory's error batch.
+    batchMarker.tail = nullptr;
+    const bool factoryFailed = LogProcessRuntimeException(m_machine, proc.scriptPath, batchMarker, a_name, false, true);
 
     if (!call.DidReturnVariable() || call.GetReturnedVariable().m_type != GM_TABLE) {
         std::fprintf(stderr, "ProcessManager::StartNewProcessList: '%s(p)' did not return a table\n", a_name.c_str());
+        if (a_keepMissing) {
+            Process* failed = Get(id);
+            if (failed) {
+                failed->nativeOnly = true;
+                failed->constructed = true;
+                failed->table = gmVariable(m_machine.AllocTableObject());
+                RootGmVariable(m_machine, failed->table);
+                return id;
+            }
+        }
         discardReservation();
         return -1;
     }
 
     Process* p = Get(id);
     p->table = call.GetReturnedVariable();
+    if (factoryFailed) p->scriptCallbacksDisabled = true;
     RootGmVariable(m_machine, p->table); // see process_manager.h -- GC can't see this otherwise
     FinishBringUp(id);
     return id;
@@ -197,17 +254,23 @@ void ProcessManager::FinishBringUp(int a_id) {
     if (!proc) return; // already gone (shouldn't happen -- just reserved)
     gmTableObject* table = (gmTableObject*)m_machine.GetObject(proc->table.m_value.m_ref);
     gmVariable tableVar = proc->table;
-
+    const std::string scriptPath = proc->scriptPath;
     InjectProcessBaseMethods(m_machine, table, a_id);
 
     // constructor() only -- init() is deferred, see Process::needsInit.
     gmCall ctorCall;
-    if (ctorCall.BeginTableFunction(&m_machine, "constructor", table, tableVar)) {
+    bool constructorFailed = false;
+    if (!proc->scriptCallbacksDisabled && ctorCall.BeginTableFunction(&m_machine, "constructor", table, tableVar)) {
+        const gmLog::Marker marker = m_machine.GetLog().GetMarker();
         ctorCall.End();
+        constructorFailed = LogProcessRuntimeException(m_machine, scriptPath, marker);
     }
 
     proc = Get(a_id); // constructor() may have reallocated m_processes
-    if (proc) proc->constructed = true;
+    if (proc) {
+        proc->constructed = true;
+        if (constructorFailed) proc->scriptCallbacksDisabled = true;
+    }
 }
 
 void ProcessManager::RunInit(int a_id) {
@@ -215,11 +278,15 @@ void ProcessManager::RunInit(int a_id) {
     if (!proc || !proc->constructed || !proc->needsInit) return;
     gmTableObject* table = (gmTableObject*)m_machine.GetObject(proc->table.m_value.m_ref);
     gmVariable tableVar = proc->table;
+    const std::string scriptPath = proc->scriptPath;
 
     gmCall initCall;
     gmint result = 1;
+    bool initFailed = false;
     if (initCall.BeginTableFunction(&m_machine, "init", table, tableVar)) {
+        const gmLog::Marker marker = m_machine.GetLog().GetMarker();
         initCall.End();
+        initFailed = LogProcessRuntimeException(m_machine, scriptPath, marker);
         if (initCall.DidReturnVariable() && initCall.GetReturnedVariable().m_type == GM_INT) {
             initCall.GetReturnedInt(result);
         } else {
@@ -228,10 +295,12 @@ void ProcessManager::RunInit(int a_id) {
                          ": expecting 'init()' to return a boolean.  Assuming true. "
                          "[process=%s id=%d]\n",
                          current ? current->name.c_str() : "<removed>", a_id);
+            LogProcessInitWarning(scriptPath);
         }
     }
 
     Process* p = Get(a_id); // init() may have reallocated m_processes
+    if (p && initFailed) p->scriptCallbacksDisabled = true;
     if (p && result) {
         p->needsInit = false;
         p->initialized = true;
@@ -380,7 +449,11 @@ void ProcessManager::ResetProcessList() {
         gmVariable tableVar = proc.table;
         gmTableObject* table = (gmTableObject*)m_machine.GetObject(tableVar.m_value.m_ref);
         gmCall call;
-        if (call.BeginTableFunction(&m_machine, "destructor", table, tableVar)) call.End();
+        if (!proc.scriptCallbacksDisabled && call.BeginTableFunction(&m_machine, "destructor", table, tableVar)) {
+            const gmLog::Marker marker = m_machine.GetLog().GetMarker();
+            call.End();
+            LogProcessRuntimeException(m_machine, proc.scriptPath, marker);
+        }
     }
 
     // Platformer_Main owns the global sequencer and level voices. Its retail
@@ -423,9 +496,14 @@ void ProcessManager::DestroyProcess(int a_id) {
 
     if (a_id == m_pauseExemptProcessId) ApplyPauseState(false, -1);
     gmVariable tableVar = proc->table;
+    const std::string scriptPath = proc->scriptPath;
     gmTableObject* table = (gmTableObject*)m_machine.GetObject(tableVar.m_value.m_ref);
     gmCall call;
-    if (call.BeginTableFunction(&m_machine, "destructor", table, tableVar)) call.End();
+    if (!proc->scriptCallbacksDisabled && call.BeginTableFunction(&m_machine, "destructor", table, tableVar)) {
+        const gmLog::Marker marker = m_machine.GetLog().GetMarker();
+        call.End();
+        LogProcessRuntimeException(m_machine, scriptPath, marker);
+    }
 
     for (auto it = m_processes.begin(); it != m_processes.end(); ++it) {
         if (it->id != a_id) continue;
@@ -593,16 +671,26 @@ void ProcessManager::UpdateAll(float a_deltaMs, const std::function<void()>& a_u
         if (m_pauseDispatchPaused && proc.id != m_pauseDispatchExemptProcessId) continue;
         if (!proc.constructed) continue;
         const int processId = proc.id; // callbacks may reallocate m_processes
-        if (proc.needsInit) {
+        if (proc.scriptCallbacksDisabled) {
+            // Native initialization still completes without another script call.
+            if (proc.needsInit) {
+                proc.needsInit = false;
+                proc.initialized = true;
+            }
+        } else if (proc.needsInit) {
             RunInit(processId);
         } else if (proc.initialized) {
             gmTableObject* table = (gmTableObject*)m_machine.GetObject(proc.table.m_value.m_ref);
             gmVariable tableVar = proc.table;
+            const std::string scriptPath = proc.scriptPath;
             gmCall call;
             if (call.BeginTableFunction(&m_machine, "update", table, tableVar)) {
+                const gmLog::Marker marker = m_machine.GetLog().GetMarker();
                 call.AddParamFloat(a_deltaMs);
                 call.End();
-
+                if (LogProcessRuntimeException(m_machine, scriptPath, marker)) {
+                    if (Process* current = Get(processId)) current->scriptCallbacksDisabled = true;
+                }
             }
         }
 
@@ -644,10 +732,16 @@ void ProcessManager::PostUpdateAll(float a_deltaMs) {
         if (m_pauseDispatchPaused && proc.id != m_pauseDispatchExemptProcessId) continue;
         gmTableObject* table = (gmTableObject*)m_machine.GetObject(proc.table.m_value.m_ref);
         gmVariable tableVar = proc.table;
+        const std::string scriptPath = proc.scriptPath;
+        const int processId = proc.id;
         gmCall call;
-        if (call.BeginTableFunction(&m_machine, "postUpdate", table, tableVar)) {
+        if (!proc.scriptCallbacksDisabled && call.BeginTableFunction(&m_machine, "postUpdate", table, tableVar)) {
+            const gmLog::Marker marker = m_machine.GetLog().GetMarker();
             call.AddParamFloat(a_deltaMs);
             call.End();
+            if (LogProcessRuntimeException(m_machine, scriptPath, marker)) {
+                if (Process* current = Get(processId)) current->scriptCallbacksDisabled = true;
+            }
         }
     }
 }
@@ -664,15 +758,20 @@ void ProcessManager::NotifyEntityDeleted(const gmVariable& a_entity) {
 
     for (int id : processIds) {
         Process* process = Get(id);
-        if (!process || process->table.m_type != GM_TABLE) continue;
+        if (!process || process->scriptCallbacksDisabled || process->table.m_type != GM_TABLE) continue;
         gmVariable tableVar = process->table;
         gmTableObject* table = (gmTableObject*)m_machine.GetObject(tableVar.m_value.m_ref);
         if (!table || table->Get(&m_machine, "onEntityDelete").m_type != GM_FUNCTION) continue;
 
+        const std::string scriptPath = process->scriptPath;
         gmCall call;
         if (call.BeginTableFunction(&m_machine, "onEntityDelete", table, tableVar)) {
+            const gmLog::Marker marker = m_machine.GetLog().GetMarker();
             call.AddParam(EntityScriptValue(a_entity));
             call.End();
+            if (LogProcessRuntimeException(m_machine, scriptPath, marker)) {
+                if (Process* current = Get(id)) current->scriptCallbacksDisabled = true;
+            }
         }
     }
 }
@@ -705,9 +804,14 @@ void ProcessManager::DispatchKeyEventNamed(int a_keycode, const char* methodName
         gmTableObject* table = (gmTableObject*)m_machine.GetObject(proc->table.m_value.m_ref);
         gmVariable tableVar = proc->table;
         gmCall call;
-        if (call.BeginTableFunction(&m_machine, methodName, table, tableVar)) {
+        if (!proc->scriptCallbacksDisabled && call.BeginTableFunction(&m_machine, methodName, table, tableVar)) {
+            const std::string scriptPath = proc->scriptPath;
+            const gmLog::Marker marker = m_machine.GetLog().GetMarker();
             call.AddParamInt(a_keycode);
             call.End();
+            if (LogProcessRuntimeException(m_machine, scriptPath, marker)) {
+                if (Process* current = Get(focusId)) current->scriptCallbacksDisabled = true;
+            }
         }
         return;
     }
@@ -722,9 +826,15 @@ void ProcessManager::DispatchKeyEventNamed(int a_keycode, const char* methodName
         gmTableObject* table = (gmTableObject*)m_machine.GetObject(proc.table.m_value.m_ref);
         gmVariable tableVar = proc.table;
         gmCall call;
-        if (call.BeginTableFunction(&m_machine, methodName, table, tableVar)) {
+        if (!proc.scriptCallbacksDisabled && call.BeginTableFunction(&m_machine, methodName, table, tableVar)) {
+            const int processId = proc.id;
+            const std::string scriptPath = proc.scriptPath;
+            const gmLog::Marker marker = m_machine.GetLog().GetMarker();
             call.AddParamInt(a_keycode);
             call.End();
+            if (LogProcessRuntimeException(m_machine, scriptPath, marker)) {
+                if (Process* current = Get(processId)) current->scriptCallbacksDisabled = true;
+            }
         }
     }
 }
@@ -742,9 +852,16 @@ void ProcessManager::PreDrawAll() {
         gmTableObject* table = (gmTableObject*)m_machine.GetObject(proc.table.m_value.m_ref);
         gmVariable tableVar = proc.table;
         int id = proc.id;
+        const std::string scriptPath = proc.scriptPath;
         gmCall call;
-        if (call.BeginTableFunction(&m_machine, "preDraw", table, tableVar)) {
+        if (!proc.scriptCallbacksDisabled && call.BeginTableFunction(&m_machine, "preDraw", table, tableVar)) {
+            const gmLog::Marker marker = m_machine.GetLog().GetMarker();
             call.End();
+            if (FlushPendingGamePreDrawError(m_machine, scriptPath)) {
+                if (Process* current = Get(id)) current->scriptCallbacksDisabled = true;
+            } else if (LogProcessRuntimeException(m_machine, scriptPath, marker)) {
+                if (Process* current = Get(id)) current->scriptCallbacksDisabled = true;
+            }
         }
         // Re-fetch by id -- preDraw() may have recursively started/reaped
         // processes and reallocated m_processes (same hazard as
@@ -778,9 +895,14 @@ void ProcessManager::PostDrawAll() {
         gmTableObject* table = (gmTableObject*)m_machine.GetObject(proc.table.m_value.m_ref);
         gmVariable tableVar = proc.table;
         int id = proc.id;
+        const std::string scriptPath = proc.scriptPath;
         gmCall call;
-        if (call.BeginTableFunction(&m_machine, "postDraw", table, tableVar)) {
+        if (!proc.scriptCallbacksDisabled && call.BeginTableFunction(&m_machine, "postDraw", table, tableVar)) {
+            const gmLog::Marker marker = m_machine.GetLog().GetMarker();
             call.End();
+            if (LogProcessRuntimeException(m_machine, scriptPath, marker)) {
+                if (Process* current = Get(id)) current->scriptCallbacksDisabled = true;
+            }
         }
         // See PreDrawAll's identical re-fetch -- same reentrancy hazard.
         if (Process* p = Get(id)) {

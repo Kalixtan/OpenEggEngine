@@ -1142,21 +1142,8 @@ bool gmCodeGenPrivate::GenExprOpUnary(const gmCodeTreeNode * a_node, gmByteCodeG
 }
 
 
-// ENGINE PATCH: '?' "exists" prefix operator. Confirmed real retail
-// GameMonkeyScript syntax (used pervasively across game_data/*.gm --
-// !?x, ?a.b.c, ?(expr)) that isn't part of stock GameMonkeyScript's grammar
-// at all. Unlike a plain `x != null`, `?x` must not let a null anywhere in
-// the middle of a member/index chain (a.b.c where a.b is a valid-but-absent
-// table key, itself legitimately null) kill the whole thread the way a bare
-// `a.b.c` would (BC_GETDOT/BC_GETIND on a null operand normally jumps
-// straight to the thread's exception handler, which kills it -- see
-// gmThread.cpp). So the operand is compiled inside a BC_EXISTS_BEGIN/
-// BC_EXISTS_END bracket rather than emitting one opcode after a normally-
-// compiled operand the way every other unary operator does (see
-// GenExprOpUnary above): BEGIN puts the thread into a mode where GETDOT/
-// GETIND treat a null operand as "push null, note it happened" instead of
-// throwing; END converts whatever ended up on the stack into a real
-// boolean (true only if non-null AND nothing was suppressed along the way).
+// Retail's '?' operator checks the evaluated value for null. Member and
+// index access still raise an exception when their receiver is null.
 bool gmCodeGenPrivate::GenExprOpExists(const gmCodeTreeNode * a_node, gmByteCodeGen * a_byteCode)
 {
   GM_ASSERT(a_node->m_type == CTNT_EXPRESSION && a_node->m_subType == CTNET_OPERATION);

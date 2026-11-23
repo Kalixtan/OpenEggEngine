@@ -33,6 +33,8 @@ gmLog::~gmLog()
 
 void gmLog::Reset()
 {
+  m_deferred.clear();
+  ++m_generation;
   m_first = NULL;
   m_last = NULL;
   m_curr = NULL;
@@ -43,6 +45,8 @@ void gmLog::Reset()
 
 void gmLog::ResetAndFreeMemory()
 {
+  m_deferred.clear();
+  ++m_generation;
   m_first = NULL;
   m_last = NULL;
   m_curr = NULL;
@@ -77,6 +81,7 @@ void GM_CDECL gmLog::LogEntry(const char * a_format, ...)
       entry->m_text = text;
       entry->m_next = NULL;
       entry->m_sourceLine = -1;
+      entry->m_runtimeSource = false;
       if(m_last)
       {
         m_last->m_next = entry;
@@ -90,6 +95,23 @@ void GM_CDECL gmLog::LogEntry(const char * a_format, ...)
   }
 }
 
+void GM_CDECL gmLog::LogDeferredEntry(const char * a_format, ...)
+{
+  char buffer[GMLOG_CHAINSIZE];
+  va_list args;
+  va_start(args, a_format);
+  _gmvsnprintf(buffer, sizeof(buffer), a_format, args);
+  va_end(args);
+  buffer[sizeof(buffer) - sizeof(GM_NL)] = '\0';
+  m_deferred.emplace_back(buffer);
+}
+
+void gmLog::FlushDeferred()
+{
+  for(const std::string& message : m_deferred) LogEntry("%s", message.c_str());
+  m_deferred.clear();
+}
+
 void gmLog::LogSourceError(int a_line, const char * a_message)
 {
   Entry * previous = m_last;
@@ -97,7 +119,7 @@ void gmLog::LogSourceError(int a_line, const char * a_message)
   if(m_last && m_last != previous) m_last->m_sourceLine = a_line;
 }
 
-const char * gmLog::GetEntry(bool &a_first, int * a_sourceLine)
+const char * gmLog::GetEntry(bool &a_first, int * a_sourceLine, bool * a_runtimeSource)
 {
   if(a_first == true)
   {
@@ -109,11 +131,48 @@ const char * gmLog::GetEntry(bool &a_first, int * a_sourceLine)
   {
     const char * text = m_curr->m_text;
     if(a_sourceLine) *a_sourceLine = m_curr->m_sourceLine;
+    if(a_runtimeSource) *a_runtimeSource = m_curr->m_runtimeSource;
     m_curr = m_curr->m_next;
     return text;
   }
 
   return NULL;
+}
+
+const char * gmLog::GetEntryAfter(const Marker& marker, bool &a_first, bool * a_runtimeSource)
+{
+  if(a_first)
+  {
+    a_first = false;
+    m_curr = marker.generation == m_generation && marker.tail
+      ? static_cast<Entry *>(marker.tail)->m_next : m_first;
+  }
+  if(!m_curr) return NULL;
+  const char * text = m_curr->m_text;
+  if(a_runtimeSource) *a_runtimeSource = m_curr->m_runtimeSource;
+  m_curr = m_curr->m_next;
+  return text;
+}
+
+void gmLog::DiscardAfter(const Marker& marker)
+{
+  if(marker.generation != m_generation || !marker.tail) { Reset(); return; }
+  m_last = static_cast<Entry *>(marker.tail);
+  m_last->m_next = NULL;
+  m_curr = NULL;
+}
+
+bool gmLog::RemoveTrailingBlank()
+{
+  if(!m_last || strcmp(m_last->m_text, GM_NL) != 0) return false;
+  Entry * previous = NULL;
+  for(Entry * entry = m_first; entry && entry != m_last; entry = entry->m_next)
+    previous = entry;
+  if(previous) previous->m_next = NULL;
+  else m_first = NULL;
+  m_last = previous;
+  m_curr = NULL;
+  return true;
 }
 
 

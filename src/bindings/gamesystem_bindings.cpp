@@ -8,6 +8,7 @@
 #include "gmCall.h"
 #include "vector2d_bindings.h"
 #include "sequencer_bindings.h"
+#include "process_handle_bindings.h"
 #include "../core/strict_calls.h"
 #include <cstdio>
 #include <cstdlib>
@@ -213,6 +214,7 @@ gmType g_processListRefType = -1;
 
 struct ProcessListRefData {
     std::vector<gmVariable> processes;
+    std::vector<gmVariable> ownedHandles;
     size_t index = 0; // size() is the linked-list sentinel/end position
 };
 
@@ -242,8 +244,10 @@ int GM_CDECL gmf_processListRef_size(gmThread* a_thread) {
     a_thread->PushInt(it ? (gmint)it->processes.size() : 0);
     return GM_OK;
 }
-void GM_CDECL ProcessListRefGCDestruct(gmMachine*, gmUserObject* a_object) {
-    delete (ProcessListRefData*)a_object->m_user;
+void GM_CDECL ProcessListRefGCDestruct(gmMachine* machine, gmUserObject* a_object) {
+    auto* data = (ProcessListRefData*)a_object->m_user;
+    for (const gmVariable& handle : data->ownedHandles) UnrootGmVariable(*machine, handle);
+    delete data;
 }
 gmFunctionEntry s_processListRefLib[] = {
     {"get", gmf_processListRef_get, nullptr},
@@ -372,7 +376,9 @@ int GM_CDECL gmf_runProcess(gmThread* a_thread) {
             }
         }
     }
-    if (proc) a_thread->Push(proc->table); else a_thread->PushNull();
+    if (proc && proc->nativeOnly) a_thread->Push(CreateProcessHandle(*a_thread->GetMachine(), proc->id));
+    else if (proc) a_thread->Push(proc->table);
+    else a_thread->PushNull();
     return GM_OK;
 }
 
@@ -405,7 +411,8 @@ int GM_CDECL gmf_getProcess(gmThread* a_thread) {
             proc = pm->Get(p.m_value.m_int);
         }
     }
-    if (proc) a_thread->Push(proc->table);
+    if (proc && proc->nativeOnly) a_thread->Push(CreateProcessHandle(*a_thread->GetMachine(), proc->id));
+    else if (proc) a_thread->Push(proc->table);
     else a_thread->PushNull();
     return GM_OK;
 }
@@ -428,7 +435,14 @@ int GM_CDECL gmf_getAllProcesses(gmThread* a_thread) {
         int n = pm->GetCount();
         for (int i = 0; i < n; ++i) {
             Process* p = pm->GetByIndex(i);
-            if (p) it->processes.push_back(p->table);
+            if (p && p->nativeOnly) {
+                gmVariable handle = CreateProcessHandle(*a_thread->GetMachine(), p->id);
+                RootGmVariable(*a_thread->GetMachine(), handle);
+                it->ownedHandles.push_back(handle);
+                it->processes.push_back(handle);
+            } else if (p) {
+                it->processes.push_back(p->table);
+            }
         }
     }
     a_thread->PushNewUser(it, g_processListRefType);
@@ -449,7 +463,8 @@ int GM_CDECL gmf_getProcessByIndex(gmThread* a_thread) {
     const gmint index = a_thread->Param(0).m_value.m_int;
     ProcessManager* pm = GetEngineContext().processManager;
     Process* p = pm ? pm->GetByIndex(index) : nullptr;
-    if (p) a_thread->Push(p->table);
+    if (p && p->nativeOnly) a_thread->Push(CreateProcessHandle(*a_thread->GetMachine(), p->id));
+    else if (p) a_thread->Push(p->table);
     else a_thread->PushNull();
     return GM_OK;
 }

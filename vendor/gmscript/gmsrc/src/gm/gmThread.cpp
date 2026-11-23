@@ -18,6 +18,7 @@
 #include "gmMachineLib.h"
 #include "gmStringObject.h"
 #include "gmTableObject.h"
+#include <cstdio>
 
 // helper macros
 
@@ -30,6 +31,40 @@
 #define CALLOPERATOR(TYPE, OPERATOR) (m_machine->GetTypeOperator((TYPE), (OPERATOR)))
 #define GMTHREAD_LOG m_machine->GetLog().LogEntry
 #define PUSHNULL top->m_type = GM_NULL; top->m_value.m_ref = 0; ++top;
+
+// Retail reports invalid binary operations using symbols and operand values.
+static const char * gmRetailOperatorSymbol(gmOperator op)
+{
+  switch(op)
+  {
+    case O_GETIND: return "[]";
+    case O_ADD: return "+"; case O_SUB: return "-";
+    case O_MUL: return "*"; case O_DIV: return "/"; case O_REM: return "%";
+    case O_BIT_OR: return "|"; case O_BIT_XOR: return "^"; case O_BIT_AND: return "&";
+    case O_BIT_SHIFTLEFT: return "<<"; case O_BIT_SHIFTRIGHT: return ">>";
+    case O_LT: return "<"; case O_GT: return ">"; case O_LTE: return "<=";
+    case O_GTE: return ">="; case O_EQ: return "=="; case O_NEQ: return "!=";
+    default: return "undefined";
+  }
+}
+
+static const char * gmRetailErrorValue(gmMachine * machine, const gmVariable& value,
+                                      char * buffer, size_t size)
+{
+  switch(value.m_type)
+  {
+    case GM_NULL: return "null";
+    case GM_INT: std::snprintf(buffer, size, "%d", value.m_value.m_int); return buffer;
+    case GM_FLOAT: std::snprintf(buffer, size, "%f", (double)value.m_value.m_float); return buffer;
+    case GM_STRING: return value.GetStringObjectSafe()->GetString();
+    case GM_TABLE:
+    {
+      const char * native = value.GetTableObjectSafe()->GetNativeTypeName();
+      return native ? native : machine->GetTypeName(value.m_type);
+    }
+    default: return machine->GetTypeName(value.m_type);
+  }
+}
 
 // helper functions
 void gmGetLineFromString(const char * a_string, int a_line, char * a_buffer, int a_len)
@@ -326,35 +361,11 @@ gmThread::State gmThread::Sys_Execute(gmVariable * a_return)
         } 
         else
         {
-          // ENGINE PATCH: null-tolerant arithmetic, same reasoning as
-          // BC_GETDOT's own null-receiver leniency (see that case's header
-          // comment) and BC_GETIND's existing `?`-scoped null tolerance a
-          // few lines below -- but UNSCOPED (not gated on m_existsDepth),
-          // matching this whole engine's established "leniency over hard
-          // exceptions" precedent. Confirmed real, reproducible crash
-          // without this: entity types left unconfigured by this engine's
-          // simplified on-screen-activation system (MarshmallowTree.gm,
-          // SwayingTree.gm, GoAroundGuy.gm -- see ConfigureUnconfiguredEntities's
-          // header comment, entity_bindings.cpp) have `this.mainpb` null;
-          // `.getPos()` on a null receiver already returns null leniently
-          // (the null-call-hook path), but `headbase - this.mainpb.getPos()`
-          // then hit THIS "operator sub undefined for type null and null"
-          // exception on the subtraction itself, every single frame,
-          // forever -- an unbounded log-spam loop that pins a CPU core.
-          // Scoped to arithmetic only (+-*/%), not the bitwise/comparison
-          // operators sharing this case block -- comparing a null against
-          // something with </> has no sensible fallback the way "null
-          // minus null is null" does, and no real crash evidence exists
-          // for those, so left throwing rather than guessing.
-          bool isArithmetic = instruction32[-1] == BC_OP_ADD || instruction32[-1] == BC_OP_SUB ||
-                               instruction32[-1] == BC_OP_MUL || instruction32[-1] == BC_OP_DIV ||
-                               instruction32[-1] == BC_OP_REM;
-          if (isArithmetic && (operand->m_type == GM_NULL || (operand + 1)->m_type == GM_NULL))
-          {
-            operand->Nullify();
-            break;
-          }
-          GMTHREAD_LOG("operator %s undefined for type %s and %s", gmGetOperatorName((gmOperator) instruction32[-1]), m_machine->GetTypeName(operand->m_type), m_machine->GetTypeName((operand + 1)->m_type));
+          char left[256], right[256];
+          m_machine->GetLog().LogDeferredEntry("cannot do: %s %s %s",
+                       gmRetailErrorValue(m_machine, operand[0], left, sizeof(left)),
+                       gmRetailOperatorSymbol((gmOperator) instruction32[-1]),
+                       gmRetailErrorValue(m_machine, operand[1], right, sizeof(right)));
           goto LabelException;
         }
 
@@ -387,16 +398,7 @@ gmThread::State gmThread::Sys_Execute(gmVariable * a_return)
         }
         else
         {
-          // ENGINE PATCH: '?' operator support -- see the matching BC_GETDOT
-          // comment above. Only suppress the specifically-null-operand case,
-          // not any other "operator undefined for type" situation.
-          if(operand->m_type == GM_NULL && m_existsDepth > 0)
-          {
-            m_existsHitNull = true;
-            operand->Nullify();
-            break;
-          }
-          GMTHREAD_LOG("operator %s undefined for type %s and %s", gmGetOperatorName((gmOperator) instruction32[-1]), m_machine->GetTypeName(operand->m_type), m_machine->GetTypeName((operand + 1)->m_type));
+          GMTHREAD_LOG("operator %s undefined for type %s and %s", gmRetailOperatorSymbol((gmOperator) instruction32[-1]), m_machine->GetTypeName(operand->m_type), m_machine->GetTypeName((operand + 1)->m_type));
           goto LabelException;
         }
 
@@ -439,21 +441,15 @@ gmThread::State gmThread::Sys_Execute(gmVariable * a_return)
       {
         break;
       }
-      // ENGINE PATCH: '?' "exists" prefix operator -- see gmByteCode.h,
-      // gmCodeGen.cpp's GenExprOpExists, and the BC_GETDOT/BC_GETIND patches
-      // above.
+      // The operand is evaluated before the existence check.
       case BC_EXISTS_BEGIN :
       {
-        ++m_existsDepth;
         break;
       }
       case BC_EXISTS_END :
       {
-        --m_existsDepth;
         operand = top - 1;
-        bool exists = (operand->m_type != GM_NULL) && !m_existsHitNull;
-        m_existsHitNull = false;
-        operand->SetInt(exists ? 1 : 0);
+        operand->SetInt(operand->m_type != GM_NULL ? 1 : 0);
         break;
       }
       case BC_LINE :
@@ -491,31 +487,10 @@ gmThread::State gmThread::Sys_Execute(gmVariable * a_return)
         }
         if(t1 == GM_NULL)
         {
-          // ENGINE PATCH: '?' operator support -- a `?a.b.c` chain where an
-          // intermediate result is null must not kill the thread the way a
-          // bare `a.b.c` does; see gmCodeGen.cpp's GenExprOpExists.
-          //
-          // ENGINE PATCH (widened): `a.b` on a null `a` outside a `?` chain
-          // used to be a hard exception ("getdot failed", aborting the
-          // entire calling function). Confirmed a real, repeatedly-hit
-          // retail-script pattern instead: multiple genuine call chains in
-          // this corpus null-dot a field that is legitimately unset in
-          // some valid states, expecting the SAME lenient "just yields
-          // null" behavior every other missing-method/missing-field
-          // lookup in this engine already has (see the "member lookup
-          // that came back null" comment just below, and strict_calls.h's
-          // whole null-call-leniency design) -- e.g. EntityPacks/
-          // BaseNotePlant.gm:1015's `this.graphic.draw(drawList); //We
-          // need to draw even if not got!` explicitly documents that its
-          // OWN author expected this call to sometimes run against an
-          // unset `this.graphic`, which only makes sense if retail's real
-          // engine doesn't hard-crash here either. Treating a null
-          // receiver identically to a null lookup RESULT (both just
-          // "the whole dotted expression is null") makes this consistent
-          // with every other null-tolerant path in this engine instead of
-          // being the one hard-abort exception to the rule.
-          operand->Nullify();
-          break;
+          const gmStringObject * memberName = (gmStringObject *) GM_MOBJECT(m_machine, member);
+          m_machine->GetLog().LogDeferredEntry("\"%s\" does not exist because left of \".\" is: null.",
+                                                memberName->GetString());
+          goto LabelException;
         }
         *operand = m_machine->GetTypeVariable(t1, gmVariable(GM_STRING, member));
         // ENGINE PATCH: strict-call diagnostics, see gmThread.h's
@@ -1148,6 +1123,9 @@ LabelException:
 
   // spit out error info
   LogLineFile();
+  m_machine->GetLog().LogEntry("");
+  m_machine->GetLog().MarkRuntimeException();
+  m_machine->GetLog().FlushDeferred();
   LogCallStack();
 
   // call machine exception handler
@@ -1193,8 +1171,6 @@ void gmThread::Sys_Reset(int a_id)
   m_id = a_id;
   m_numParameters = 0;
   m_user = 0;
-  m_existsDepth = 0;    // ENGINE PATCH: '?' operator, see gmThread.h
-  m_existsHitNull = false;
   m_lastNullSymbol = 0; // ENGINE PATCH: strict-call diagnostics, see gmThread.h
   m_lastNullSlot = -1;
   m_strictCallerFn = 0;
@@ -1495,10 +1471,12 @@ void gmThread::LogLineFile()
         char buffer[80];
         gmGetLineFromString(source, line, buffer, 80);
         m_machine->GetLog().LogEntry(GM_NL"%s(%d) : %s", filename, line, buffer);
+        m_machine->GetLog().MarkLastRuntimeSource();
       }
       else
       {
         m_machine->GetLog().LogEntry(GM_NL"unknown(%d) : ", line);
+        m_machine->GetLog().MarkLastRuntimeSource();
       }
     }
   }
@@ -1545,6 +1523,27 @@ void gmThread::LogCallStack()
   while(frame)
   {
     // get the function object
+    gmVariable * fnVar = &m_stack[base - 1];
+    if(fnVar->m_type == GM_FUNCTION)
+    {
+      gmFunctionObject * fn = (gmFunctionObject *) GM_MOBJECT(m_machine, fnVar->m_value.m_ref);
+      m_machine->GetLog().LogEntry("%3d: %s", fn->GetLine(ip), fn->GetDebugName());
+    }
+    base = frame->m_returnBase;
+    ip = frame->m_returnAddress;
+    frame = frame->m_prev;
+  }
+  m_machine->GetLog().LogEntry("");
+}
+
+void gmThread::AppendNestedCallStack()
+{
+  if(!m_machine->GetLog().RemoveTrailingBlank()) return;
+  gmStackFrame * frame = m_frame;
+  int base = m_base;
+  const gmuint8 * ip = m_instruction;
+  while(frame)
+  {
     gmVariable * fnVar = &m_stack[base - 1];
     if(fnVar->m_type == GM_FUNCTION)
     {

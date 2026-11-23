@@ -106,8 +106,8 @@ enum gmByteCode
   // ?a.b.c, ?(expr)). Appended at the very end of the enum, not inserted
   // into the BC_GETDOT..BC_NOP prefix that must stay positionally aligned
   // with the parallel gmOperator enum.
-  BC_EXISTS_BEGIN,    // enter a suppressed-null-exception scope, stack neutral
-  BC_EXISTS_END,      // leave scope; pop tos, push bool(tos non-null && no suppressed null occurred)
+  BC_EXISTS_BEGIN,    // mark the start of an existence expression
+  BC_EXISTS_END,      // replace the evaluated value with its non-null status
 };
 
 #if GM_COMPILE_DEBUG

@@ -225,6 +225,7 @@ public:
   inline unsigned int GetSystemMemUsed() const { return (m_size * sizeof(gmVariable)) + sizeof(this); }
 
   void LogCallStack();
+  void AppendNestedCallStack();
 
   /// \brief Sys_SetBlocks() will set the blocking list for the thread.
   inline void Sys_SetBlocks(gmBlock * a_block) { m_blocks = a_block; }
@@ -272,14 +273,6 @@ private:
   gmSignal * m_signals; // list of potentially active signals on this thread.
   gmBlock * m_blocks; // list of active blocks when thread is in BLOCKED state.
   short m_numParameters;
-
-  // ENGINE PATCH: '?' "exists" operator state (see gmByteCode.h's
-  // BC_EXISTS_BEGIN/END and gmCodeGen.cpp's GenExprOpExists). Real scripts
-  // don't nest '?' expressions (checked: no genuine `??` usage anywhere in
-  // game_data), so a single shared depth counter + hit flag is sufficient;
-  // see the comment on GenExprOpExists for why this needs to exist at all.
-  int m_existsDepth = 0;
-  bool m_existsHitNull = false;
 
   // ENGINE PATCH: strict-call diagnostics (see GMSCRIPT_PATCHES.md #5).
   // Retail collapses a call on a null callee to a null return (patch #4) --

@@ -32,6 +32,9 @@ struct Process {
     };
     int id = 0;
     std::string name;
+    std::string scriptPath;
+    // A retail process can exist even when its script fails to load.
+    bool nativeOnly = false;
     // Platformer_Main initializes these native grid dimensions at creation.
     int numCellsX = 16;
     int numCellsY = 9;
@@ -40,6 +43,7 @@ struct Process {
     // through the VM log, so this remains clear unless a future traced path
     // establishes a corresponding persistent state transition.
     bool hasErrors = false;
+    bool scriptCallbacksDisabled = false;
     // Native fire-ground owner state. Retail vtable +0x34 initializes the
     // shader owner once; later update callbacks at +0x38 step these scalars.
     bool hasNativeGroundFireOwner = false;
@@ -228,6 +232,6 @@ private:
     void ApplyPauseState(bool a_active, int a_exemptProcessId);
     void DestroyProcess(int a_id);
 
-    bool TryAutoLoadScript(const std::string& a_processName);
-    int CreateProcess(const std::string& a_name);
+    bool TryAutoLoadScript(const std::string& a_processName, std::string& loadedPath);
+    int CreateProcess(const std::string& a_name, bool a_keepMissing = false);
 };

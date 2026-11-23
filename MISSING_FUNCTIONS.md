@@ -10,6 +10,7 @@
 - `ColourScheme.COLOURSCHEME_SetTexturePaletteColour`
 - `ColourScheme.COLOURSCHEME_SetTransitionTime`
 - `Entity.freeze`
+- `EntityManager.createEntity`
 - `EntityBase.ENTITYBASE_GetMixerChannelIDList`
 - `EntityBase.ENTITYBASE_GetMixerIDList`
 - `EntityBase.getStepHeight`
@@ -23,6 +24,7 @@
 - `Game.GAME_hack_setIsPlayerFingers`
 - `Logger.getChangeID`
 - `Logger.getOutput`
+- `Logger.outputToFile`
 - `GameSystem.isShouldPauseOnTaskSwitch`
 - `GameSystem.setShouldPauseOnTaskSwitch`
 - `GameMonkeyScript.saveTableToCompressedJsonFile`

@@ -2,6 +2,7 @@
 #include <cstdint>
 #include "gmThread.h"
 #include "gmCall.h"
+#include "gmFunctionObject.h"
 #include "entity_bindings.h"
 #include "entity_handle.h"
 #include "gamemonkeyscript_bindings.h"
@@ -3181,7 +3182,7 @@ void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int
     a_table->Set(&a_machine, "deleteLFO", gmVariable(a_machine.AllocFunctionObject(gmf_deleteLFO)));
 }
 
-bool TryAutoLoadEntityScript(gmMachine& a_machine, const std::string& a_typeName) {
+bool TryAutoLoadEntityScript(gmMachine& a_machine, const std::string& a_typeName, std::string& loadedPath) {
     std::string rest = a_typeName;
     const std::string prefix = "Platformer_";
     bool hasPrefix = a_typeName.compare(0, prefix.size(), prefix) == 0;
@@ -3192,8 +3193,12 @@ bool TryAutoLoadEntityScript(gmMachine& a_machine, const std::string& a_typeName
     std::string path = flatPath;
     if (GetEngineContext().fileHelper->ReadTextFile(path, source)) {
         int errors = a_machine.ExecuteString(source.c_str(), nullptr, true, path.c_str());
-        if (errors) RecordGameMonkeyScriptCompilationError(a_machine, path);
-        if (!errors) RememberGameMonkeyScriptLoaded(path);
+        if (errors) {
+            LogGameMonkeyScriptCompilationError(a_machine, path);
+            a_machine.GetLog().Reset();
+            LogMissingScript(path);
+        }
+        if (!errors) { loadedPath = path; RememberGameMonkeyScriptLoaded(path); }
         return errors == 0;
     }
     if (hasPrefix) {
@@ -3202,10 +3207,15 @@ bool TryAutoLoadEntityScript(gmMachine& a_machine, const std::string& a_typeName
         path = "Platformer/" + nested + ".gm";
         if (path != flatPath && GetEngineContext().fileHelper->ReadTextFile(path, source)) {
             int errors = a_machine.ExecuteString(source.c_str(), nullptr, true, path.c_str());
-            if (errors) RecordGameMonkeyScriptCompilationError(a_machine, path);
-            if (!errors) RememberGameMonkeyScriptLoaded(path);
+            if (errors) {
+                LogGameMonkeyScriptCompilationError(a_machine, path);
+                a_machine.GetLog().Reset();
+                LogMissingScript(path);
+            }
+            if (!errors) { loadedPath = path; RememberGameMonkeyScriptLoaded(path); }
             return errors == 0;
         }
+        LogMissingScript(path, true);
         return false;
     }
 
@@ -3216,11 +3226,16 @@ bool TryAutoLoadEntityScript(gmMachine& a_machine, const std::string& a_typeName
         std::string tryPath = candidate + ".gm";
         if (GetEngineContext().fileHelper->ReadTextFile(tryPath, source)) {
             int errors = a_machine.ExecuteString(source.c_str(), nullptr, true, tryPath.c_str());
-            if (errors) RecordGameMonkeyScriptCompilationError(a_machine, tryPath);
-            if (!errors) RememberGameMonkeyScriptLoaded(tryPath);
+            if (errors) {
+                LogGameMonkeyScriptCompilationError(a_machine, tryPath);
+                a_machine.GetLog().Reset();
+                LogMissingScript(tryPath);
+            }
+            if (!errors) { loadedPath = tryPath; RememberGameMonkeyScriptLoaded(tryPath); }
             return errors == 0;
         }
     }
+    LogMissingScript(candidate + ".gm", true);
     return false;
 }
 
@@ -3241,13 +3256,18 @@ int GM_CDECL gmf_entity_configureTrampoline(gmThread* a_thread) {
     gmVariable selfVar(self);
     gmCall call;
     gmVariable result = gmVariable::s_null;
+    bool failed = false;
     if (call.BeginTableFunction(&m, "__origConfigure", self, EntityScriptValue(selfVar))) {
+        const gmLog::Marker marker = m.GetLog().GetMarker();
         int n = a_thread->GetNumParams();
         for (int i = 0; i < n; ++i) call.AddParam(a_thread->Param(i));
         call.End();
+        failed = m.GetLog().HasRuntimeExceptionSince(marker);
+        if (failed) a_thread->AppendNestedCallStack();
         if (call.DidReturnVariable()) result = call.GetReturnedVariable();
     }
     self->Set(&m, "__nativeConfiguring", gmVariable((gmint)0));
+    if (failed) return GM_SYS_KILL;
     self->Set(&m, "__nativeConfigured", gmVariable((gmint)1));
     // Remember whether this entity's configure() actually produced a main
     // physics body. ConfigureUnconfiguredEntities uses this to tell "has no
@@ -3300,8 +3320,10 @@ gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_ty
     StrictCalls::MarkScriptExtensibleNative(a_machine, handleTable);
     gmVariable handle(handleTable);
 
+    const gmLog::Marker factoryMarker = a_machine.GetLog().GetMarker();
     gmVariable globalFunc = a_machine.GetGlobals()->Get(&a_machine, a_typeName.c_str());
-    if (globalFunc.m_type != GM_FUNCTION && TryAutoLoadEntityScript(a_machine, a_typeName)) {
+    std::string loadedPath;
+    if (!a_typeName.empty() && globalFunc.m_type != GM_FUNCTION && TryAutoLoadEntityScript(a_machine, a_typeName, loadedPath)) {
         globalFunc = a_machine.GetGlobals()->Get(&a_machine, a_typeName.c_str());
     }
     if (globalFunc.m_type != GM_FUNCTION) {
@@ -3309,8 +3331,22 @@ gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_ty
             MakeEntityHandle(a_machine, handleTable, EntityKind::Raw);
             return handle;
         }
+        if (!loadedPath.empty() && a_machine.GetLog().HasRuntimeExceptionSince(factoryMarker)) {
+            const gmVariable scriptHandle = MakeEntityHandle(a_machine, handleTable, EntityKind::Authored);
+            RootGmVariable(a_machine, scriptHandle);
+            handleTable->Set(&a_machine, "__scriptPath", gmVariable(a_machine.AllocStringObject(loadedPath.c_str())));
+            gmTableObject* behavior = EntityBehaviorTable(scriptHandle);
+            gmVariable physics = MakePhysicsData(a_machine, handle, a_physicsType);
+            behavior->Set(&a_machine, "PhysicsData", physics);
+            handleTable->Set(&a_machine, "PhysicsData", physics);
+            gmLog::Marker batchMarker = factoryMarker;
+            batchMarker.tail = nullptr;
+            LogProcessRuntimeException(a_machine, loadedPath, batchMarker, {}, true);
+            return handle;
+        }
         std::fprintf(stderr, "ENTITYMANAGER: Failed to create entity type \"%s\" (missing local constructor)\n",
                      a_typeName.c_str());
+        LogEntityCreationFailure(a_typeName);
         return gmVariable::s_null;
     }
 
@@ -3322,8 +3358,31 @@ gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_ty
     }
     const gmVariable scriptHandle = MakeEntityHandle(a_machine, handleTable, EntityKind::Authored);
     RootGmVariable(a_machine, scriptHandle);
+    const char* source = nullptr;
+    const char* filename = nullptr;
+    gmFunctionObject* factory = globalFunc.GetFunctionObjectSafe();
+    std::string scriptPath = a_typeName + ".gm";
+    if (factory && a_machine.GetSourceCode(factory->GetSourceId(), source, filename) && filename)
+        scriptPath = filename;
+    handleTable->Set(&a_machine, "__scriptPath", gmVariable(a_machine.AllocStringObject(scriptPath.c_str())));
     call.AddParam(scriptHandle);
     call.End();
+    gmLog::Marker batchMarker = factoryMarker;
+    // Retail groups pending VM errors with a failing entity factory's batch.
+    batchMarker.tail = nullptr;
+    const bool factoryFailed = LogProcessRuntimeException(a_machine, scriptPath, batchMarker, a_typeName, false, true);
+    if (factoryFailed)
+        handleTable->Set(&a_machine, "__scriptCallbacksDisabled", gmVariable((gmint)1));
+
+    if (call.DidReturnVariable() && call.GetReturnedVariable().m_type != GM_TABLE) {
+        // Retail keeps the entity and its default behavior table when the
+        // factory returns a non-table value instead of a script table.
+        gmTableObject* behavior = EntityBehaviorTable(scriptHandle);
+        gmVariable physics = MakePhysicsData(a_machine, handle, a_physicsType);
+        behavior->Set(&a_machine, "PhysicsData", physics);
+        handleTable->Set(&a_machine, "PhysicsData", physics);
+        return handle;
+    }
 
     if (!call.DidReturnVariable() || call.GetReturnedVariable().m_type != GM_TABLE) {
         UnrootGmVariable(a_machine, scriptHandle);
@@ -3376,8 +3435,11 @@ gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_ty
     }
 
     gmCall ctorCall;
-    if (ctorCall.BeginTableFunction(&a_machine, "constructor", table, EntityScriptValue(entityTable))) {
+    if (!factoryFailed && ctorCall.BeginTableFunction(&a_machine, "constructor", table, EntityScriptValue(entityTable))) {
+        const gmLog::Marker ctorMarker = a_machine.GetLog().GetMarker();
         ctorCall.End();
+        if (LogProcessRuntimeException(a_machine, scriptPath, ctorMarker))
+            handleTable->Set(&a_machine, "__scriptCallbacksDisabled", gmVariable((gmint)1));
     }
     CacheEntityOnMusicTrigger(a_machine, table, handleTable);
     // Constructors install their final configure() chain (for example,
@@ -5487,11 +5549,27 @@ void UpdateEntitiesWithNativeUpdateHook(float a_msElapsed) {
         gmVariable frozen = t->Get(m, "__nativeFrozen");
         if (markedNoUpdate || !isEnabled || (frozen.m_type == GM_INT && frozen.m_value.m_int != 0)) continue;
 
-        if (hasUpdate) {
+        gmTableObject* scriptStorage = EntityHandleStorage(EntityScriptValue(e.second));
+        gmVariable scriptDisabled = scriptStorage ? scriptStorage->Get(m, "__scriptCallbacksDisabled") : gmVariable::s_null;
+        if (hasUpdate && !scriptDisabled.GetIntSafe()) {
             gmCall call;
             if (call.BeginTableFunction(m, "update", t, EntityScriptValue(e.second))) {
+                const gmLog::Marker marker = m->GetLog().GetMarker();
+                const gmVariable callback = t->Get(m, "update");
+                const gmFunctionObject* function = callback.GetFunctionObjectSafe();
+                const char* source = nullptr;
+                const char* filename = nullptr;
+                std::string path;
+                gmTableObject* storage = EntityHandleStorage(EntityScriptValue(e.second));
+                gmVariable ownerPath = storage ? storage->Get(m, "__scriptPath") : gmVariable::s_null;
+                if (ownerPath.m_type == GM_STRING)
+                    path = ownerPath.GetStringObjectSafe()->GetString();
+                else if (function && m->GetSourceCode(function->GetSourceId(), source, filename) && filename)
+                    path = filename;
                 call.AddParamFloat(a_msElapsed);
                 call.End();
+                if (LogProcessRuntimeException(*m, path, marker) && scriptStorage)
+                    scriptStorage->Set(m, "__scriptCallbacksDisabled", gmVariable((gmint)1));
             }
         }
 

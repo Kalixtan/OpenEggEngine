@@ -10,6 +10,7 @@ enum class EntityKind { Raw, Authored, Dummy };
 void RegisterEntityHandleTypes(gmMachine& machine, gmCFunction objectID,
                                gmCFunction physicsData, gmCFunction setUID);
 gmVariable MakeEntityHandle(gmMachine& machine, gmTableObject* storage, EntityKind kind);
+gmTableObject* EntityBehaviorTable(const gmVariable& value);
 void AttachEntityBehavior(gmMachine& machine, const gmVariable& handle, gmTableObject* behavior);
 bool IsEntityHandle(const gmVariable& value);
 gmTableObject* EntityStorage(const gmVariable& value);

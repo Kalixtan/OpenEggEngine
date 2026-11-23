@@ -117,6 +117,11 @@ gmVariable MakeEntityHandle(gmMachine& machine, gmTableObject* storage, EntityKi
     return gmVariable(object);
 }
 
+gmTableObject* EntityBehaviorTable(const gmVariable& value) {
+    auto* handle = GetHandle(value);
+    return handle ? handle->behavior : nullptr;
+}
+
 void AttachEntityBehavior(gmMachine& machine, const gmVariable& value, gmTableObject* behavior) {
     auto* handle = GetHandle(value);
     handle->behavior = behavior;

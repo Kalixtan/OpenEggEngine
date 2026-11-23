@@ -50,6 +50,19 @@ std::array<char, kLoggerSlots * kLoggerSlotSize + kLoggerSlotSize> g_loggerBytes
 std::uint32_t g_loggerHead = 0;
 std::uint32_t g_loggerChangeId = 0;
 std::unordered_map<std::string, bool> g_loadedScripts;
+gmTableObject* g_gameHooks = nullptr;
+std::string g_preDrawErrorPath;
+bool g_preDrawErrorPending = false;
+
+int GM_CDECL gmf_RegisterGameFunctionCallbacks(gmThread* thread) {
+    gmMachine& machine = *thread->GetMachine();
+    const char* names[] = {"GAME_Update", "GAME_PreDraw", "GAME_PostDraw"};
+    for (int i = 0; i < 3; ++i) {
+        gmVariable function = machine.GetGlobals()->Get(&machine, names[i]);
+        g_gameHooks->Set(&machine, i, function.m_type == GM_FUNCTION ? function : gmVariable::s_null);
+    }
+    return GM_OK;
+}
 
 int GM_CDECL gmf_GameMonkeyScript_enableGC(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
@@ -169,6 +182,9 @@ int GM_CDECL gmf_Logger_logText(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_Logger_outputToFile(gmThread* a_thread) {
+    if (a_thread->GetNumParams() > 0 && a_thread->Param(0).m_type == GM_NULL) {
+        std::fprintf(stderr, "Logger.outputToFile: a null filename crashed retail PS3 in the parity probe\n");
+    }
     GM_CHECK_NUM_PARAMS(1);
     GM_CHECK_STRING_PARAM(filename, 0);
     LoggerWrite(std::string("Writing output to ") + filename);
@@ -377,30 +393,22 @@ int GM_CDECL gmf_GameMonkeyScript_loadScript(gmThread* a_thread) {
         return GM_OK;
     }
 
-    int errors = a_thread->GetMachine()->ExecuteString(source.c_str(), nullptr, true, path);
-    if (errors) RecordGameMonkeyScriptCompilationError(*a_thread->GetMachine(), scriptPath);
-    if (errors) LoggerWrite("In " + scriptPath + ":");
-    // Runtime exceptions go to GetLog(), not the return value.
-    // Flush it even when ExecuteString reports no compile errors.
-    {
+    gmMachine& machine = *a_thread->GetMachine();
+    const gmLog::Marker marker = machine.GetLog().GetMarker();
+    int errors = machine.ExecuteString(source.c_str(), nullptr, true, path);
+    if (errors) {
+        LogGameMonkeyScriptCompilationError(machine, scriptPath);
+        machine.GetLog().Reset();
+    }
+    // Runtime errors belong to the calling process's log batch. Leave them
+    // there so its normal exception reporting can include the loaded script.
+    else if (!machine.GetLog().HasRuntimeExceptionSince(marker)) {
         bool first = true;
         const char* entry;
-        int sourceLine = -1;
-        while ((entry = a_thread->GetMachine()->GetLog().GetEntry(first, &sourceLine)) != nullptr) {
-            if (errors) {
-                std::string message(entry);
-                if (!message.empty() && message.back() == '\n') message.pop_back();
-                if (!message.empty() && message.back() == '\r') message.pop_back();
-                if (sourceLine >= 0) {
-                    const auto end = message.find(") ");
-                    if (end != std::string::npos)
-                        message.replace(0, end + 2, "error (" + scriptPath + ":" + std::to_string(sourceLine) + ") ");
-                }
-                LoggerWrite(message, 1);
-            }
+        while ((entry = machine.GetLog().GetEntryAfter(marker, first)) != nullptr) {
             std::fprintf(stderr, "[gm] %s: %s\n", path, entry);
         }
-        a_thread->GetMachine()->GetLog().Reset();
+        machine.GetLog().DiscardAfter(marker);
     }
     if (!errors) g_loadedScripts.emplace(scriptPath, false);
     return GM_OK;
@@ -587,6 +595,12 @@ void WriteGmJson(gmMachine& machine, const gmVariable& value, Writer& writer) {
         return;
     case GM_TABLE: {
         gmTableObject* table = value.GetTableObjectSafe();
+        const char* nativeType = table->GetNativeTypeName();
+        if (nativeType && std::strcmp(nativeType, "PROCESS") == 0) {
+            // Process handles use a table internally, but are not script data.
+            writer.Null();
+            return;
+        }
         int count = 0;
         gmTableIterator it;
         if (IsArrayLikeTable(table, count)) {
@@ -787,6 +801,85 @@ void RecordGameMonkeyScriptCompilationError(gmMachine& machine, const std::strin
     }
 }
 
+void LogGameMonkeyScriptCompilationError(gmMachine& machine, const std::string& path) {
+    RecordGameMonkeyScriptCompilationError(machine, path);
+    LoggerWrite("In " + path + ":");
+    bool first = true;
+    bool runtimeSource = false;
+    bool stack = false;
+    int sourceLine = -1;
+    const char* entry;
+    while ((entry = machine.GetLog().GetEntry(first, &sourceLine, &runtimeSource)) != nullptr) {
+        std::string message(entry);
+        if (!message.empty() && message.back() == '\n') message.pop_back();
+        if (!message.empty() && message.back() == '\r') message.pop_back();
+        if (runtimeSource) {
+            stack = false;
+            message = "unknown(0) : ";
+        } else if (message == "\ncallstack..") {
+            stack = true;
+        } else if (sourceLine >= 0) {
+            stack = false;
+            const auto end = message.find(") ");
+            if (end != std::string::npos)
+                message.replace(0, end + 2, "error (" + path + ":" + std::to_string(sourceLine) + ") ");
+        } else if (stack && !message.empty()) {
+            message = "  0: __unknown ";
+        }
+        LoggerWrite(message, 1);
+    }
+}
+
+void LogMissingScript(const std::string& path, bool fileMissing) {
+    if (fileMissing)
+        LoggerWrite("ERROR: Could not load script " + path + " because file does not exist.");
+    LoggerWrite("ERROR: could not find script: " + path);
+}
+
+void LogEntityCreationFailure(const std::string& name) {
+    LoggerWrite("ENTITYMANAGER: Failed to create entity type \"" + name + "\"!!");
+}
+
+bool LogProcessRuntimeException(gmMachine& machine, const std::string& path, const gmLog::Marker& marker,
+                                const std::string& globalFunction, bool globalScope, bool includePending) {
+    if (!includePending && !machine.GetLog().HasRuntimeExceptionSince(marker)) return false;
+
+    bool first = true;
+    bool source = false;
+    bool stack = false;
+    const char* entry;
+    bool hasSource = false;
+    while ((entry = machine.GetLog().GetEntryAfter(marker, first, &source)) != nullptr)
+        hasSource = hasSource || source;
+    if (!hasSource) return false;
+    first = true;
+    entry = machine.GetLog().GetEntryAfter(marker, first, &source);
+    LoggerWrite("Error in file " + path + (globalScope ? ", in global scope:" :
+        (globalFunction.empty() ? ", in function unknown:" : ", in global function " + globalFunction + ":")));
+    do {
+        std::fprintf(stderr, "[gm] %s\n", entry);
+        std::string message(entry);
+        if (!message.empty() && message.back() == '\n') message.pop_back();
+        if (!message.empty() && message.back() == '\r') message.pop_back();
+        if (source) {
+            // The retail release VM omits script debug metadata.
+            stack = false;
+            message = "unknown(0) : ";
+        } else if (message == "\ncallstack..") {
+            stack = true;
+        } else if (stack && !message.empty()) {
+            message = "  0: __unknown ";
+        }
+        LoggerWrite(message, 1);
+    } while ((entry = machine.GetLog().GetEntryAfter(marker, first, &source)) != nullptr);
+    machine.GetLog().DiscardAfter(marker);
+    return true;
+}
+
+void LogProcessInitWarning(const std::string& path) {
+    LoggerWrite(path + ": expecting 'init()' to return a boolean.  Assuming true.");
+}
+
 void RequestGameMonkeyScriptCleanPasses(int a_passes) {
     g_cleanPassesRemaining = std::max(a_passes, 1);
 }
@@ -830,7 +923,59 @@ void RegisterGameMonkeyScriptBindings(gmMachine& a_machine) {
     g_loggerBytes.fill(0);
     g_loggerHead = 0;
     g_loggerChangeId = 0;
+    g_gameHooks = a_machine.AllocTableObject();
+    RootGmVariable(a_machine, gmVariable(g_gameHooks));
+    g_preDrawErrorPending = false;
+    g_preDrawErrorPath.clear();
     a_machine.RegisterLibrary(s_gameMonkeyScriptLib, sizeof(s_gameMonkeyScriptLib) / sizeof(s_gameMonkeyScriptLib[0]), "GameMonkeyScript");
     a_machine.RegisterLibrary(s_loggerLib, sizeof(s_loggerLib) / sizeof(s_loggerLib[0]), "Logger");
     a_machine.RegisterLibraryFunction("forAllProcesses", gmf_forAllProcesses);
+    a_machine.RegisterLibraryFunction("GAME_RegisterFunctionCallbacks", gmf_RegisterGameFunctionCallbacks);
+}
+
+void CallRegisteredGameHook(gmMachine& machine, GameHook hook, int argument, bool hasArgument) {
+    if (!g_gameHooks) return;
+    gmVariable function = g_gameHooks->Get(gmVariable(static_cast<gmint>(hook)));
+    if (function.m_type != GM_FUNCTION) {
+        if (hook == GameHook::PostDraw && g_preDrawErrorPending) {
+            gmLog::Marker marker = machine.GetLog().GetMarker();
+            marker.tail = nullptr;
+            LogProcessRuntimeException(machine, g_preDrawErrorPath, marker, {}, false, true);
+            g_preDrawErrorPending = false;
+        }
+        return;
+    }
+    gmFunctionObject* callback = function.GetFunctionObjectSafe();
+    const char* source = nullptr;
+    const char* filename = nullptr;
+    std::string path;
+    if (machine.GetSourceCode(callback->GetSourceId(), source, filename) && filename)
+        path = filename;
+    gmCall call;
+    if (!call.BeginFunction(&machine, callback)) return;
+    const gmLog::Marker marker = machine.GetLog().GetMarker();
+    if (hasArgument) call.AddParamInt(argument);
+    call.End();
+    if (hook == GameHook::PreDraw) {
+        if (machine.GetLog().HasRuntimeExceptionSince(marker)) {
+            g_preDrawErrorPath = path;
+            g_preDrawErrorPending = true;
+        }
+        return;
+    }
+    gmLog::Marker batchMarker = marker;
+    if (hook == GameHook::PostDraw) batchMarker.tail = nullptr;
+    LogProcessRuntimeException(machine, path, batchMarker, {}, false, hook == GameHook::PostDraw);
+    if (hook == GameHook::PostDraw) g_preDrawErrorPending = false;
+}
+
+bool FlushPendingGamePreDrawError(gmMachine& machine, const std::string& processPath) {
+    if (!g_preDrawErrorPending) return false;
+    gmLog::Marker marker = machine.GetLog().GetMarker();
+    marker.tail = nullptr;
+    bool first = true, source = false, found = false;
+    while (machine.GetLog().GetEntryAfter(marker, first, &source)) found |= source;
+    if (found) LogProcessRuntimeException(machine, processPath, marker, {}, false, true);
+    g_preDrawErrorPending = false;
+    return found;
 }

@@ -111,15 +111,6 @@ int KeyboardEventAliasCodes(int scancode, int* codes, int capacity) {
     return KeyboardJoystickAliasCodes(scancode, codes, capacity);
 }
 
-void CallGlobalHookIfPresent(gmMachine& a_machine, const char* a_name, int a_intParam, bool a_hasParam) {
-    gmVariable fn = a_machine.GetGlobals()->Get(&a_machine, a_name);
-    if (fn.m_type != GM_FUNCTION) return;
-    gmCall call;
-    if (!call.BeginGlobalFunction(&a_machine, a_name)) return;
-    if (a_hasParam) call.AddParam(gmVariable(a_intParam));
-    call.End();
-}
-
 bool ShowStrictCallDialog(void* context, const char* report) {
     auto* frontend = static_cast<PlatformFrontend*>(context);
     return frontend && frontend->ShowUnimplementedFunctionDialog(
@@ -750,7 +741,7 @@ int main(int argc, char** argv) {
             } else recordPhase(1);
             recordPhase(2);
 
-            CallGlobalHookIfPresent(vm.Machine(), "GAME_Update",
+            CallRegisteredGameHook(vm.Machine(), GameHook::Update,
                                      static_cast<int>(scriptDtMs), true);
             if (updateEntities) PostUpdateEntitiesWithNativeHook(simDtMs);
             processManager.PostUpdateAll(simDtMs);
@@ -783,6 +774,7 @@ int main(int argc, char** argv) {
         // writes for everything after it.
         GetDrawContext().colourMask = false;
         BeginDrawListFrame();
+        CallRegisteredGameHook(vm.Machine(), GameHook::PreDraw, 0, false);
         processManager.PreDrawAll();
         recordPhase(4); // clear and process preDraw lists
         std::vector<int> nativeDrawnUids;
@@ -802,7 +794,7 @@ int main(int argc, char** argv) {
         }
         recordPhase(6); // entity and player rendering
         processManager.PostDrawAll();
-        CallGlobalHookIfPresent(vm.Machine(), "GAME_PostDraw", 0, false);
+        CallRegisteredGameHook(vm.Machine(), GameHook::PostDraw, 0, false);
         ReplayDrawListFrame();
         if (physicsDebugDraw) {
             DrawAllPhysicsBodies(nativeDrawnUids);
