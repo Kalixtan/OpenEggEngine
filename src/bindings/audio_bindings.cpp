@@ -2191,6 +2191,7 @@ void ReleaseEffectHandleTable(gmMachine* a_machine, gmTableObject* a_effect) {
 }
 gmVariable MakeEffectTable(gmMachine& a_machine, int a_effectType) {
     gmTableObject* t = a_machine.AllocTableObject();
+    t->SetNativeTypeName("SOUNDEFFECT");
     t->Set(&a_machine, "__type", gmVariable((gmint)a_effectType));
     t->Set(&a_machine, "__bypass", gmVariable((gmint)0));
     // SOUNDEFFECT.getType @ 0x88e9c reads the native object's +4 field,
@@ -2477,6 +2478,7 @@ gmVariable MakeEffectChainTable(gmMachine& a_machine, const std::string& a_name,
     if (nativeHandle == EffectChainHandlePool::kInvalidHandle)
         return gmVariable::s_null;
     gmTableObject* t = a_machine.AllocTableObject();
+    t->SetNativeTypeName("SOUNDEFFECTCHAIN");
     t->Set(&a_machine, "__name", gmVariable(a_machine.AllocStringObject(a_name.c_str())));
     t->Set(&a_machine, "__nativeHandle", gmVariable(static_cast<gmint>(nativeHandle)));
     t->Set(&a_machine, "__freed", gmVariable::s_null);

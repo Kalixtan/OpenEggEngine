@@ -11,6 +11,7 @@
 #include "process_handle_bindings.h"
 #include "../core/strict_calls.h"
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
@@ -493,7 +494,16 @@ int GM_CDECL gmf_isShouldPauseOnTaskSwitch(gmThread* thread) {
 
 int GM_CDECL gmf_setShouldPauseOnTaskSwitch(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
-    g_shouldPauseOnTaskSwitch = a_thread->Param(0).m_value.m_int != 0;
+    const gmVariable value = a_thread->Param(0);
+    float x, y;
+    if (GetVector2D(*a_thread->GetMachine(), value, x, y)) {
+        // Retail stores vector components inline and reads the first word.
+        std::uint32_t bits;
+        std::memcpy(&bits, &x, sizeof(bits));
+        g_shouldPauseOnTaskSwitch = bits != 0;
+    } else {
+        g_shouldPauseOnTaskSwitch = value.m_value.m_int != 0;
+    }
     return GM_OK;
 }
 

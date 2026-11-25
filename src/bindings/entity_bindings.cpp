@@ -560,6 +560,7 @@ int GM_CDECL gmf_entity_addTelescope(gmThread* a_thread) {
 struct EntityRegistry {
     std::vector<std::pair<int, gmVariable>> entities; // insertion order, id -> table
     std::vector<std::pair<int, gmVariable>> pendingCreation;
+    std::set<int> pendingPlayerPostUpdate;
     // Retail EntityManager has an object-ID lookup alongside its ordered
     // active list. FindEntity used to linearly scan that list; draw hooks
     // call it once per candidate, turning a full-level draw pass quadratic.
@@ -895,12 +896,14 @@ void FlushEntityDeletions(gmMachine& a_machine, bool a_deleteAll) {
         registry.pendingDeletion.clear();
         registry.entities.clear();
         registry.entitiesByObjectID.clear();
+        registry.pendingPlayerPostUpdate.clear();
         ++registry.visibilityRevision;
         registry.deleteAllInProgress = false;
         return;
     }
 
     CommitPendingEntityCreations();
+    registry.pendingPlayerPostUpdate.clear();
     // The retail flush walks its deletion array and observes entries appended
     // by destructors during that same drain. Keep the index over the live
     // queue rather than swapping it out up front.
@@ -3490,6 +3493,7 @@ gmVariable CreateAndQueueEntity(gmMachine& m, const char* typeName,
     if (var.m_type != GM_TABLE) return var;
     gmTableObject* table = (gmTableObject*)m.GetObject(var.m_value.m_ref);
     if (isPlayer) {
+        Entities().pendingPlayerPostUpdate.insert(uid);
         SetEntityNativeField(m, table, "__isPlayer", gmVariable((gmint)1));
         InjectPlayerRendererLifecycleMethods(m, table);
         gmVariable handleVar = table ? table->Get(&m, "Entity") : gmVariable::s_null;
@@ -5071,9 +5075,18 @@ void RefreshStaticEntityDrawLists() {
         if (invisible.m_type == GM_INT && invisible.m_value.m_int) continue;
         gmVariable list = GetEntityNativeField(*machine, table, "__staticDrawList");
         if (list.m_type != GetDrawListType()) continue;
+        gmTableObject* storage = EntityHandleStorage(EntityScriptValue(entity));
+        const bool scriptDisabled = storage && storage->Get(machine, "__scriptCallbacksDisabled").GetIntSafe();
+        gmVariable ownerPath = storage ? storage->Get(machine, "__scriptPath") : gmVariable::s_null;
+        const std::string path = ownerPath.m_type == GM_STRING
+            ? ownerPath.GetStringObjectSafe()->GetString() : "";
         gmCall call;
-        if (call.BeginTableFunction(machine, "drawStatic", table, EntityScriptValue(entity)))
+        if (!scriptDisabled && call.BeginTableFunction(machine, "drawStatic", table, EntityScriptValue(entity))) {
+            const gmLog::Marker marker = machine->GetLog().GetMarker();
             call.End();
+            if (LogProcessRuntimeException(*machine, path, marker) && storage)
+                storage->Set(machine, "__scriptCallbacksDisabled", gmVariable((gmint)1));
+        }
         live = FindEntity(entry.second);
         if (!live || !(table = EntityStorage(*live))) continue;
         list = GetEntityNativeField(*machine, table, "__staticDrawList");
@@ -5206,8 +5219,17 @@ std::vector<int> DrawEntitiesWithNativeDrawHook() {
         // doing exactly that -- the tutorial's TutorialMessage glyphs were
         // being emitted with colorMask=0000.
         if (Renderer* rr = GetEngineContext().renderer) rr->SetColourMask(false);
-        if (call.BeginTableFunction(m, "draw", t, EntityScriptValue(entity))) {
+        gmTableObject* storage = EntityHandleStorage(EntityScriptValue(entity));
+        const bool scriptDisabled = storage && storage->Get(m, "__scriptCallbacksDisabled").GetIntSafe();
+        gmVariable ownerPath = storage ? storage->Get(m, "__scriptPath") : gmVariable::s_null;
+        const std::string path = ownerPath.m_type == GM_STRING
+            ? ownerPath.GetStringObjectSafe()->GetString() : "";
+        if (!scriptDisabled && call.BeginTableFunction(m, "draw", t, EntityScriptValue(entity))) {
+            const gmLog::Marker marker = m->GetLog().GetMarker();
             call.End();
+            const bool stillLive = FindEntity(id) != nullptr;
+            if (LogProcessRuntimeException(*m, stillLive ? path : "", marker) && stillLive && storage)
+                storage->Set(m, "__scriptCallbacksDisabled", gmVariable((gmint)1));
         }
         // A real drawList instance now records rather than draws
         // immediately (see draw_list.h's RecordingTarget/DrawListData
@@ -5244,48 +5266,6 @@ std::vector<int> DrawEntitiesWithNativeDrawHook() {
     return drawn;
 }
 
-void PreDrawEntitiesWithNativeHook() {
-    gmMachine* m = GetEngineContext().machine;
-    if (!m) return;
-    std::vector<DrawListSubmission> orderedLists;
-    std::vector<int> ids;
-    const bool cachedVisibility = GetCachedVisibleEntityIds(*m, true, ids);
-    if (!cachedVisibility) {
-        ids.reserve(Entities().entities.size());
-        for (const auto& e : Entities().entities) ids.push_back(e.first);
-    }
-    for (int id : ids) {
-        gmVariable* live = FindEntity(id);
-        if (!live || live->m_type != GM_TABLE) continue;
-        gmVariable entity = *live;
-        gmTableObject* t = (gmTableObject*)m->GetObject(entity.m_value.m_ref);
-        if (!t) continue;
-        if (t->Get(m, "preDraw").m_type != GM_FUNCTION) continue;
-        gmVariable configured = t->Get(m, "__nativeConfigured");
-        if (configured.m_type != GM_INT || configured.m_value.m_int == 0) continue;
-        if (!cachedVisibility && !EntityIsOnCurrentScreen(*m, t, true)) continue;
-        gmVariable enabled = t->Get(m, "__enabled");
-        gmVariable physicsData = t->Get(m, "PhysicsData");
-        if (enabled.m_type == GM_INT && enabled.m_value.m_int == 0 &&
-            !PhysicsDataHasBodies(*m, physicsData)) continue;
-        if (Renderer* r = GetEngineContext().renderer) r->SetColourMask(false);
-        gmCall call;
-        if (call.BeginTableFunction(m, "preDraw", t, EntityScriptValue(entity))) call.End();
-
-        // Entity preDraw uses the same instance drawList as draw(). Replay
-        // immediately, before normal entity/player rendering can reset it.
-        gmVariable* freshVar = FindEntity(id);
-        if (!freshVar || freshVar->m_type != GM_TABLE) continue;
-        gmTableObject* freshTable = (gmTableObject*)m->GetObject(freshVar->m_value.m_ref);
-        gmVariable listVar = freshTable ? freshTable->Get(m, "drawList") : gmVariable::s_null;
-        if (listVar.m_type < GM_USER) continue;
-        gmUserObject* obj = (gmUserObject*)m->GetObject(listVar.m_value.m_ref);
-        if (obj && obj->m_userType == GetDrawListType())
-            orderedLists.push_back(CaptureDrawListSubmission((DrawListData*)obj->m_user));
-    }
-    ReplayDrawListsInOrder(orderedLists);
-}
-
 std::vector<int> DrawEntitiesWithNativeDrawAlphaHook() {
     std::vector<int> drawn;
     gmMachine* m = GetEngineContext().machine;
@@ -5307,9 +5287,17 @@ std::vector<int> DrawEntitiesWithNativeDrawAlphaHook() {
         gmVariable invisible = t->Get(m, "__invisible");
         if (invisible.m_type == GM_INT && invisible.m_value.m_int != 0) continue;
         if (!cachedVisibility && !EntityIsOnCurrentScreen(*m, t, true)) continue;
+        gmTableObject* storage = EntityHandleStorage(EntityScriptValue(entity));
+        const bool scriptDisabled = storage && storage->Get(m, "__scriptCallbacksDisabled").GetIntSafe();
+        gmVariable ownerPath = storage ? storage->Get(m, "__scriptPath") : gmVariable::s_null;
+        const std::string path = ownerPath.m_type == GM_STRING
+            ? ownerPath.GetStringObjectSafe()->GetString() : "";
         gmCall call;
-        if (call.BeginTableFunction(m, "drawAlpha", t, EntityScriptValue(entity))) {
+        if (!scriptDisabled && call.BeginTableFunction(m, "drawAlpha", t, EntityScriptValue(entity))) {
+            const gmLog::Marker marker = m->GetLog().GetMarker();
             call.End();
+            if (LogProcessRuntimeException(*m, path, marker) && storage)
+                storage->Set(m, "__scriptCallbacksDisabled", gmVariable((gmint)1));
         }
         gmVariable* freshVar = FindEntity(id);
         if (freshVar && freshVar->m_type == GM_TABLE) {
@@ -5568,7 +5556,8 @@ void UpdateEntitiesWithNativeUpdateHook(float a_msElapsed) {
                     path = filename;
                 call.AddParamFloat(a_msElapsed);
                 call.End();
-                if (LogProcessRuntimeException(*m, path, marker) && scriptStorage)
+                const bool stillLive = FindEntity(e.first) != nullptr;
+                if (LogProcessRuntimeException(*m, stillLive ? path : "", marker) && stillLive && scriptStorage)
                     scriptStorage->Set(m, "__scriptCallbacksDisabled", gmVariable((gmint)1));
             }
         }
@@ -5587,21 +5576,23 @@ void PostUpdateEntitiesWithNativeHook(float a_msElapsed) {
         if (e.second.m_type != GM_TABLE) continue;
         gmTableObject* t = (gmTableObject*)m->GetObject(e.second.m_value.m_ref);
         if (!t) continue;
-        gmVariable noUpdate = t->Get(m, "__noUpdate");
-        gmVariable frozen = t->Get(m, "__nativeFrozen");
-        if ((noUpdate.m_type == GM_INT && noUpdate.m_value.m_int != 0) ||
-            (frozen.m_type == GM_INT && frozen.m_value.m_int != 0)) continue;
-        // Same recovered enabled-tree membership as update: retail's entity
-        // callback dispatcher does not invoke postUpdate on disabled entities
-        // just because their PhysicsData still owns bodies.
-        gmVariable enabled = t->Get(m, "__enabled");
-        if (enabled.m_type == GM_INT && enabled.m_value.m_int == 0) continue;
+        // The PS3 game loop traverses the entity manager's player list here.
+        gmVariable player = t->Get(m, "__isPlayer");
+        if (!player.GetIntSafe() || Entities().pendingPlayerPostUpdate.count(e.first)) continue;
         if (t->Get(m, "postUpdate").m_type != GM_FUNCTION) continue;
+        gmTableObject* storage = EntityHandleStorage(EntityScriptValue(e.second));
+        if (storage && storage->Get(m, "__scriptCallbacksDisabled").GetIntSafe()) continue;
+        gmVariable ownerPath = storage ? storage->Get(m, "__scriptPath") : gmVariable::s_null;
+        const std::string path = ownerPath.m_type == GM_STRING
+            ? ownerPath.GetStringObjectSafe()->GetString() : "";
 
         gmCall call;
         if (call.BeginTableFunction(m, "postUpdate", t, EntityScriptValue(e.second))) {
+            const gmLog::Marker marker = m->GetLog().GetMarker();
             call.AddParamFloat(a_msElapsed);
             call.End();
+            if (LogProcessRuntimeException(*m, path, marker) && storage)
+                storage->Set(m, "__scriptCallbacksDisabled", gmVariable((gmint)1));
         }
     }
 }
@@ -5619,11 +5610,19 @@ void DispatchKeyEventToEntities(int a_keycode, bool a_isPress) {
         gmTableObject* t = (gmTableObject*)m->GetObject(e.second.m_value.m_ref);
         if (!t) continue;
         if (t->Get(m, methodName).m_type != GM_FUNCTION) continue;
+        gmTableObject* storage = EntityHandleStorage(EntityScriptValue(e.second));
+        if (storage && storage->Get(m, "__scriptCallbacksDisabled").GetIntSafe()) continue;
+        gmVariable ownerPath = storage ? storage->Get(m, "__scriptPath") : gmVariable::s_null;
+        const std::string path = ownerPath.m_type == GM_STRING
+            ? ownerPath.GetStringObjectSafe()->GetString() : "";
 
         gmCall call;
         if (call.BeginTableFunction(m, methodName, t, EntityScriptValue(e.second))) {
+            const gmLog::Marker marker = m->GetLog().GetMarker();
             call.AddParamInt(a_keycode);
             call.End();
+            if (LogProcessRuntimeException(*m, path, marker) && storage)
+                storage->Set(m, "__scriptCallbacksDisabled", gmVariable((gmint)1));
         }
     }
 }

@@ -723,9 +723,6 @@ int main(int argc, char** argv) {
             // gates both entity callbacks and physics during level loading.
             // A pause process also freezes the physics world while its script
             // callbacks are suspended.
-            const bool gamePaused = processManager.IsPaused();
-            const bool updateEntities = GetEngineContext().gameSystem.shouldUpdateEntities
-                && !gamePaused;
             processManager.UpdateAll(simDtMs, [&]() {
                 if (GetEngineContext().gameSystem.shouldUpdateEntities)
                     UpdateEntitiesWithNativeUpdateHook(simDtMs);
@@ -743,7 +740,7 @@ int main(int argc, char** argv) {
 
             CallRegisteredGameHook(vm.Machine(), GameHook::Update,
                                      static_cast<int>(scriptDtMs), true);
-            if (updateEntities) PostUpdateEntitiesWithNativeHook(simDtMs);
+            if (!processManager.IsPaused()) PostUpdateEntitiesWithNativeHook(simDtMs);
             processManager.PostUpdateAll(simDtMs);
             // Retail advances attached animations after process postUpdate.
             if (!processManager.IsPaused()) AdvanceAnimationClock(simDtMs);
@@ -780,9 +777,6 @@ int main(int argc, char** argv) {
         std::vector<int> nativeDrawnUids;
         MarkDrawListEntityBegin();
         if (GetEngineContext().video.shouldDrawEntities) {
-            // Retail entities have an independent preDraw callback. Player's
-            // native draw caches this method for auxiliary geometry.
-            PreDrawEntitiesWithNativeHook();
             // Native/script entity draw lists, including the player list at
             // retail key 0x200000ff, are sorted and replayed in this pass.
             // Script-authored drawAlpha is a later, separate retail pass.

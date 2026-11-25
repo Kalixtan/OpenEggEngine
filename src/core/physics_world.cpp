@@ -1,4 +1,6 @@
 #include "../bindings/entity_handle.h"
+#include "../bindings/entity_bindings.h"
+#include "../bindings/gamemonkeyscript_bindings.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -369,6 +371,12 @@ void DispatchContactEvent(gmMachine* a_machine, const DeferredContactEvent& a_ev
     if (a_event.self.m_type != GM_TABLE || a_event.other.m_type != GM_TABLE) return;
     gmTableObject* table = (gmTableObject*)a_machine->GetObject(a_event.self.m_value.m_ref);
     if (!table || table->Get(a_machine, a_event.method).m_type != GM_FUNCTION) return;
+    gmTableObject* storage = EntityHandleStorage(EntityScriptValue(a_event.self));
+    if (storage && storage->Get(a_machine, "__scriptCallbacksDisabled").GetIntSafe()) return;
+    gmVariable ownerPath = storage ? storage->Get(a_machine, "__scriptPath") : gmVariable::s_null;
+    const std::string path = ownerPath.m_type == GM_STRING
+        ? ownerPath.GetStringObjectSafe()->GetString() : "";
+    const gmVariable objectId = table->Get(a_machine, "__objectID");
     gmCall call;
     gmObject* selfObject = a_machine->GetObject(a_event.self.m_value.m_ref);
     gmObject* otherObject = a_machine->GetObject(a_event.other.m_value.m_ref);
@@ -403,8 +411,12 @@ void DispatchContactEvent(gmMachine* a_machine, const DeferredContactEvent& a_ev
     if (rootSelf) a_machine->AddCPPOwnedGMObject(selfObject);
     if (rootOther) a_machine->AddCPPOwnedGMObject(otherObject);
     if (call.BeginTableFunction(a_machine, a_event.method, table, EntityScriptValue(a_event.self))) {
+        const gmLog::Marker marker = a_machine->GetLog().GetMarker();
         call.AddParam(EntityScriptValue(a_event.other));
         call.End();
+        const bool deleted = objectId.m_type == GM_INT && !FindEntityByObjectID(objectId.m_value.m_int);
+        if (LogProcessRuntimeException(*a_machine, deleted ? "" : path, marker) && storage)
+            storage->Set(a_machine, "__scriptCallbacksDisabled", gmVariable((gmint)1));
     }
     // Only release roots this dispatch added. EntityRegistry or PhysicsData
     // may already own these objects; the generic root helper is set based,
@@ -661,10 +673,20 @@ private:
         if (!m || self.m_type != GM_TABLE || other.m_type != GM_TABLE) return;
         gmTableObject* table = (gmTableObject*)m->GetObject(self.m_value.m_ref);
         if (!table || table->Get(m, method).m_type != GM_FUNCTION) return;
+        gmTableObject* storage = EntityHandleStorage(EntityScriptValue(self));
+        if (storage && storage->Get(m, "__scriptCallbacksDisabled").GetIntSafe()) return;
+        gmVariable ownerPath = storage ? storage->Get(m, "__scriptPath") : gmVariable::s_null;
+        const std::string path = ownerPath.m_type == GM_STRING
+            ? ownerPath.GetStringObjectSafe()->GetString() : "";
+        const gmVariable objectId = table->Get(m, "__objectID");
         gmCall call;
         if (!call.BeginTableFunction(m, method, table, EntityScriptValue(self))) return;
+        const gmLog::Marker marker = m->GetLog().GetMarker();
         call.AddParam(EntityScriptValue(other));
         call.End();
+        const bool deleted = objectId.m_type == GM_INT && !FindEntityByObjectID(objectId.m_value.m_int);
+        if (LogProcessRuntimeException(*m, deleted ? "" : path, marker) && storage)
+            storage->Set(m, "__scriptCallbacksDisabled", gmVariable((gmint)1));
     }
 
 };

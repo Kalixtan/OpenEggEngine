@@ -54,6 +54,17 @@ gmTableObject* g_gameHooks = nullptr;
 std::string g_preDrawErrorPath;
 bool g_preDrawErrorPending = false;
 
+gmint RetailArgumentWord(gmMachine& machine, const gmVariable& value) {
+    float x, y;
+    if (GetVector2D(machine, value, x, y)) {
+        gmint bits;
+        static_assert(sizeof(bits) == sizeof(x));
+        std::memcpy(&bits, &x, sizeof(bits));
+        return bits;
+    }
+    return value.m_value.m_int;
+}
+
 int GM_CDECL gmf_RegisterGameFunctionCallbacks(gmThread* thread) {
     gmMachine& machine = *thread->GetMachine();
     const char* names[] = {"GAME_Update", "GAME_PreDraw", "GAME_PostDraw"};
@@ -173,7 +184,10 @@ int GM_CDECL gmf_Logger_logText(gmThread* a_thread) {
                 text << "<ENTITY id=" << id.GetIntSafe() << " type="
                      << (*entityType ? entityType : "UNDEFINED_ENTITY")
                      << " player=" << (player.GetIntSafe() ? "yes" : "no") << '>';
-            } else if (retailType >= 0) text << '<' << name << ' ' << retailType << '>';
+            } else if (retailType >= 9 && retailType <= 13) {
+                text << "<ref " << retailType << '>';
+            }
+            else if (retailType >= 0) text << '<' << name << ' ' << retailType << '>';
             else text << value.AsString(&machine, buffer, sizeof(buffer));
         }
     }
@@ -190,8 +204,40 @@ int GM_CDECL gmf_Logger_outputToFile(gmThread* a_thread) {
     LoggerWrite(std::string("Writing output to ") + filename);
     std::ofstream file(std::filesystem::u8path(filename), std::ios::binary | std::ios::trunc);
     if (file) {
-        for (std::size_t i = 0; i < kLoggerSlots; ++i)
-            file << &g_loggerBytes[((g_loggerHead + i) & 511u) * kLoggerSlotSize] << '\n';
+        for (std::size_t i = 0; i < kLoggerSlots; ++i) {
+            const char* line = &g_loggerBytes[((g_loggerHead + i) & 511u) * kLoggerSlotSize];
+            while (*line) {
+                // Retail formats each line without arguments. Handle the tested
+                // percent conversion without reading nonexistent arguments.
+                if (*line == '%') {
+                    const char* end = line + 1;
+                    bool left = false;
+                    while (*end == '-' || *end == '+' || *end == ' ' || *end == '#' || *end == '0') {
+                        left |= *end == '-';
+                        ++end;
+                    }
+                    unsigned width = 0;
+                    while (*end >= '0' && *end <= '9') {
+                        width = std::min(100000u, width * 10 + unsigned(*end - '0'));
+                        ++end;
+                    }
+                    if (*end == '.') {
+                        ++end;
+                        while (*end >= '0' && *end <= '9') ++end;
+                    }
+                    if (*end == '%') {
+                        const unsigned padding = width > 1 ? width - 1 : 0;
+                        if (!left) for (unsigned n = 0; n < padding; ++n) file.put(' ');
+                        file.put('%');
+                        if (left) for (unsigned n = 0; n < padding; ++n) file.put(' ');
+                        line = end + 1;
+                        continue;
+                    }
+                }
+                file.put(*line++);
+            }
+            file.put('\n');
+        }
     }
     return GM_OK;
 }
@@ -383,7 +429,8 @@ int GM_CDECL gmf_GameMonkeyScript_loadScript(gmThread* a_thread) {
     GM_STRING_PARAM(path, 0, "");
     const std::string scriptPath(path);
     const auto existing = g_loadedScripts.find(scriptPath);
-    const bool force = a_thread->GetNumParams() == 2 && a_thread->Param(1).m_value.m_int != 0;
+    const bool force = a_thread->GetNumParams() == 2 &&
+                       RetailArgumentWord(*a_thread->GetMachine(), a_thread->Param(1)) != 0;
     if (existing != g_loadedScripts.end() && !existing->second && !force) return GM_OK;
 
     EngineContext& ctx = GetEngineContext();
@@ -421,7 +468,7 @@ int GM_CDECL gmf_GameMonkeyScript_setAlwaysReloadScript(gmThread* a_thread) {
     if (found != g_loadedScripts.end()) {
         const gmVariable value = a_thread->Param(1);
         const int enabled = value.m_type == GM_FLOAT ? static_cast<int>(value.m_value.m_float)
-                                                    : value.m_value.m_int;
+                                                    : RetailArgumentWord(*a_thread->GetMachine(), value);
         found->second = enabled != 0;
     }
     return GM_OK;
@@ -435,12 +482,12 @@ int LoadTableFromXMLFile(gmThread* a_thread, bool a_compressed) {
     int area = 1; // FILEHELPER_AREA_GAMEDATA
     if (a_thread->GetNumParams() >= 2) {
         // Retail forwards the argument's raw payload to FileHelper.
-        area = a_thread->Param(1).m_value.m_int;
+        area = RetailArgumentWord(*a_thread->GetMachine(), a_thread->Param(1));
     }
     // Retail's third argument selects string values in XML leaf elements;
     // the native converter emits GM_STRING even when the value looks numeric.
     const bool forceStringValues = a_thread->GetNumParams() == 3 &&
-                                   a_thread->Param(2).m_value.m_int != 0;
+                                   RetailArgumentWord(*a_thread->GetMachine(), a_thread->Param(2)) != 0;
 
     std::string text;
     const bool found = ReadGameMonkeyScriptFile(area, path, text);
@@ -512,7 +559,7 @@ int LoadTableFromJsonFile(gmThread* a_thread, bool a_compressed) {
     if (a_thread->GetNumParams() > (a_compressed ? 3 : 2)) return GM_EXCEPTION;
     int area = 1;
     if (a_thread->GetNumParams() >= 2) {
-        area = a_thread->Param(1).m_value.m_int;
+        area = RetailArgumentWord(*a_thread->GetMachine(), a_thread->Param(1));
     }
 
     std::string text;
@@ -574,6 +621,22 @@ bool IsArrayLikeTable(gmTableObject* a_table, int& a_outCount) {
     return true;
 }
 
+bool IsGmJsonValueSupported(const gmVariable& value) {
+    switch (value.m_type) {
+    case GM_NULL:
+    case GM_INT:
+    case GM_FLOAT:
+    case GM_STRING:
+        return true;
+    case GM_TABLE: {
+        const char* type = value.GetTableObjectSafe()->GetNativeTypeName();
+        return !type || std::strcmp(type, "PROCESS") != 0;
+    }
+    default:
+        return false;
+    }
+}
+
 template<typename Writer>
 void WriteGmJson(gmMachine& machine, const gmVariable& value, Writer& writer) {
     switch (value.m_type) {
@@ -605,8 +668,10 @@ void WriteGmJson(gmMachine& machine, const gmVariable& value, Writer& writer) {
         gmTableIterator it;
         if (IsArrayLikeTable(table, count)) {
             writer.StartArray();
-            for (gmTableNode* node = table->GetFirst(it); !table->IsNull(it); node = table->GetNext(it))
-                WriteGmJson(machine, node->m_value, writer);
+            for (gmTableNode* node = table->GetFirst(it); !table->IsNull(it); node = table->GetNext(it)) {
+                if (IsGmJsonValueSupported(node->m_value))
+                    WriteGmJson(machine, node->m_value, writer);
+            }
             writer.EndArray();
         } else {
             writer.StartObject();

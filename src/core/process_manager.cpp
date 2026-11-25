@@ -665,10 +665,16 @@ void ProcessManager::UpdateAll(float a_deltaMs, const std::function<void()>& a_u
     if (entitiesDispatched) a_updateEntities();
     const Process* selected = GetEntityUpdateProcess();
     const int entityProcessId = selected ? selected->id : -1;
+    // Retail starts dispatch at the pause process and continues through the list.
+    size_t pauseStart = 0;
+    if (m_pauseDispatchPaused) {
+        while (pauseStart < m_processes.size() && m_processes[pauseStart].id != m_pauseDispatchExemptProcessId) ++pauseStart;
+    }
+    const bool pauseTargetFound = pauseStart < m_processes.size();
     for (size_t i = 0; i < m_processes.size(); ++i) {
         Process& proc = m_processes[i];
         if (proc.activationGeneration > m_dispatchGeneration) continue;
-        if (m_pauseDispatchPaused && proc.id != m_pauseDispatchExemptProcessId) continue;
+        if (m_pauseDispatchPaused && (!pauseTargetFound || i < pauseStart)) continue;
         if (!proc.constructed) continue;
         const int processId = proc.id; // callbacks may reallocate m_processes
         if (proc.scriptCallbacksDisabled) {
@@ -725,11 +731,16 @@ void ProcessManager::UpdateAll(float a_deltaMs, const std::function<void()>& a_u
 }
 
 void ProcessManager::PostUpdateAll(float a_deltaMs) {
+    size_t pauseStart = 0;
+    if (m_pauseDispatchPaused) {
+        while (pauseStart < m_processes.size() && m_processes[pauseStart].id != m_pauseDispatchExemptProcessId) ++pauseStart;
+    }
+    const bool pauseTargetFound = pauseStart < m_processes.size();
     for (size_t i = 0; i < m_processes.size(); ++i) {
         Process& proc = m_processes[i];
         if (proc.activationGeneration > m_dispatchGeneration) continue;
         if (!proc.constructed) continue;
-        if (m_pauseDispatchPaused && proc.id != m_pauseDispatchExemptProcessId) continue;
+        if (m_pauseDispatchPaused && (!pauseTargetFound || i < pauseStart)) continue;
         gmTableObject* table = (gmTableObject*)m_machine.GetObject(proc.table.m_value.m_ref);
         gmVariable tableVar = proc.table;
         const std::string scriptPath = proc.scriptPath;

@@ -14,6 +14,7 @@
 #include "gmThread.h"
 #include "gmMachine.h"
 #include "gmUtil.h"
+#include <cstring>
 
 //
 // machine
@@ -45,6 +46,9 @@ static int GM_CDECL gmTypeName(gmThread * a_thread) // return string, or null
     gmTableObject * table = value.GetTableObjectSafe();
     const char * name = table ? table->GetNativeTypeName() : NULL;
     if(!name) name = a_thread->GetMachine()->GetTypeName(value.m_type);
+    if(name && (!std::strcmp(name, "PhysicsBody") || !std::strcmp(name, "CollisionInfo") ||
+                !std::strcmp(name, "ShapeCollisionInfo") || !std::strcmp(name, "SOUNDEFFECT") ||
+                !std::strcmp(name, "SOUNDEFFECTCHAIN"))) name = "ref";
     a_thread->PushNewString(name);
   }
   return GM_OK;

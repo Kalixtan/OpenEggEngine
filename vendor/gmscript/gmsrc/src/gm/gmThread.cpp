@@ -19,6 +19,7 @@
 #include "gmStringObject.h"
 #include "gmTableObject.h"
 #include <cstdio>
+#include <cstring>
 
 // helper macros
 
@@ -60,9 +61,15 @@ static const char * gmRetailErrorValue(gmMachine * machine, const gmVariable& va
     case GM_TABLE:
     {
       const char * native = value.GetTableObjectSafe()->GetNativeTypeName();
+      if(native && (!std::strcmp(native, "SOUNDEFFECT") || !std::strcmp(native, "SOUNDEFFECTCHAIN"))) return "ref";
       return native ? native : machine->GetTypeName(value.m_type);
     }
-    default: return machine->GetTypeName(value.m_type);
+    default:
+    {
+      const char * name = machine->GetTypeName(value.m_type);
+      return name && (!std::strcmp(name, "PhysicsBody") || !std::strcmp(name, "CollisionInfo") ||
+                      !std::strcmp(name, "ShapeCollisionInfo")) ? "ref" : name;
+    }
   }
 }
 

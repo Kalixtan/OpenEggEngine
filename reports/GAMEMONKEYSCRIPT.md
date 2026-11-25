@@ -22,6 +22,8 @@ process continues on both engines; this now also matches after callback error
 handling was added. A duplicate-parameter compiler error also left them
 empty; parser errors carry source locations, while that compiler error does
 not. Further error forms may need comparison.
+Unterminated strings, invalid tokens and a function cut off at end of file
+also matched retail's filename, line and column readings.
 A `doString` syntax error followed by a runtime exception matches the retail
 error-file readings and complete logger ring. The retail probe bypasses error
 dialogs; without that patch, the emulator waits for a confirmation and the
@@ -29,10 +31,17 @@ monitor cannot finish. The earlier apparent timing difference came from using
 the unpatched ELF, not a verified callback mismatch.
 Paths containing `./`, `..` and repeated slashes retained their original
 spelling and matched retail's filename and line readings.
+The getters and clear method ignore extra arguments in the tested cases. A
+successful script load after a syntax error leaves the recorded error intact
+until cleared, matching retail.
 
 `loadScript` caches successfully loaded files. The force argument and
 `setAlwaysReloadScript` matched retail in ten readings, including setting
 the flag before a file exists and converting float flags.
+Both reload bindings also match the tested vector arguments: retail reads the
+raw first component, including the sign bit of negative zero. The extended
+retail capture covers the earlier float readings that were absent from the
+original baseline.
 An exception while executing a loaded script now reaches the calling process's
 logger without stopping that process; the tested log and error getters match.
 If a compile error follows that exception in the same call, retail groups both
@@ -42,6 +51,8 @@ is cached on both engines, so a second ordinary load does not execute it again.
 
 The plain and compressed JSON file writers queue data until
 `SAVEDATA_SaveAll`. A nested table round trip matched retail in 13 readings.
+The refreshed capture also confirms that neither file can be loaded before
+the save, for 14 matching readings including the completion marker.
 Both produce compact JSON, but object key order differs and can vary between
 OpenEgg runs. A game-data-area probe also matched the returned values and
 showed that the queued files are saved into the save directory on retail.
@@ -52,12 +63,13 @@ strings and float formatting. Retail writes empty tables as arrays, omits
 numeric keys from objects and formats floats with five significant digits.
 Arrays with 20 entries also matched for ascending, descending and scrambled
 insertion order.
-Function, vector and process values do not serialize like retail and are not
-normal JSON data. The unsupported-value probe checks saved contents as well as
-return values: all three files differ. Retail skips unsupported values while
-writing; OpenEgg writes null. Process handles now also write null instead of
-serializing their internal fields. Additional save areas and data types still
-need tests.
+Function, vector and process values are not normal JSON data. Retail skips
+them when writing arrays; all three tested saved arrays now match OpenEgg.
+Object members containing these values still differ: retail skips the value
+while writing, which can affect subsequent members; OpenEgg writes null.
+A retail probe containing only an unsupported object value saved `{"bad"}`,
+which is not valid JSON. OpenEgg keeps the file readable in that case.
+Additional save areas and data types still need tests.
 
 `sysTime` reads the VM's millisecond clock on PS3. Its return type,
 same-tick stability, extra-argument behavior and advancement matched retail.
@@ -92,6 +104,12 @@ A separate retail probe confirmed that `getOutput` returns a 513-entry snapshot:
 ring or later snapshots; reset also leaves previously returned tables intact.
 Missing script loads now add the same error text and change count as the PS3
 logger for the tested paths. Other engine log sources remain incomplete.
+Missing JSON and XML data files leave the logger unchanged on both engines in
+the tested cases, although OpenEgg also prints a diagnostic to stderr.
+The XML file loader's string-conversion flag also matches the tested vector
+arguments, including zero and negative zero in the first component.
+XML and JSON file loaders also match a vector area argument whose first
+component has the raw bit pattern for the game-data area.
 File compilation errors also reach the ring. A duplicate-parameter error and
 eight syntax errors matched the retail log file after path normalization.
 Other error paths and parser cases still need testing.
@@ -134,8 +152,40 @@ the exported log, change count and error-file readings match the PS3 probe.
 The tested entity receives no further update callbacks after the exception.
 When the update callback comes from another file, the log uses the entity
 factory's file, as confirmed on retail.
-The corresponding `postUpdate` probe did not execute its callback on either
-engine, so it does not verify post-update exception handling.
+A visible entity's draw exception now logs once and disables its later script
+callbacks. The full logger ring and update/draw counts match retail; a
+non-failing draw control also matches.
+A static-draw exception now follows the same error handling; its full logger
+ring and callback counts match retail, as does the non-failing control.
+The `drawAlpha` control did not run on retail, including with a normal `draw`
+callback present. The PS3 trace confirms a separate cached callback and error
+handler. An explicit script call runs it once on retail; OpenEgg additionally
+calls it once per render in this fixture. An error in the explicit call matches
+the retail logger ring and leaves entity updates running, but the extra OpenEgg
+calls remain a mismatch. Automatic dispatch conditions need further tracing.
+An earlier entity update error suppresses subsequent normal, static and alpha
+callbacks in the tested cases; all three complete error logs match retail.
+Setting the entity draw list to transparent did not cause the retail control
+to invoke `drawAlpha`; that setting alone does not explain the missing call.
+An ordinary entity's `preDraw` is not dispatched on retail; OpenEgg now skips
+it too. The PS3 player constructor separately caches `preDraw`, but a test
+player did not invoke it. The scanned player code writes the cached slot but
+has no direct read; OpenEgg no longer dispatches it. Indirect access and other
+player states remain unverified.
+The `postUpdate` exception probe did not execute its callback on retail, so it
+does not verify exception handling. In a control with entity updates enabled,
+the configured entity received 22 updates and no post-updates on retail;
+OpenEgg now matches. The PS3 game loop traverses the manager's player list for
+post-update callbacks, rather than all entities. A player control produced 20
+post-updates on both engines, beginning after its second update. An explicit
+entity-manager flush makes both start after the first update and match 21
+callbacks. A player post-update exception logs once and disables later script
+callbacks; its complete log and callback counts match the retail probe.
+Separate probes confirm post-update still runs for a disabled, frozen or
+no-update player, and when global entity updates are disabled. Those cases now
+match retail. A pause/resume probe also matches its callback and monitor counts.
+The PS3 process dispatcher starts at the pause process and continues through
+later processes; OpenEgg now follows that ordering for update and post-update.
 Null member access, null indexing and null arithmetic now raise exceptions as
 they do on retail. This also applies when the access is inside `?`; the
 operator checks the result, not the receiver. The tested errors matched the
@@ -194,13 +244,42 @@ is logged and stops subsequent process updates and release callbacks in the
 headless retail and OpenEgg probes. Separate key-repeat and key-release error
 probes also log the error and stop subsequent process updates on both engines.
 A focused process's key-press exception behaves the same in the tested case.
+Entity key-press and key-release exceptions are now logged and stop later
+entity updates, matching the tested retail cases. Both complete 512-slot
+logger snapshots also match after normalizing the output path.
+Collision, pre-solve, touch and separation exceptions log and disable later
+entity script callbacks; all four tested error logs and counts match retail.
+For both tested creation orders, the other colliding entity still receives its
+collision and later updates, matching retail.
+A collision callback defined in another file is logged under the entity's
+script on both engines. If the callback deletes and flushes its own entity
+before failing, retail logs an empty filename; OpenEgg now matches. Merely
+tagging it for deletion retains the filename in both tested cases.
+Draw and update callbacks that delete and flush their own entity before failing
+also log an empty filename on retail and OpenEgg. The emulator crashed after
+each retail error, so only the output before the crash was compared; the crash
+causes are not yet known.
 An earlier replacement probe without another reference to the old callback
 hit a PS3 emulator access violation; its precise cause remains unverified.
 Direct logger probes also cover null, mixed numbers, empty writes, line
 breaks, vector2D formatting and the 63-byte boundary. Table, function,
 process, raw entity and authored entity formatting also matched retail;
 the entity ID was checked against each engine's getter before comparison.
+Float formatting also matches the tested exponent boundaries, largest finite
+float, subnormal value and vector containing negative zero.
 Draw-list and colour object formatting also match the tested retail readings.
+Physics-data and physics-body formatting match too; the body uses `<ref 9>`
+and reports type `ref` and ID 9. Its tested invalid-operation error also matches
+the complete retail logger ring.
+Live collision and shape-collision references also match retail's `ref` type,
+IDs 10 and 11, and logger output. Invalid-operation probes for both now match
+the complete retail error log.
+Effect chains and effects now report type `ref` and log as `<ref 12>` and
+`<ref 13>`, matching the tested retail values. Their `typeId` values also
+match. An invalid operation on an effect chain matches the complete retail
+error log and reports its operand as `ref`.
+Process handles now return retail's type ID 71; raw and authored entity
+handle IDs also match the tested retail readings.
 Other object formats remain unverified.
 Numeric formatting also matches for small and large exponents, rounding,
 negative zero, the minimum integer and a vector using exponent notation.
@@ -211,6 +290,13 @@ A 520-write probe matched retail's change count, first and last entries, and
 all 512 exported slots after normalizing the output path.
 Another full-ring comparison matched carriage returns, consecutive newlines,
 trailing newlines and text split at 63 and 64 bytes.
+An additional snapshot probe matched mixed UTF-8 arguments, tabs and literal
+percent signs. Retail treats log lines as format strings during export: a
+tested `%%` is written as `%`, while the snapshot keeps both characters.
+OpenEgg also matches the tested width, precision and alignment for percent
+conversions. Widths are capped at 100,000 locally. A line containing `%s %d`
+crashed the retail emulator during export; a plain-text control completed.
+Other format specifiers and the exact cause of that crash remain unverified.
 
 `Logger.outputToFile` writes the 512 slots in ring order, including empty
 lines, after logging the destination. A retail capture matched the local
@@ -256,7 +342,15 @@ and logging through `Logger`. The PS3 console-open query always returns zero.
 The task-switch flag round-trips, but OpenEgg does not act on it and its effect
 on retail task switching is unverified. The PS3 getter and setter access a byte at offset 0x4c in the game
 system; the setter tests raw argument bits, so negative float zero enables it.
+The PS3 getter is the only direct byte read of that offset in the scanned
+game-system code; indirect or wider reads have not been ruled out. With no
+setter argument, one retail call continued and set the flag, while OpenEgg
+raises a script error. The retail binding reads an unchecked stack slot in
+that case, so its value is not established as a stable default.
 Seven integer, float, null and extra-argument readings match retail.
+String, table and function arguments also match. For vectors, retail reads
+the raw bits of the first component; zero, negative zero, nonzero X and
+nonzero Y probes now match OpenEgg.
 `GameMonkeyScript.traceInfo` is a no-op on PS3.
 
 The global memory-limit setters accept raw argument bits in the PS3 build.

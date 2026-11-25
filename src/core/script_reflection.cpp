@@ -55,7 +55,11 @@ gmType HostType(gmMachine& machine, int id) {
 
 int GM_CDECL TypeId(gmThread* thread) {
     if (thread->GetNumParams()) {
-        thread->PushInt(ScriptId(*thread->GetMachine(), thread->Param(0).m_type));
+        const gmVariable& value = thread->Param(0);
+        gmTableObject* table = value.GetTableObjectSafe();
+        const int nativeId = table ? RetailScriptTypeId(table->GetNativeTypeName()) : -1;
+        thread->PushInt(nativeId == 12 || nativeId == 13 || nativeId == 71
+                            ? nativeId : ScriptId(*thread->GetMachine(), value.m_type));
     }
     return GM_OK;
 }

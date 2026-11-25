@@ -52,10 +52,6 @@ void RefreshStaticEntityDrawLists();
 
 std::vector<int> DrawEntitiesWithNativeDrawAlphaHook();
 
-// Calls entity.preDraw() and replays its drawList before normal entity draw.
-// Player's retail-native draw caches and invokes this callback separately.
-void PreDrawEntitiesWithNativeHook();
-
 // Calls entity.update(a_msElapsed) on every registered entity every frame --
 // see this function's own header comment in entity_bindings.cpp for why
 // this exists (nothing else in the engine drives entity-side update logic).
