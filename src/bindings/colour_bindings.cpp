@@ -256,6 +256,16 @@ ColourData InterpolateHsl(const ColourData& a_from, const ColourData& a_to,
     return result;
 }
 
+int GM_CDECL gmf_COLOUR_MakeInterpolatedColour(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(3);
+    GM_FLOAT_OR_INT_PARAM(amount, 0, 0.0f);
+    const auto* first = static_cast<ColourData*>(a_thread->ParamUserCheckType(1, g_colourType));
+    const auto* second = static_cast<ColourData*>(a_thread->ParamUserCheckType(2, g_colourType));
+    if (!first || !second) return GM_EXCEPTION;
+    a_thread->PushNewUser(new ColourData(InterpolateHsl(*first, *second, amount)), g_colourType);
+    return GM_OK;
+}
+
 int GM_CDECL gmf_getHue(gmThread* a_thread) { ColourData* c = ThisColour(a_thread); if (!c) return GM_EXCEPTION; float h,s,l; RgbToHsl(*c,h,s,l); a_thread->PushFloat(h); return GM_OK; }
 int GM_CDECL gmf_getSaturation(gmThread* a_thread) { ColourData* c = ThisColour(a_thread); if (!c) return GM_EXCEPTION; float h,s,l; RgbToHsl(*c,h,s,l); a_thread->PushFloat(s); return GM_OK; }
 int GM_CDECL gmf_getLightness(gmThread* a_thread) { ColourData* c = ThisColour(a_thread); if (!c) return GM_EXCEPTION; float h,s,l; RgbToHsl(*c,h,s,l); a_thread->PushFloat(l); return GM_OK; }
@@ -960,6 +970,7 @@ void RegisterColourBindings(gmMachine& a_machine) {
     a_machine.RegisterTypeLibrary(g_colourType, s_colourLib, sizeof(s_colourLib) / sizeof(s_colourLib[0]));
     a_machine.RegisterUserCallbacks(g_colourType, nullptr, ColourGCDestruct, nullptr);
     a_machine.RegisterLibraryFunction("COLOUR", gmf_COLOUR);
+    a_machine.RegisterLibraryFunction("COLOUR_MakeInterpolatedColour", gmf_COLOUR_MakeInterpolatedColour);
 
     a_machine.RegisterLibrary(s_colourManagerLib, sizeof(s_colourManagerLib) / sizeof(s_colourManagerLib[0]), "ColourManager");
 

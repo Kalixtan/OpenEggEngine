@@ -106,6 +106,16 @@ Missing script loads now add the same error text and change count as the PS3
 logger for the tested paths. Other engine log sources remain incomplete.
 Missing JSON and XML data files leave the logger unchanged on both engines in
 the tested cases, although OpenEgg also prints a diagnostic to stderr.
+The same is true of a missing sound file; retail's traced FMOD allocation
+warnings apply to different failure conditions.
+The JSON file loader now retains fields parsed before malformed input, as in
+the tested retail cases. An empty file returns null. Loading the scalar values
+`42`, `0` and `-1` crashed the retail emulator in isolated probes. The reported
+address is the integer parser callback at `0x00011b58`; the invalid context
+pointer's origin and the full range of affected inputs remain unverified.
+The string loader also matches the tested malformed inputs, but returns an
+empty table for an empty string. The scalar string `42` hit the same retail
+emulator crash as the file probe.
 The XML file loader's string-conversion flag also matches the tested vector
 arguments, including zero and negative zero in the first component.
 XML and JSON file loaders also match a vector area argument whose first
@@ -157,12 +167,13 @@ callbacks. The full logger ring and update/draw counts match retail; a
 non-failing draw control also matches.
 A static-draw exception now follows the same error handling; its full logger
 ring and callback counts match retail, as does the non-failing control.
-The `drawAlpha` control did not run on retail, including with a normal `draw`
-callback present. The PS3 trace confirms a separate cached callback and error
-handler. An explicit script call runs it once on retail; OpenEgg additionally
-calls it once per render in this fixture. An error in the explicit call matches
-the retail logger ring and leaves entity updates running, but the extra OpenEgg
-calls remain a mismatch. Automatic dispatch conditions need further tracing.
+The `drawAlpha` control did not run automatically on retail, including with a
+normal `draw` callback present. OpenEgg no longer calls it every frame, and
+the tested ordinary-entity, player and transparent controls now match. An
+explicit script call runs it once on both engines; its error log also matches
+and entity updates continue. Other dispatch conditions need further tracing.
+The renderer's `0x0004c22c` virtual call traverses the process list, so its
+matching vtable offset does not establish when entity `drawAlpha` runs.
 An earlier entity update error suppresses subsequent normal, static and alpha
 callbacks in the tested cases; all three complete error logs match retail.
 Setting the entity draw list to transparent did not cause the retail control
@@ -181,6 +192,9 @@ post-updates on both engines, beginning after its second update. An explicit
 entity-manager flush makes both start after the first update and match 21
 callbacks. A player post-update exception logs once and disables later script
 callbacks; its complete log and callback counts match the retail probe.
+When that callback tags its player for deletion, the log still contains its
+script filename; deleting and flushing before the error leaves it empty.
+Both complete logs now match retail.
 Separate probes confirm post-update still runs for a disabled, frozen or
 no-update player, and when global entity updates are disabled. Those cases now
 match retail. A pause/resume probe also matches its callback and monitor counts.
@@ -255,10 +269,14 @@ A collision callback defined in another file is logged under the entity's
 script on both engines. If the callback deletes and flushes its own entity
 before failing, retail logs an empty filename; OpenEgg now matches. Merely
 tagging it for deletion retains the filename in both tested cases.
+OpenEgg also avoids updating callback state after the entity has been deleted.
 Draw and update callbacks that delete and flush their own entity before failing
 also log an empty filename on retail and OpenEgg. The emulator crashed after
 each retail error, so only the output before the crash was compared; the crash
 causes are not yet known.
+An input callback that deletes and flushes its entity also logs an empty
+filename before the retail emulator crashes. OpenEgg matches that error text;
+the crash cause and complete retail log remain unverified.
 An earlier replacement probe without another reference to the old callback
 hit a PS3 emulator access violation; its precise cause remains unverified.
 Direct logger probes also cover null, mixed numbers, empty writes, line

@@ -1,5 +1,6 @@
 #include "gmThread.h"
 #include "process_handle_bindings.h"
+#include "gamemonkeyscript_bindings.h"
 #include "gmTableObject.h"
 #include "gmUserObject.h"
 #include "gmStringObject.h"
@@ -19,6 +20,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 namespace {
 
@@ -27,6 +29,7 @@ struct ShaderHandleData {
     int processId;
     int shaderId;
     bool isDefaultPostProcess;
+    bool isNoteGotCircle = false;
 };
 
 int GM_CDECL gmf_shader_getVertexShaderParamIndex(gmThread* a_thread) {
@@ -38,14 +41,23 @@ int GM_CDECL gmf_shader_getVertexShaderParamIndex(gmThread* a_thread) {
         return GM_EXCEPTION;
     }
     const char* name = a_thread->ParamString(0, "");
+    if (shader->isNoteGotCircle) {
+        static const char* params[] = {"aViewWorldProjection", "aColour", "aRadius",
+                                       "aThickness", "aCurve", "aOutlineThickness"};
+        for (int i = 0; i < 6; ++i) {
+            if (std::strcmp(name, params[i]) == 0) { a_thread->PushInt(i); return GM_OK; }
+        }
+        LogMissingShaderParameter(name);
+        a_thread->PushInt(0);
+        return GM_OK;
+    }
     static const char* params[] = {"aPosition", "aData", "aViewWorldProjection",
                                    "aColour", "aCurve", "aRMin", "aRMax"};
     if (shader->shaderId == 0) {
         for (int i = 0; i < 7; ++i) {
             if (std::strcmp(name, params[i]) == 0) { a_thread->PushInt(i); return GM_OK; }
         }
-        a_thread->GetMachine()->GetLog().LogEntry(
-            "Error: Param %s not found in shader (GetShaderParamID)", name);
+        LogMissingShaderParameter(name);
         a_thread->PushInt(0);
         return GM_OK;
     }
@@ -678,6 +690,10 @@ bool GetShaderStorageId(gmMachine& a_machine, const gmVariable& a_value, int& a_
     if (!object || object->m_userType != g_shaderType) return false;
     const ShaderHandleData* shader = (ShaderHandleData*)object->m_user;
     if (shader->isDefaultPostProcess) return false;
+    if (shader->isNoteGotCircle) {
+        a_id = std::numeric_limits<int>::min();
+        return true;
+    }
     // Process IDs are monotonic within the desktop session; the negative
     // range is reserved for process-owned shader programs.
     a_id = -1 - shader->processId * 256 - shader->shaderId;
@@ -690,6 +706,17 @@ gmVariable CreateDefaultPostProcessShaderHandle(gmMachine& a_machine) {
     // the retail program pointer or its reflected parameter descriptors.
     return gmVariable(a_machine.AllocUserObject(
         new ShaderHandleData{-1, -1, true}, g_shaderType));
+}
+
+gmVariable CreateNoteGotCircleShaderHandle(gmMachine& a_machine) {
+    return gmVariable(a_machine.AllocUserObject(
+        new ShaderHandleData{-1, -1, false, true}, g_shaderType));
+}
+
+bool IsNoteGotCircleShaderHandle(gmMachine& a_machine, const gmVariable& value) {
+    if (value.m_type != g_shaderType) return false;
+    auto* object = static_cast<gmUserObject*>(a_machine.GetObject(value.m_value.m_ref));
+    return object && object->m_user && static_cast<ShaderHandleData*>(object->m_user)->isNoteGotCircle;
 }
 
 void InjectProcessHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int a_processId) {

@@ -23,3 +23,5 @@ bool GetShaderStorageId(gmMachine& a_machine, const gmVariable& a_value, int& a_
 // Retail wraps the Video-owned native shader pointer in a native SHADER
 // object; the retail Video constructor currently leaves that pointer null.
 gmVariable CreateDefaultPostProcessShaderHandle(gmMachine& a_machine);
+gmVariable CreateNoteGotCircleShaderHandle(gmMachine& a_machine);
+bool IsNoteGotCircleShaderHandle(gmMachine& a_machine, const gmVariable& value);

@@ -50,8 +50,6 @@ std::vector<EntityDebugInfo> GetAllEntityDebugPositions();
 std::vector<int> DrawEntitiesWithNativeDrawHook();
 void RefreshStaticEntityDrawLists();
 
-std::vector<int> DrawEntitiesWithNativeDrawAlphaHook();
-
 // Calls entity.update(a_msElapsed) on every registered entity every frame --
 // see this function's own header comment in entity_bindings.cpp for why
 // this exists (nothing else in the engine drives entity-side update logic).

@@ -19,6 +19,7 @@ struct RetailSymbol {
 };
 
 #include "retail_symbols.inc"
+#include "retail_object_methods.inc"
 
 gmMachine* g_machine = nullptr;
 StrictCalls::HaltDialogHandler g_haltDialogHandler = nullptr;
@@ -75,6 +76,21 @@ bool IsScriptExtensibleNativeTable(gmMachine* a_machine, const gmVariable& a_var
     gmTableObject* table = (gmTableObject*)a_machine->GetObject(a_var.m_value.m_ref);
     gmVariable marker = table ? table->Get(a_machine, kNativeMarkerKey) : gmVariable::s_null;
     return marker.m_type == GM_INT && marker.m_value.m_int == 2;
+}
+
+bool IsRetailEntityMethod(const char* name, bool includeBase) {
+    for (const char* method : kRetailEntityMethods)
+        if (std::strcmp(name, method) == 0) return true;
+    if (includeBase)
+        for (const char* method : kRetailEntityBaseMethods)
+            if (std::strcmp(name, method) == 0) return true;
+    return false;
+}
+
+bool IsRetailProcessMethod(const char* name) {
+    for (const char* method : kRetailProcessMethods)
+        if (std::strcmp(name, method) == 0) return true;
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -232,15 +248,6 @@ bool IsKnownRetailNullCall(gmThread* a_thread, const std::string& a_name) {
     if (a_name == "setEntityUID") return receiverIsLibrary("EntityManager");
     if (a_name == "unloadTexturebyHandle") return receiverIsLibrary("Video");
 
-    if (a_name == "getWhichSide") {
-        gmMachine* machine = a_thread->GetMachine();
-        const gmVariable& receiver = a_thread->GetLastNullReceiver();
-        if (IsEntityHandle(receiver)) return true;
-        if (IsScriptExtensibleNativeTable(machine, receiver)) {
-            auto* table = static_cast<gmTableObject*>(machine->GetObject(receiver.m_value.m_ref));
-            if (table->Get(machine, "__objectID").m_type == GM_INT) return true;
-        }
-    }
     if (a_name == "stopSound" || a_name == "playSoundWithMixer")
         return receiverIsLibrary("Audio");
     if (a_name == "setRotateSpeed" || a_name == "dot" ||
@@ -292,7 +299,23 @@ void OnNullCall(gmThread* a_thread, const char* a_symbol) {
     // A handle's script callbacks share this table with native methods.
     // The receiver marker alone cannot distinguish an absent callback from
     // a missing native binding, so require an indexed retail name here.
-    if (receiverIsScriptExtensibleNative && !FindRetailSymbol(a_symbol)) return;
+    bool entityReceiver = IsEntityHandle(receiver);
+    if (!entityReceiver && IsScriptExtensibleNativeTable(a_thread->GetMachine(), receiver)) {
+        auto* table = static_cast<gmTableObject*>(a_thread->GetMachine()->GetObject(receiver.m_value.m_ref));
+        entityReceiver = table && table->Get(a_thread->GetMachine(), "__objectID").m_type == GM_INT;
+    }
+    if (entityReceiver) {
+        const char* type = a_thread->GetMachine()->GetTypeName(receiver.m_type);
+        const bool includeBase = !IsEntityHandle(receiver) || (type && std::strcmp(type, "ENTITYBASE") == 0);
+        if (!IsRetailEntityMethod(a_symbol, includeBase)) return;
+    } else if (receiverIsScriptExtensibleNative) {
+        auto* table = receiver.GetTableObjectSafe();
+        if (table && table->Get(a_thread->GetMachine(), "__id").m_type == GM_INT) {
+            if (!IsRetailProcessMethod(a_symbol)) return;
+        } else if (!FindRetailSymbol(a_symbol)) {
+            return;
+        }
+    }
 
     // Bare globals fall back to the retail symbol index because BC_GETGLOBAL
     // has no receiver and its lookup uses the mixed script/native globals

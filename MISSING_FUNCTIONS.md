@@ -1,6 +1,5 @@
 # Missing native functions
 
-- `Colour.COLOUR_MakeInterpolatedColour`
 - `ColourManager.isDoneTransitioning`
 - `ColourManager.setExponentialTransition`
 - `ColourManager.setLinearTransition`
@@ -18,10 +17,7 @@
 - `EntityRegistration.isAnimating`
 - `EntityRegistration.registerGrounds`
 - `EntityRegistration.setIsAnimating`
-- `Float.Float`
 - `Game.GAME_GetNoteGotCircleGraphicShader`
-- `Game.GAME_hack_isPlayerFingers`
-- `Game.GAME_hack_setIsPlayerFingers`
 - `Logger.getChangeID`
 - `Logger.getOutput`
 - `Logger.outputToFile`
@@ -42,7 +38,6 @@
 - `sysSetDesiredMemoryUsageSoft`
 - `Input.setLightBar`
 - `Input.setMousePos`
-- `Input.translateString`
 - `MusicTheory.getCurrentTransposeIndex`
 - `MusicTheory.getModeIndex`
 - `MusicTheory.getNoteIndexWithPositionAndOffset`

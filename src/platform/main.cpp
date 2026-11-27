@@ -779,10 +779,8 @@ int main(int argc, char** argv) {
         if (GetEngineContext().video.shouldDrawEntities) {
             // Native/script entity draw lists, including the player list at
             // retail key 0x200000ff, are sorted and replayed in this pass.
-            // Script-authored drawAlpha is a later, separate retail pass.
             nativeDrawnUids = DrawEntitiesWithNativeDrawHook();
             MarkDrawListEntityEnd();
-            DrawEntitiesWithNativeDrawAlphaHook();
         } else {
             MarkDrawListEntityEnd();
         }

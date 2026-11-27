@@ -189,6 +189,9 @@ public:
 	/// @param v the new linear velocity of the center of mass.
 	void SetLinearVelocity(const b2Vec2& v);
 
+	/// Set velocity without changing the body's sleep state.
+	void SetLinearVelocityWithoutWaking(const b2Vec2& v);
+
 	/// Get the linear velocity of the center of mass.
 	/// @return the linear velocity of the center of mass.
 	const b2Vec2& GetLinearVelocity() const;
@@ -532,6 +535,14 @@ inline void b2Body::SetLinearVelocity(const b2Vec2& v)
 inline const b2Vec2& b2Body::GetLinearVelocity() const
 {
 	return m_linearVelocity;
+}
+
+inline void b2Body::SetLinearVelocityWithoutWaking(const b2Vec2& v)
+{
+	if (m_type != b2_staticBody)
+	{
+		m_linearVelocity = v;
+	}
 }
 
 inline void b2Body::SetAngularVelocity(float w)

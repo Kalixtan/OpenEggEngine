@@ -72,7 +72,11 @@ bool IsPlayerEntityHidden(gmMachine& a_machine, gmTableObject* a_player,
     gmTableObject* entity = EntityStorage(entityVar);
     const gmVariable invisible = entity
         ? entity->Get(&a_machine, "__invisible") : gmVariable::s_null;
-    const bool hidden = invisible.m_type == GM_INT && invisible.m_value.m_int != 0;
+    // The retail drawable-entity pass also requires the enabled byte (+0x0d).
+    const gmVariable enabled = entity
+        ? entity->Get(&a_machine, "__enabled") : gmVariable::s_null;
+    const bool hidden = (invisible.m_type == GM_INT && invisible.m_value.m_int != 0) ||
+                        (enabled.m_type == GM_INT && enabled.m_value.m_int == 0);
     if (a_trace && std::getenv("GE3_TRACE_PLAYER")) {
         static int visibilityFrame = 0;
         ++visibilityFrame;

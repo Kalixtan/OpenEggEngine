@@ -16,6 +16,15 @@ namespace {
 gmType g_stringStreamType = -1;
 struct StringStreamData { std::string text; };
 
+int GM_CDECL gmf_String_Float(gmThread* a_thread) {
+    const gmVariable* self = a_thread->GetThis();
+    if (!self || self->m_type != GM_STRING) return GM_EXCEPTION;
+    auto* string = static_cast<gmStringObject*>(a_thread->GetMachine()->GetObject(self->m_value.m_ref));
+    if (!string) return GM_EXCEPTION;
+    a_thread->PushFloat(static_cast<gmfloat>(std::strtod(string->GetString(), nullptr)));
+    return GM_OK;
+}
+
 int GM_CDECL gmf_String_Length(gmThread* a_thread) {
     const gmVariable* self = a_thread->GetThis();
     if (!self || self->m_type != GM_STRING) {
@@ -57,6 +66,7 @@ int GM_CDECL gmf_String_Mid(gmThread* a_thread) {
 }
 
 gmFunctionEntry s_stringLib[] = {
+    {"Float", gmf_String_Float, nullptr},
     {"Length", gmf_String_Length, nullptr},
     {"Mid", gmf_String_Mid, nullptr},
 };

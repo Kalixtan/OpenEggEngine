@@ -214,10 +214,24 @@ void DrawShapeData(ShapeData* s, bool a_defaultTransVertexOrder = false) {
                        s->shaderEntityType == "Platformer_EntityPacks_KickLaser";
     const bool bounce = s->shaderEntityType == "Platformer_EntityPacks_DSBounceThing";
     const bool soundPreview = s->shaderEntityType == "Platformer_SoundPreviewShader";
+    const bool noteCircle = s->shaderEntityType == "NoteGotCircleGraphic";
     const bool hasVertexData = s->vertexData.size() == s->verts.size() / 2 * 3;
     for (int i = 0; i < count; ++i) {
         float x = s->verts[i * 2], y = s->verts[i * 2 + 1];
-        if (hasVertexData && laser && s->shaderSlot == 0) {
+        if (noteCircle) {
+            // Retail uses x as the angle and y/z to expand the shader radius.
+            const float angle = x;
+            const float z = hasVertexData ? s->vertexData[i * 3] :
+                            (vertexZ ? vertexZ[i] : s->localZ);
+            const float radius = std::fma(z, param(5), param(2) + y * param(3));
+            const float exponent = param(4);
+            const auto curve = [exponent](float v) {
+                const float magnitude = std::exp2(std::log2(std::max(std::fabs(v), 1.0e-10f)) * exponent);
+                return v < 0.0f ? -magnitude : magnitude;
+            };
+            x = curve(std::cos(angle)) * radius;
+            y = curve(std::sin(angle)) * radius;
+        } else if (hasVertexData && laser && s->shaderSlot == 0) {
             const float type = s->vertexData[i * 3 + 1];
             const float width = s->vertexData[i * 3 + 2];
             const float rebirth = param(7);
@@ -748,7 +762,8 @@ int GM_CDECL gmf_shapeBindShader(gmThread* a_thread) {
         return GM_EXCEPTION;
     shape->shaderEntityId = storageId;
     shape->shaderSlot = 0;
-    shape->shaderEntityType = "Platformer_SoundPreviewShader";
+    shape->shaderEntityType = IsNoteGotCircleShaderHandle(*a_thread->GetMachine(), a_thread->Param(0))
+        ? "NoteGotCircleGraphic" : "Platformer_SoundPreviewShader";
     return GM_OK;
 }
 

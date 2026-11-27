@@ -578,7 +578,12 @@ int LoadTableFromJsonFile(gmThread* a_thread, bool a_compressed) {
     rapidjson::Document doc;
     if (doc.Parse<rapidjson::kParseTrailingCommasFlag>(text.c_str()).HasParseError()) {
         std::fprintf(stderr, "GameMonkeyScript.loadTableFromJsonFile: JSON parse failed for '%s'\n", path);
-        a_thread->PushNull();
+        if (text.empty()) {
+            a_thread->PushNull();
+        } else {
+            // Retail retains fields parsed before malformed input.
+            a_thread->Push(ParseGameMonkeyJson(*a_thread->GetMachine(), text, GameMonkeyJsonMode::Save).table);
+        }
         return GM_OK;
     }
 
@@ -599,7 +604,7 @@ int GM_CDECL gmf_GameMonkeyScript_loadTableFromJsonString(gmThread* a_thread) {
     GM_STRING_PARAM(json, 0, "");
     rapidjson::Document doc;
     if (doc.Parse<rapidjson::kParseTrailingCommasFlag>(json).HasParseError()) {
-        a_thread->PushNull();
+        a_thread->Push(ParseGameMonkeyJson(*a_thread->GetMachine(), json, GameMonkeyJsonMode::Save).table);
         return GM_OK;
     }
     a_thread->Push(JsonToGmVariable(*a_thread->GetMachine(), doc));
@@ -899,6 +904,10 @@ void LogMissingScript(const std::string& path, bool fileMissing) {
     if (fileMissing)
         LoggerWrite("ERROR: Could not load script " + path + " because file does not exist.");
     LoggerWrite("ERROR: could not find script: " + path);
+}
+
+void LogMissingShaderParameter(const std::string& name) {
+    LoggerWrite("Error: Param " + name + " not found in shader (GetShaderParamID)");
 }
 
 void LogEntityCreationFailure(const std::string& name) {

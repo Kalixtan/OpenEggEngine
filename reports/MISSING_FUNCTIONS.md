@@ -40,12 +40,12 @@ them on `Platformer_Main`. They are now implemented and tested; see
 | `EntityRegistration.isAnimating` | `0x001d0848` | not found | 0 |
 | `EntityRegistration.registerGrounds` | `0x001d04b4` | not found | 0 |
 | `EntityRegistration.setIsAnimating` | `0x001d08d4` | not found | 0 |
-| `Float.Float` | `0x000e4af0` | not found | 1 |
-| `Game.GAME_GetNoteGotCircleGraphicShader` | `0x001ae2a8` | not found | 0 |
+| `Float.Float` | `0x000e4af0` | string method; retail conversion probes pass | 1 |
+| `Game.GAME_GetNoteGotCircleGraphicShader` | `0x001ae2a8` | handle and parameter probes pass; rendering unverified | 0 |
 | `Game.GAME_IsEffectOn` | `0x001adfbc` | not found | 4 |
 | `Game.GAME_SetIsEffectOn` | `0x001ae070` | not found | 1 |
-| `Game.GAME_hack_isPlayerFingers` | `0x001ae68c` | not found | 2 |
-| `Game.GAME_hack_setIsPlayerFingers` | `0x001ae71c` | not found | 1 |
+| `Game.GAME_hack_isPlayerFingers` | `0x001ae68c` | implemented; retail flag probes pass | 2 |
+| `Game.GAME_hack_setIsPlayerFingers` | `0x001ae71c` | implemented; retail flag probes pass | 1 |
 | `GameMonkeyScript.PS3ReloadAnims` | `0x0006ffd4` | not found | 1 |
 | `GameMonkeyScript.check` | `0x0006ffec` | not found | 2 |
 | `GameMonkeyScript.clearErrorFileStuff` | `0x0006f510` | not found | 1 |
@@ -84,9 +84,9 @@ them on `Platformer_Main`. They are now implemented and tested; see
 | `GameMonkeyScript.tableDuplicate` | `0x000e3ebc` | not found | 9 |
 | `GameMonkeyScript.traceInfo` | `0x0006f774` | not found | 0 |
 | `GameMonkeyScript.typeName` | `0x000e3740` | not found | 44 |
-| `Input.setLightBar` | `0x00074580` | not found | 0 |
-| `Input.setMousePos` | `0x000732e4` | not found | 0 |
-| `Input.translateString` | `0x00072560` | not found | 0 |
+| `Input.setLightBar` | `0x00074580` | bound; device behavior unverified | 0 |
+| `Input.setMousePos` | `0x000732e4` | bound; device behavior unverified | 0 |
+| `Input.translateString` | `0x00072560` | bound; not registered by tested PS3 build | 0 |
 | `MathUtil.MATHUTIL_ConvertAngleToTWOPIDomain` | `0x000a52b8` | not found | 0 |
 | `MathUtil.MATHUTIL_GetAngleDeg` | `0x000a3d50` | not found | 0 |
 | `MathUtil.MATHUTIL_GetAngleDeg360` | `0x000a3e24` | not found | 0 |

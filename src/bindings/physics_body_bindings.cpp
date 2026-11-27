@@ -692,11 +692,22 @@ int GM_CDECL gmf_pb_getVel(gmThread* a_thread) {
     a_thread->Push(MakeVector2D(*a_thread->GetMachine(), v.x, v.y));
     return GM_OK;
 }
+void SetEntityBodyVelocity(gmMachine& machine, b2Body* body, const b2Vec2& velocity) {
+    const gmVariable owner = FindOwnerEntityForB2Body(body);
+    gmTableObject* table = owner.GetTableObjectSafe();
+    const gmVariable enabled = table ? table->Get(&machine, "__enabled") : gmVariable::s_null;
+    // Retail retains velocity on disabled sleeping entities without waking them.
+    if (enabled.m_type == GM_INT && enabled.m_value.m_int == 0)
+        body->SetLinearVelocityWithoutWaking(velocity);
+    else
+        body->SetLinearVelocity(velocity);
+}
+
 int GM_CDECL gmf_pb_setVel(gmThread* a_thread) {
     PhysicsBodyData* b = ThisBody(a_thread); if (!b) return GM_EXCEPTION;
     float x, y;
     if (!ReadVec2Args(a_thread, *a_thread->GetMachine(), x, y)) return GM_EXCEPTION;
-    b->body->SetLinearVelocity(Box2DVelocity(b2Vec2(x, y)));
+    SetEntityBodyVelocity(*a_thread->GetMachine(), b->body, Box2DVelocity(b2Vec2(x, y)));
     if (CreatureDebugEnabled()) {
         int entityId = -1;
         gmMachine& machine = *a_thread->GetMachine();
@@ -3560,7 +3571,7 @@ int GM_CDECL gmf_pd_setVel(gmThread* a_thread) {
     float x, y;
     if (!ReadVec2Args(a_thread, *a_thread->GetMachine(), x, y)) return GM_EXCEPTION;
     PhysicsBodyData* b = MainBody(a_thread, d);
-    if (b) b->body->SetLinearVelocity(Box2DVelocity(b2Vec2(x, y)));
+    if (b) SetEntityBodyVelocity(*a_thread->GetMachine(), b->body, Box2DVelocity(b2Vec2(x, y)));
     return GM_OK;
 }
 // Calls on the entity PhysicsData receiver below produced no script result in

@@ -6,6 +6,7 @@
 #include "entity_bindings.h"
 #include "entity_handle.h"
 #include "gamemonkeyscript_bindings.h"
+#include "process_handle_bindings.h"
 #include "gmTableObject.h"
 #include "gmStringObject.h"
 #include "gmUserObject.h"
@@ -52,6 +53,7 @@ namespace {
 gmMachine* s_gameDrawListsMachine = nullptr;
 gmVariable s_gamePreDrawList = gmVariable::s_null;
 gmVariable s_gamePostDrawList = gmVariable::s_null;
+bool s_playerFingersEnabled = true;
 
 void PushPersistentGameDrawList(gmThread* a_thread, gmVariable& a_list) {
     gmMachine& machine = *a_thread->GetMachine();
@@ -571,11 +573,6 @@ struct EntityRegistry {
     gmint perfMaxCost = 100;
     bool deleteAllInProgress = false;
     bool deleteAllPending = false;
-    // Visibility snapshots are rebuilt only when an entity is added/removed,
-    // its screen extents change, or the owning process changes screen cell.
-    // The underlying retail predicate remains EntityIsOnCurrentScreen();
-    // this revision only avoids repeating the full registry walk every draw.
-    std::uint64_t visibilityRevision = 1;
     int nextId = 1;
 };
 EntityRegistry& Entities() {
@@ -897,7 +894,6 @@ void FlushEntityDeletions(gmMachine& a_machine, bool a_deleteAll) {
         registry.entities.clear();
         registry.entitiesByObjectID.clear();
         registry.pendingPlayerPostUpdate.clear();
-        ++registry.visibilityRevision;
         registry.deleteAllInProgress = false;
         return;
     }
@@ -938,7 +934,6 @@ void FlushEntityDeletions(gmMachine& a_machine, bool a_deleteAll) {
         RemoveEntityFromIterators(entity);
         registry.entitiesByObjectID.erase(objectId);
         live.erase(found);
-        ++registry.visibilityRevision;
 
         gmVariable destructor = table->Get(&a_machine, "destructor");
         if (destructor.m_type == GM_FUNCTION) {
@@ -1560,11 +1555,8 @@ void StoreScreenExtents(gmMachine& a_machine, gmTableObject* a_self,
     // retail stores these four fields on their shared entity object.
     gmVariable other = a_self->Get(&a_machine, "__behaviorOwner");
     if (other.m_type != GM_TABLE) other = a_self->Get(&a_machine, "Entity");
-    if (other.m_type == GM_TABLE) {
-        gmTableObject* table = (gmTableObject*)a_machine.GetObject(other.m_value.m_ref);
-        if (table && table != a_self) write(table);
-    }
-    ++Entities().visibilityRevision;
+    gmTableObject* table = EntityHandleStorage(other);
+    if (table && table != a_self) write(table);
 }
 bool PushRecordedScreenExtent(gmThread* a_thread, gmTableObject* a_self, const char* a_key) {
     gmVariable value = a_self->Get(a_thread->GetMachine(), a_key);
@@ -1576,37 +1568,25 @@ bool PushRecordedScreenExtent(gmThread* a_thread, gmTableObject* a_self, const c
 int GM_CDECL gmf_entity_getMinCX(gmThread* a_thread) {
     gmTableObject* self = EntityStorage(*a_thread->GetThis()); if (!self) return GM_EXCEPTION;
     if (PushRecordedScreenExtent(a_thread, self, "__screenMinCX")) return GM_OK;
-    gmMachine& m = *a_thread->GetMachine();
-    float minX, minY, maxX, maxY;
-    GetPhysicsDataAABB(m, self->Get(&m, "PhysicsData"), minX, minY, maxX, maxY);
-    a_thread->PushInt(WorldToScreenCell(minX, kScreenCellWidth));
+    a_thread->PushInt(-9999999);
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getMaxCX(gmThread* a_thread) {
     gmTableObject* self = EntityStorage(*a_thread->GetThis()); if (!self) return GM_EXCEPTION;
     if (PushRecordedScreenExtent(a_thread, self, "__screenMaxCX")) return GM_OK;
-    gmMachine& m = *a_thread->GetMachine();
-    float minX, minY, maxX, maxY;
-    GetPhysicsDataAABB(m, self->Get(&m, "PhysicsData"), minX, minY, maxX, maxY);
-    a_thread->PushInt(WorldToScreenCell(maxX, kScreenCellWidth));
+    a_thread->PushInt(-9999999);
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getMinCY(gmThread* a_thread) {
     gmTableObject* self = EntityStorage(*a_thread->GetThis()); if (!self) return GM_EXCEPTION;
     if (PushRecordedScreenExtent(a_thread, self, "__screenMinCY")) return GM_OK;
-    gmMachine& m = *a_thread->GetMachine();
-    float minX, minY, maxX, maxY;
-    GetPhysicsDataAABB(m, self->Get(&m, "PhysicsData"), minX, minY, maxX, maxY);
-    a_thread->PushInt(WorldToScreenCell(minY, kScreenCellHeight));
+    a_thread->PushInt(-9999999);
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getMaxCY(gmThread* a_thread) {
     gmTableObject* self = EntityStorage(*a_thread->GetThis()); if (!self) return GM_EXCEPTION;
     if (PushRecordedScreenExtent(a_thread, self, "__screenMaxCY")) return GM_OK;
-    gmMachine& m = *a_thread->GetMachine();
-    float minX, minY, maxX, maxY;
-    GetPhysicsDataAABB(m, self->Get(&m, "PhysicsData"), minX, minY, maxX, maxY);
-    a_thread->PushInt(WorldToScreenCell(maxY, kScreenCellHeight));
+    a_thread->PushInt(-9999999);
     return GM_OK;
 }
 int GM_CDECL gmf_entity_setEntityCreationPos(gmThread* a_thread) {
@@ -1814,8 +1794,7 @@ bool EntityIsOnCurrentScreen(gmMachine& machine, gmTableObject* self,
             // screen culling on the render passes.
             gmVariable handleVar = behavior ? behavior->Get(&machine, "Entity")
                                             : gmVariable::s_null;
-            gmTableObject* handle = handleVar.m_type == GM_TABLE
-                ? (gmTableObject*)machine.GetObject(handleVar.m_value.m_ref) : nullptr;
+            gmTableObject* handle = EntityHandleStorage(handleVar);
             if (handle && handle->Get(&machine, "__screenMinCX").m_type != GM_NULL)
                 bounds = handle;
         }
@@ -1828,7 +1807,7 @@ bool EntityIsOnCurrentScreen(gmMachine& machine, gmTableObject* self,
     auto cell = [&](const char* key) {
         gmVariable value = bounds->Get(&machine, key);
         return value.m_type == GM_INT ? value.m_value.m_int
-            : value.m_type == GM_FLOAT ? (int)value.m_value.m_float : 0;
+            : value.m_type == GM_FLOAT ? (int)value.m_value.m_float : -9999999;
     };
     int currentX = GetEngineContext().video.currentScreenX;
     int currentY = GetEngineContext().video.currentScreenY;
@@ -1852,24 +1831,6 @@ bool EntityIsOnCurrentScreen(gmMachine& machine, gmTableObject* self,
 }
 
 namespace {
-struct EntityVisibilitySnapshot {
-    bool initialized = false;
-    bool compatible = false;
-    std::uint64_t revision = 0;
-    gmptr processRef = static_cast<gmptr>(-1);
-    int processX = 0;
-    int processY = 0;
-    int videoX = 0;
-    int videoY = 0;
-    std::vector<int> unboundedVisible;
-    std::vector<int> boundedVisible;
-};
-
-EntityVisibilitySnapshot& VisibilitySnapshot() {
-    static EntityVisibilitySnapshot snapshot;
-    return snapshot;
-}
-
 bool CurrentVisibilityProcess(gmMachine& machine, gmVariable& processVar,
                               int& screenX, int& screenY) {
     ProcessManager* manager = GetEngineContext().processManager;
@@ -1885,202 +1846,6 @@ bool CurrentVisibilityProcess(gmMachine& machine, gmVariable& processVar,
     return true;
 }
 
-bool EntityVisibilityProcessMatches(gmMachine& machine, gmTableObject* entity,
-                                    gmptr expectedProcessRef) {
-    gmVariable owner = entity->Get(&machine, "__behaviorOwner");
-    gmTableObject* behavior = owner.m_type == GM_TABLE
-        ? (gmTableObject*)machine.GetObject(owner.m_value.m_ref) : entity;
-    gmVariable process = behavior ? behavior->Get(&machine, "gameProcess") : gmVariable::s_null;
-    if (process.m_type != GM_TABLE) return true;
-    return expectedProcessRef != static_cast<gmptr>(-1) &&
-           process.m_value.m_ref == expectedProcessRef;
-}
-
-// Reuse the exact inclusive screen predicate, but cache its result by active
-// screen and entity-registry revision. A process with a second, independent
-// screen coordinate system makes this shortcut unsafe, so retain the old
-// full-walk path in that case.
-bool GetCachedVisibleEntityIds(gmMachine& machine, bool a_unboundedVisible,
-                               std::vector<int>& a_ids) {
-    EntityVisibilitySnapshot& snapshot = VisibilitySnapshot();
-    const auto& video = GetEngineContext().video;
-    gmVariable processVar = gmVariable::s_null;
-    int processX = video.currentScreenX;
-    int processY = video.currentScreenY;
-    const bool hasProcess = CurrentVisibilityProcess(machine, processVar, processX, processY);
-    const gmptr processRef = hasProcess ? processVar.m_value.m_ref
-                                        : static_cast<gmptr>(-1);
-    const bool keyMatches = snapshot.initialized &&
-        snapshot.revision == Entities().visibilityRevision &&
-        snapshot.processRef == processRef && snapshot.processX == processX &&
-        snapshot.processY == processY && snapshot.videoX == video.currentScreenX &&
-        snapshot.videoY == video.currentScreenY;
-    if (!keyMatches) {
-        const bool traceCull = std::getenv("GE3_TRACE_ENTITY_CULL") != nullptr;
-        const bool traceScreenChange = traceCull && snapshot.initialized &&
-            (snapshot.processX != processX ||
-            snapshot.processY != processY || snapshot.videoX != video.currentScreenX ||
-            snapshot.videoY != video.currentScreenY);
-        const bool traceVisibilityChanges = traceCull && snapshot.initialized;
-        const int previousX = snapshot.processX;
-        const int previousY = snapshot.processY;
-        const std::vector<int> previousBoundedVisible = traceVisibilityChanges
-            ? snapshot.boundedVisible : std::vector<int>{};
-        snapshot.unboundedVisible.clear();
-        snapshot.boundedVisible.clear();
-        snapshot.revision = Entities().visibilityRevision;
-        snapshot.processRef = processRef;
-        snapshot.processX = processX;
-        snapshot.processY = processY;
-        snapshot.videoX = video.currentScreenX;
-        snapshot.videoY = video.currentScreenY;
-        snapshot.compatible = true;
-        int processlessBounded = 0;
-        int processlessVisible = 0;
-
-        for (const auto& entry : Entities().entities) {
-            if (entry.second.m_type != GM_TABLE) continue;
-            gmTableObject* table = (gmTableObject*)machine.GetObject(entry.second.m_value.m_ref);
-            if (!table) continue;
-            if (!EntityVisibilityProcessMatches(machine, table, processRef)) {
-                snapshot.compatible = false;
-                break;
-            }
-            if (traceScreenChange) {
-                gmVariable owner = table->Get(&machine, "__behaviorOwner");
-                gmTableObject* behavior = owner.m_type == GM_TABLE
-                    ? (gmTableObject*)machine.GetObject(owner.m_value.m_ref) : table;
-                const gmVariable process = behavior
-                    ? behavior->Get(&machine, "gameProcess") : gmVariable::s_null;
-                if (process.m_type != GM_TABLE) {
-                    gmVariable bounds = table->Get(&machine, "__screenMinCX");
-                    if (bounds.m_type == GM_NULL && behavior)
-                        bounds = behavior->Get(&machine, "__screenMinCX");
-                    if (bounds.m_type == GM_NULL && behavior) {
-                        gmVariable handle = behavior->Get(&machine, "Entity");
-                        if (handle.m_type == GM_TABLE) {
-                            gmTableObject* handleTable = (gmTableObject*)machine.GetObject(
-                                handle.m_value.m_ref);
-                            if (handleTable)
-                                bounds = handleTable->Get(&machine, "__screenMinCX");
-                        }
-                    }
-                    if (bounds.m_type != GM_NULL) {
-                        ++processlessBounded;
-                        if (EntityIsOnCurrentScreen(machine, table, true))
-                            ++processlessVisible;
-                    }
-                }
-            }
-            if (EntityIsOnCurrentScreen(machine, table, true))
-                snapshot.unboundedVisible.push_back(entry.first);
-            if (EntityIsOnCurrentScreen(machine, table, false))
-                snapshot.boundedVisible.push_back(entry.first);
-        }
-        snapshot.initialized = true;
-        if (traceScreenChange) {
-            Renderer* renderer = GetEngineContext().renderer;
-            std::fprintf(stderr,
-                "[entity-cull] processCell=(%d,%d)->(%d,%d) videoCell=(%d,%d) "
-                "camera=(%.3f,%.3f) visible=%zu/%zu\n",
-                previousX, previousY, processX, processY,
-                video.currentScreenX, video.currentScreenY,
-                renderer ? renderer->GetCameraX() : 0.0f,
-                renderer ? renderer->GetCameraY() : 0.0f,
-                snapshot.unboundedVisible.size(), Entities().entities.size());
-            std::fprintf(stderr,
-                "[entity-cull] processlessBounded=%d selectedByVideoFallback=%d\n",
-                processlessBounded, processlessVisible);
-        }
-        if (traceVisibilityChanges && snapshot.compatible) {
-            std::set<int> previousIds(previousBoundedVisible.begin(),
-                                      previousBoundedVisible.end());
-            std::set<int> currentIds(snapshot.boundedVisible.begin(),
-                                     snapshot.boundedVisible.end());
-            auto printTransitions = [&](const char* a_label,
-                                        const std::set<int>& a_from,
-                                        const std::set<int>& a_to) {
-                size_t count = 0;
-                for (int id : a_from) {
-                    if (a_to.find(id) != a_to.end()) continue;
-                    ++count;
-                    const auto entityIt = Entities().entitiesByObjectID.find(id);
-                    gmTableObject* table = nullptr;
-                    if (entityIt != Entities().entitiesByObjectID.end() &&
-                        entityIt->second.m_type == GM_TABLE) {
-                        table = (gmTableObject*)machine.GetObject(
-                            entityIt->second.m_value.m_ref);
-                    }
-                    const char* typeName = "<removed>";
-                    int minX = 0, maxX = 0, minY = 0, maxY = 0;
-                    int enabled = -1, invisible = 0;
-                    bool hasScriptDraw = false, hasDrawList = false;
-                    const char* ownerName = "<none>";
-                    if (table) {
-                        gmVariable type = table->Get(&machine, "__typeName");
-                        if (type.m_type == GM_STRING && type.m_value.m_ref) {
-                            auto* string = (gmStringObject*)machine.GetObject(
-                                type.m_value.m_ref);
-                            if (string) typeName = string->GetString();
-                        }
-                        auto readCell = [&](const char* a_key) {
-                            gmVariable cell = table->Get(&machine, a_key);
-                            return cell.m_type == GM_INT
-                                ? static_cast<int>(cell.m_value.m_int) : 0;
-                        };
-                        minX = readCell("__screenMinCX");
-                        maxX = readCell("__screenMaxCX");
-                        minY = readCell("__screenMinCY");
-                        maxY = readCell("__screenMaxCY");
-                        gmVariable enabledValue = table->Get(&machine, "__enabled");
-                        if (enabledValue.m_type == GM_INT)
-                            enabled = enabledValue.m_value.m_int;
-                        gmVariable invisibleValue = table->Get(&machine, "__invisible");
-                        if (invisibleValue.m_type == GM_INT)
-                            invisible = invisibleValue.m_value.m_int;
-                        hasScriptDraw = table->Get(&machine, "draw").m_type == GM_FUNCTION;
-                        hasDrawList = table->Get(&machine, "drawList").m_type >= GM_USER;
-                        gmVariable process = table->Get(&machine, "gameProcess");
-                        if (process.m_type != GM_TABLE) {
-                            gmVariable owner = table->Get(&machine, "__behaviorOwner");
-                            gmTableObject* behavior = owner.m_type == GM_TABLE
-                                ? (gmTableObject*)machine.GetObject(owner.m_value.m_ref)
-                                : nullptr;
-                            if (behavior)
-                                process = behavior->Get(&machine, "gameProcess");
-                        }
-                        if (process.m_type == GM_TABLE) {
-                            gmTableObject* processTable = (gmTableObject*)machine.GetObject(
-                                process.m_value.m_ref);
-                            if (processTable) {
-                                gmVariable processType = processTable->Get(
-                                    &machine, "__typeName");
-                                if (processType.m_type == GM_STRING &&
-                                    processType.m_value.m_ref) {
-                                    auto* string = (gmStringObject*)machine.GetObject(
-                                        processType.m_value.m_ref);
-                                    if (string) ownerName = string->GetString();
-                                }
-                            }
-                        }
-                    }
-                    std::fprintf(stderr,
-                        "[entity-cull-%s] id=%d type=%s bounds=(%d..%d,%d..%d) "
-                        "owner=%s enabled=%d invisible=%d draw=%d drawList=%d\n",
-                        a_label, id, typeName, minX, maxX, minY, maxY, ownerName,
-                        enabled, invisible, hasScriptDraw ? 1 : 0, hasDrawList ? 1 : 0);
-                }
-                if (count != 0)
-                    std::fprintf(stderr, "[entity-cull-%s] count=%zu\n", a_label, count);
-            };
-            printTransitions("left", previousIds, currentIds);
-            printTransitions("entered", currentIds, previousIds);
-        }
-    }
-    if (!snapshot.compatible) return false;
-    a_ids = a_unboundedVisible ? snapshot.unboundedVisible : snapshot.boundedVisible;
-    return true;
-}
 } // namespace
 
 int GM_CDECL gmf_entity_isOnCurrentScreen(gmThread* a_thread) {
@@ -2096,7 +1861,7 @@ int GM_CDECL gmf_entity_isOnScreen(gmThread* a_thread) {
     auto bound = [&](const char* key) {
         gmVariable value = self->Get(&machine, key);
         return value.m_type == GM_FLOAT ? value.m_value.m_float
-            : value.m_type == GM_INT ? (float)value.m_value.m_int : 0.0f;
+            : value.m_type == GM_INT ? (float)value.m_value.m_int : -9999999.0f;
     };
     a_thread->PushInt(bound("__screenMinCX") <= cell && cell <= bound("__screenMaxCX") &&
                       bound("__screenMinCY") <= cell && cell <= bound("__screenMaxCY"));
@@ -2824,38 +2589,10 @@ gmFunctionEntry s_particleManagerLib[] = {
 int GM_CDECL gmf_entity_isInView(gmThread* a_thread) {
     gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
-    gmMachine& m = *a_thread->GetMachine();
-    Renderer* renderer = GetEngineContext().renderer;
-    if (!renderer) { a_thread->PushInt(1); return GM_OK; }
-
-    float minX = 0, minY = 0, maxX = 0, maxY = 0;
-    gmVariable pdVar = self->Get(&m, "PhysicsData");
-    if (pdVar.m_type == GM_NULL) pdVar = self->Get(&m, "__physicsData");
-    if (!GetPhysicsDataAABB(m, pdVar, minX, minY, maxX, maxY)) {
-        gmVariable cd = self->Get(&m, "configureData");
-        if (cd.m_type == GM_TABLE) {
-            gmTableObject* cdt = (gmTableObject*)m.GetObject(cd.m_value.m_ref);
-            gmVariable xv = cdt->Get(&m, "posX"), yv = cdt->Get(&m, "posY");
-            auto tofloat = [](const gmVariable& v) -> float {
-                if (v.m_type == GM_FLOAT) return v.m_value.m_float;
-                if (v.m_type == GM_INT) return (float)v.m_value.m_int;
-                return 0.0f;
-            };
-            minX = maxX = tofloat(xv);
-            minY = maxY = tofloat(yv);
-        }
-    }
-
-    // Visible world extent derives from the real perspective projection
-    // (scales with camera Z) -- see Renderer::GetWorldHalfHeight().
-    float halfH = renderer->GetWorldHalfHeight();
-    float halfW = renderer->GetWorldHalfWidth();
-    float scale = GetEngineContext().video.screenViewScale;
-    if (scale > 0.0001f) { halfH /= scale; halfW /= scale; }
-    float cx = renderer->GetCameraX(), cy = renderer->GetCameraY();
-
-    bool visible = !(maxX < cx - halfW || minX > cx + halfW || maxY < cy - halfH || minY > cy + halfH);
-    a_thread->PushInt(visible ? 1 : 0);
+    // Retail reads entity byte +0x0b, initialized to zero (0x9bd28,
+    // 0xbfc74). Its full update path is not yet traced.
+    gmVariable flag = GetEntityNativeField(*a_thread->GetMachine(), self, "__inView");
+    a_thread->PushInt(flag.m_type == GM_INT && flag.m_value.m_int != 0 ? 1 : 0);
     return GM_OK;
 }
 
@@ -3692,7 +3429,7 @@ void RefillEntityListIterator(EntityListIterData* a_iterator,
 
 // Real per-entity AABB-vs-query-box overlap test backing getEntitiesNear/
 // getEntitiesRoughlyWithin below -- same PhysicsData-AABB-with-
-// configureData-point-fallback approach gmf_entity_isInView/isInGameBoard
+// configureData-point-fallback approach gmf_entity_isInGameBoard
 // already use elsewhere in this file, so an entity with no physics body
 // (a spawn point, a trigger) still participates as a zero-size point.
 bool EntityOverlapsBox(gmMachine& a_machine, gmTableObject* a_entity, float a_qMinX, float a_qMinY, float a_qMaxX, float a_qMaxY) {
@@ -4826,6 +4563,30 @@ int GM_CDECL gmf_GAME_GetPostDrawList(gmThread* a_thread) {
     return GM_OK;
 }
 
+int GM_CDECL gmf_GAME_GetNoteGotCircleGraphicShader(gmThread* a_thread) {
+    a_thread->Push(CreateNoteGotCircleShaderHandle(*a_thread->GetMachine()));
+    return GM_OK;
+}
+
+int GM_CDECL gmf_GAME_hack_isPlayerFingers(gmThread* a_thread) {
+    a_thread->PushInt(s_playerFingersEnabled ? 1 : 0);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_GAME_hack_setIsPlayerFingers(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    const gmVariable value = a_thread->Param(0);
+    float x, y;
+    if (GetVector2D(*a_thread->GetMachine(), value, x, y)) {
+        std::uint32_t bits;
+        std::memcpy(&bits, &x, sizeof(bits));
+        s_playerFingersEnabled = bits != 0;
+    } else {
+        s_playerFingersEnabled = value.m_value.m_int != 0;
+    }
+    return GM_OK;
+}
+
 } // namespace
 
 gmVariable* FindEntityByObjectID(int a_objectId) {
@@ -4859,7 +4620,6 @@ void FlushEntityManagerFrameBoundary() {
 void CommitPendingEntityCreations() {
     auto& registry = Entities();
     if (registry.pendingCreation.empty()) return;
-    ++registry.visibilityRevision;
     for (const auto& entry : registry.pendingCreation)
         registry.entitiesByObjectID[entry.first] = entry.second;
     registry.entities.insert(registry.entities.end(),
@@ -5112,32 +4872,29 @@ std::vector<int> DrawEntitiesWithNativeDrawHook() {
     // Keep only IDs here and resolve each live entity just before dispatch.
     std::vector<int> ids;
     const auto drawMap = GetEngineContext().video.drawMapEntities;
-    std::set<int> drawMapIds;
     std::set<int> queuedIds;
-    const bool cachedVisibility = GetCachedVisibleEntityIds(*m, true, ids);
-    if (!cachedVisibility) {
-        ids.reserve(Entities().entities.size() + drawMap.size());
-        for (const auto& e : Entities().entities) ids.push_back(e.first);
-    }
+    ids.reserve(Entities().entities.size() + drawMap.size());
+    for (const auto& e : Entities().entities) ids.push_back(e.first);
     for (int id : ids) queuedIds.insert(id);
     // Retail's Video draw-map is a second ordered source of drawables. The
     // desktop ENTITY adapter shares this dispatcher so an entity that is
     // disabled for movement sync can still draw. Avoid double dispatch when
     // the same entity is also in the ordinary manager list.
     for (const auto& entry : drawMap) {
-        drawMapIds.insert(entry.second);
         if (queuedIds.insert(entry.second).second) ids.push_back(entry.second);
     }
     bool playerSubmissionQueued = false;
     for (int id : ids) {
-        const bool drawMapEntity = drawMapIds.find(id) != drawMapIds.end();
         gmVariable* live = FindEntity(id);
         if (!live || live->m_type != GM_TABLE) continue;
         gmVariable entity = *live;
         gmTableObject* t = (gmTableObject*)m->GetObject(entity.m_value.m_ref);
         if (!t) continue;
         const gmVariable playerFlag = t->Get(m, "__isPlayer");
-        if (playerFlag.m_type == GM_INT && playerFlag.m_value.m_int != 0) {
+        const gmVariable typeVar = t->Get(m, "__typeName");
+        const gmStringObject* typeName = typeVar.GetStringObjectSafe();
+        if (playerFlag.m_type == GM_INT && playerFlag.m_value.m_int != 0 &&
+            typeName && std::strcmp(typeName->GetString(), "Platformer_Player") == 0) {
             // Retail dispatches the native callback at this point in the
             // traversal and queues its DrawList immediately afterward. Keep
             // this position in the stable equal-key sort instead of moving
@@ -5188,16 +4945,10 @@ std::vector<int> DrawEntitiesWithNativeDrawHook() {
                 continue;
             }
         }
-        // Retail's screen lists never dispatch draw for a level entity whose
-        // registered extent excludes the current screen. Our flat entity
-        // vector otherwise draws old-screen flowers whose heads remain in
-        // view after their stems and bodies have been culled.
-        if (!drawMapEntity && !cachedVisibility &&
-            !EntityIsOnCurrentScreen(*m, t, true)) continue;
+        // Retail's draw dispatcher does not filter the draw list by the
+        // entity's recorded screen extents (0x4c360).
         gmVariable enabled = t->Get(m, "__enabled");
-        gmVariable physicsData = t->Get(m, "PhysicsData");
-        if (enabled.m_type == GM_INT && enabled.m_value.m_int == 0 &&
-            !PhysicsDataHasBodies(*m, physicsData) && !drawMapEntity) continue;
+        if (enabled.m_type == GM_INT && enabled.m_value.m_int == 0) continue;
         if (!hasScriptDraw) {
             // See DrawSauceBaseEntityNative's own header comment -- SauceBase-
             // family entities (background clouds/bushes/trees) never get a
@@ -5262,56 +5013,6 @@ std::vector<int> DrawEntitiesWithNativeDrawHook() {
     // active registry, such as the transition into or out of a level.
     if (!playerSubmissionQueued)
         orderedLists.push_back(CaptureNativePlayerDrawSubmission());
-    ReplayDrawListsInOrder(orderedLists);
-    return drawn;
-}
-
-std::vector<int> DrawEntitiesWithNativeDrawAlphaHook() {
-    std::vector<int> drawn;
-    gmMachine* m = GetEngineContext().machine;
-    if (!m) return drawn;
-    std::vector<DrawListSubmission> orderedLists;
-    std::vector<int> ids;
-    const bool cachedVisibility = GetCachedVisibleEntityIds(*m, true, ids);
-    if (!cachedVisibility) {
-        ids.reserve(Entities().entities.size());
-        for (const auto& e : Entities().entities) ids.push_back(e.first);
-    }
-    for (int id : ids) {
-        gmVariable* live = FindEntity(id);
-        if (!live || live->m_type != GM_TABLE) continue;
-        gmVariable entity = *live;
-        gmTableObject* t = (gmTableObject*)m->GetObject(entity.m_value.m_ref);
-        if (!t) continue;
-        if (t->Get(m, "drawAlpha").m_type != GM_FUNCTION) continue;
-        gmVariable invisible = t->Get(m, "__invisible");
-        if (invisible.m_type == GM_INT && invisible.m_value.m_int != 0) continue;
-        if (!cachedVisibility && !EntityIsOnCurrentScreen(*m, t, true)) continue;
-        gmTableObject* storage = EntityHandleStorage(EntityScriptValue(entity));
-        const bool scriptDisabled = storage && storage->Get(m, "__scriptCallbacksDisabled").GetIntSafe();
-        gmVariable ownerPath = storage ? storage->Get(m, "__scriptPath") : gmVariable::s_null;
-        const std::string path = ownerPath.m_type == GM_STRING
-            ? ownerPath.GetStringObjectSafe()->GetString() : "";
-        gmCall call;
-        if (!scriptDisabled && call.BeginTableFunction(m, "drawAlpha", t, EntityScriptValue(entity))) {
-            const gmLog::Marker marker = m->GetLog().GetMarker();
-            call.End();
-            if (LogProcessRuntimeException(*m, path, marker) && storage)
-                storage->Set(m, "__scriptCallbacksDisabled", gmVariable((gmint)1));
-        }
-        gmVariable* freshVar = FindEntity(id);
-        if (freshVar && freshVar->m_type == GM_TABLE) {
-            gmTableObject* freshTable = (gmTableObject*)m->GetObject(freshVar->m_value.m_ref);
-            gmVariable listVar = freshTable ? freshTable->Get(m, "drawList") : gmVariable::s_null;
-            if (listVar.m_type >= GM_USER) {
-                gmUserObject* obj = (gmUserObject*)m->GetObject(listVar.m_value.m_ref);
-                if (obj && obj->m_userType == GetDrawListType()) {
-                    orderedLists.push_back(CaptureDrawListSubmission((DrawListData*)obj->m_user));
-                }
-            }
-        }
-        drawn.push_back(id);
-    }
     ReplayDrawListsInOrder(orderedLists);
     return drawn;
 }
@@ -5591,7 +5292,8 @@ void PostUpdateEntitiesWithNativeHook(float a_msElapsed) {
             const gmLog::Marker marker = m->GetLog().GetMarker();
             call.AddParamFloat(a_msElapsed);
             call.End();
-            if (LogProcessRuntimeException(*m, path, marker) && storage)
+            const bool stillLive = FindEntity(e.first) != nullptr;
+            if (LogProcessRuntimeException(*m, stillLive ? path : "", marker) && stillLive && storage)
                 storage->Set(m, "__scriptCallbacksDisabled", gmVariable((gmint)1));
         }
     }
@@ -5621,13 +5323,15 @@ void DispatchKeyEventToEntities(int a_keycode, bool a_isPress) {
             const gmLog::Marker marker = m->GetLog().GetMarker();
             call.AddParamInt(a_keycode);
             call.End();
-            if (LogProcessRuntimeException(*m, path, marker) && storage)
+            const bool stillLive = FindEntity(e.first) != nullptr;
+            if (LogProcessRuntimeException(*m, stillLive ? path : "", marker) && stillLive && storage)
                 storage->Set(m, "__scriptCallbacksDisabled", gmVariable((gmint)1));
         }
     }
 }
 
 void RegisterEntityBindings(gmMachine& a_machine) {
+    s_playerFingersEnabled = true;
     RegisterEntityHandleTypes(a_machine, gmf_entity_getObjectID, gmf_entity_getPhysicsData,
                               gmf_entity_setUIDData);
     RegisterAnimationBindings(a_machine);
@@ -5653,6 +5357,9 @@ void RegisterEntityBindings(gmMachine& a_machine) {
     a_machine.RegisterLibraryFunction("GAME_CalculateCurveFillVerts", gmf_GAME_CalculateCurveFillVerts);
     a_machine.RegisterLibraryFunction("GAME_GetPreDrawList", gmf_GAME_GetPreDrawList);
     a_machine.RegisterLibraryFunction("GAME_GetPostDrawList", gmf_GAME_GetPostDrawList);
+    a_machine.RegisterLibraryFunction("GAME_GetNoteGotCircleGraphicShader", gmf_GAME_GetNoteGotCircleGraphicShader);
+    a_machine.RegisterLibraryFunction("GAME_hack_isPlayerFingers", gmf_GAME_hack_isPlayerFingers);
+    a_machine.RegisterLibraryFunction("GAME_hack_setIsPlayerFingers", gmf_GAME_hack_setIsPlayerFingers);
     a_machine.RegisterLibraryFunction("GAME_SetSelectionPulseRate", gmf_GAME_SetSelectionPulseRate);
     a_machine.RegisterLibraryFunction("GAME_SetSelectionAlphaPerc", gmf_GAME_SetSelectionAlphaPerc);
     a_machine.RegisterLibraryFunction("GAME_SetIsSelectionPulseEnabled", gmf_GAME_SetIsSelectionPulseEnabled);

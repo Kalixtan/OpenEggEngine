@@ -10,6 +10,7 @@ void RememberGameMonkeyScriptLoaded(const std::string& path);
 void RecordGameMonkeyScriptCompilationError(gmMachine& machine, const std::string& path);
 void LogGameMonkeyScriptCompilationError(gmMachine& machine, const std::string& path);
 void LogMissingScript(const std::string& path, bool fileMissing = false);
+void LogMissingShaderParameter(const std::string& name);
 void LogEntityCreationFailure(const std::string& name);
 bool LogProcessRuntimeException(gmMachine& machine, const std::string& path, const gmLog::Marker& marker,
                                 const std::string& globalFunction = {}, bool globalScope = false,

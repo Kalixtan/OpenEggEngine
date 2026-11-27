@@ -415,7 +415,7 @@ void DispatchContactEvent(gmMachine* a_machine, const DeferredContactEvent& a_ev
         call.AddParam(EntityScriptValue(a_event.other));
         call.End();
         const bool deleted = objectId.m_type == GM_INT && !FindEntityByObjectID(objectId.m_value.m_int);
-        if (LogProcessRuntimeException(*a_machine, deleted ? "" : path, marker) && storage)
+        if (LogProcessRuntimeException(*a_machine, deleted ? "" : path, marker) && !deleted && storage)
             storage->Set(a_machine, "__scriptCallbacksDisabled", gmVariable((gmint)1));
     }
     // Only release roots this dispatch added. EntityRegistry or PhysicsData
@@ -685,7 +685,7 @@ private:
         call.AddParam(EntityScriptValue(other));
         call.End();
         const bool deleted = objectId.m_type == GM_INT && !FindEntityByObjectID(objectId.m_value.m_int);
-        if (LogProcessRuntimeException(*m, deleted ? "" : path, marker) && storage)
+        if (LogProcessRuntimeException(*m, deleted ? "" : path, marker) && !deleted && storage)
             storage->Set(m, "__scriptCallbacksDisabled", gmVariable((gmint)1));
     }
 
@@ -939,8 +939,10 @@ void StepPhysicsWorld(float a_dt) {
         }
         // Retail keeps zero positive for one extra asleep tick after movement.
         const unsigned int signDelay = state.movedWhileAwake ? 2u : 1u;
+        const b2Vec2 sleepingVelocity = body->GetLinearVelocity();
         if (body->GetType() == b2_dynamicBody && !touching &&
-            state.asleepTicks >= signDelay)
+            state.asleepTicks >= signDelay && sleepingVelocity.x == 0.0f &&
+            sleepingVelocity.y == 0.0f)
             body->SetLinearVelocity(b2Vec2(-0.0f, -0.0f));
     }
     for (auto it = g_sleepVelocityStates.begin(); it != g_sleepVelocityStates.end();) {

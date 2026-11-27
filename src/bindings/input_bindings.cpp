@@ -4,6 +4,7 @@
 #include "gmStringObject.h"
 #include "../bindings/vector2d_bindings.h"
 #include "../core/engine_context.h"
+#include "../core/localization.h"
 #include "../render/renderer.h"
 #include <string>
 #include <algorithm>
@@ -77,6 +78,14 @@ int GM_CDECL gmf_zeroFloat(gmThread* a_thread) { a_thread->PushFloat(0.0f); retu
 int GM_CDECL gmf_zeroInt(gmThread* a_thread) { a_thread->PushInt(0); return GM_OK; }
 int GM_CDECL gmf_emptyString(gmThread* a_thread) { a_thread->PushNewString(""); return GM_OK; }
 int GM_CDECL gmf_noop(gmThread* a_thread) { return GM_OK; }
+
+int GM_CDECL gmf_translateString(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    GM_STRING_PARAM(text, 0, "");
+    Localization* localization = GetEngineContext().localization;
+    a_thread->PushNewString(localization ? localization->Translate(text).c_str() : text);
+    return GM_OK;
+}
 
 struct ImeState {
     std::string text;
@@ -529,6 +538,11 @@ gmFunctionEntry s_inputLib[] = {
     {"getMousePos", gmf_getMousePos, nullptr},
     {"getMousePosX", gmf_getMousePosX, nullptr},
     {"getMousePosY", gmf_getMousePosY, nullptr},
+    // The tested PS3 backend leaves the mouse position unchanged.
+    {"setMousePos", gmf_noop, nullptr},
+    // The tested PS3 call has no observable light-bar effect.
+    {"setLightBar", gmf_noop, nullptr},
+    {"translateString", gmf_translateString, nullptr},
     {"getFrontTouchCount", gmf_zeroInt, nullptr},
     {"getBackTouchCount", gmf_zeroInt, nullptr},
     {"getWasTouchTap", gmf_falseBool, nullptr},
