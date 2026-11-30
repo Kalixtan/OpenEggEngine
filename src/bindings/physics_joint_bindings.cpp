@@ -156,6 +156,7 @@ int GM_CDECL gmf_setupJoint(gmThread* a_thread) {
         def.maxMotorTorque = j->motorMax;
         DestroyConstraint(*j);
         j->joint = GetPhysicsWorld().CreateJoint(&def);
+        if (j->joint) j->joint->SetRetailHighAccuracy(j->needsHighAccuracy);
     } else {
         b2PrismaticJointDef def;
         def.Initialize(j->body1, j->body2, b2Vec2(x, y), j->prismaticAxis);
@@ -165,6 +166,7 @@ int GM_CDECL gmf_setupJoint(gmThread* a_thread) {
         def.maxMotorForce = j->motorMax;
         DestroyConstraint(*j);
         j->joint = GetPhysicsWorld().CreateJoint(&def);
+        if (j->joint) j->joint->SetRetailHighAccuracy(j->needsHighAccuracy);
     }
     return GM_OK;
 }
@@ -188,6 +190,7 @@ int GM_CDECL gmf_setupDistanceJoint(gmThread* a_thread) {
     def.collideConnected = j->bodiesCollidable;
     DestroyConstraint(*j);
     j->joint = GetPhysicsWorld().CreateJoint(&def);
+    if (j->joint) j->joint->SetRetailHighAccuracy(j->needsHighAccuracy);
     return GM_OK;
 }
 
@@ -214,6 +217,7 @@ int GM_CDECL gmf_setupPinJoint(gmThread* a_thread) {
     def.maxMotorTorque = j->motorMax;
     DestroyConstraint(*j);
     j->joint = GetPhysicsWorld().CreateJoint(&def);
+    if (j->joint) j->joint->SetRetailHighAccuracy(j->needsHighAccuracy);
     j->body2 = StaticAnchorBody();
     return GM_OK;
 }
@@ -238,6 +242,7 @@ int GM_CDECL gmf_setupRelativeJoint(gmThread* a_thread) {
     def.relativeVelocity = j->relativeVelocity;
     DestroyConstraint(*j);
     j->joint = GetPhysicsWorld().CreateJoint(&def);
+    if (j->joint) j->joint->SetRetailHighAccuracy(j->needsHighAccuracy);
     return GM_OK;
 }
 
@@ -263,6 +268,7 @@ int GM_CDECL gmf_setIsBodiesCollidable(gmThread* a_thread) {
             def.enableMotor = old->IsMotorEnabled();
             def.motorSpeed = old->GetMotorSpeed(); def.maxMotorTorque = old->GetMaxMotorTorque();
             DestroyConstraint(*j); j->joint = GetPhysicsWorld().CreateJoint(&def);
+            if (j->joint) j->joint->SetRetailHighAccuracy(j->needsHighAccuracy);
         } else if (j->type == kPin) {
             b2RevoluteJoint* old = (b2RevoluteJoint*)j->joint;
             b2RevoluteJointDef def;
@@ -273,6 +279,7 @@ int GM_CDECL gmf_setIsBodiesCollidable(gmThread* a_thread) {
             def.enableMotor = old->IsMotorEnabled();
             def.motorSpeed = old->GetMotorSpeed(); def.maxMotorTorque = old->GetMaxMotorTorque();
             DestroyConstraint(*j); j->joint = GetPhysicsWorld().CreateJoint(&def);
+            if (j->joint) j->joint->SetRetailHighAccuracy(j->needsHighAccuracy);
         } else if (j->type == kDistance) {
             b2DistanceJoint* old = (b2DistanceJoint*)j->joint;
             b2DistanceJointDef def;
@@ -281,6 +288,7 @@ int GM_CDECL gmf_setIsBodiesCollidable(gmThread* a_thread) {
             def.length = old->GetLength(); def.minLength = old->GetMinLength(); def.maxLength = old->GetMaxLength();
             def.collideConnected = j->bodiesCollidable;
             DestroyConstraint(*j); j->joint = GetPhysicsWorld().CreateJoint(&def);
+            if (j->joint) j->joint->SetRetailHighAccuracy(j->needsHighAccuracy);
         } else if (j->type == kPrismatic) {
             b2PrismaticJoint* old = (b2PrismaticJoint*)j->joint;
             b2PrismaticJointDef def;
@@ -292,12 +300,14 @@ int GM_CDECL gmf_setIsBodiesCollidable(gmThread* a_thread) {
             def.upperTranslation = old->GetUpperLimit(); def.enableMotor = old->IsMotorEnabled();
             def.motorSpeed = old->GetMotorSpeed(); def.maxMotorForce = old->GetMaxMotorForce();
             DestroyConstraint(*j); j->joint = GetPhysicsWorld().CreateJoint(&def);
+            if (j->joint) j->joint->SetRetailHighAccuracy(j->needsHighAccuracy);
         } else if (j->type == kRelative) {
             b2RelativeJointDef def;
             def.bodyA = a; def.bodyB = b;
             def.relativeVelocity = j->relativeVelocity;
             def.collideConnected = j->bodiesCollidable;
             DestroyConstraint(*j); j->joint = GetPhysicsWorld().CreateJoint(&def);
+            if (j->joint) j->joint->SetRetailHighAccuracy(j->needsHighAccuracy);
         }
     }
     return GM_OK;
@@ -493,7 +503,10 @@ int GM_CDECL gmf_getType(gmThread* a_thread) {
 
 int GM_CDECL gmf_setIsNeedsHighAccuracy(gmThread* a_thread) {
     JointData* j = ThisJoint(a_thread); if (!j) return GM_EXCEPTION;
-    GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(v, 0, 0); j->needsHighAccuracy = v != 0; return GM_OK;
+    // Retail 0x353ac sets the definition byte regardless of the argument.
+    GM_CHECK_NUM_PARAMS(1);
+    j->needsHighAccuracy = true;
+    return GM_OK;
 }
 
 int GM_CDECL gmf_setAngularSpring(gmThread* a_thread) {
@@ -591,6 +604,23 @@ gmVariable MakePhysicsJointIterator(gmMachine& a_machine, const std::vector<b2Bo
     }
     std::sort(iter->ids.begin(), iter->ids.end());
     return gmVariable(a_machine.AllocUserObject(iter.release(), g_jointIterType));
+}
+
+std::vector<b2Body*> GetJoinedBodies(const std::vector<b2Body*>& a_bodies) {
+    std::vector<int> ids;
+    ids.reserve(g_joints.size());
+    for (const auto& entry : g_joints) ids.push_back(entry.first);
+    std::sort(ids.begin(), ids.end());
+    std::vector<b2Body*> result;
+    for (b2Body* body : a_bodies) {
+        for (int id : ids) {
+            const JointData& joint = *g_joints.at(id);
+            if (!joint.body1 || !joint.body2) continue;
+            if (joint.body2 == body) result.push_back(joint.body1);
+            else if (joint.body1 == body) result.push_back(joint.body2);
+        }
+    }
+    return result;
 }
 
 void RemovePhysicsJointsForBody(b2Body* a_body) {

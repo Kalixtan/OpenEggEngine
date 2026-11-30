@@ -2,6 +2,7 @@
 #include "colour_bindings.h"
 #include "animation_bindings.h"
 #include "texture_bindings.h"
+#include "video_bindings.h"
 #include "gmTableObject.h"
 #include "../core/engine_context.h"
 #include "../render/draw_list.h"
@@ -745,8 +746,8 @@ int GM_CDECL gmf_COLOURSCHEME_SetGeneratedPaletteColour(gmThread* a_thread) {
     unsigned int handle = 0;
     if (texVar.m_type == GM_STRING) {
         const char* path = ((gmStringObject*)a_thread->GetMachine()->GetObject(texVar.m_value.m_ref))->GetString();
-        auto resolved = GetEngineContext().fileHelper->Resolve(path);
-        if (resolved) handle = GetEngineContext().renderer->LoadTexture(*resolved);
+        auto resolved = ResolveTextureAssetPath(path, 1);
+        if (resolved) handle = GetEngineContext().renderer->LoadTexture(*resolved, std::string("1:") + path);
     } else {
         handle = ResolveTextureHandle(*a_thread->GetMachine(), texVar);
     }

@@ -269,9 +269,14 @@ void b2Island::Solve(b2Profile* profile, const b2TimeStep& step, const b2Vec2& g
 
 	profile->solveInit = timer.GetMilliseconds();
 
+	// PS3 0x157bd8 selects 60 velocity and 81 position iterations when
+	// any joint in this island has its high-accuracy flag set.
+	bool highAccuracy = false;
+	for (int32 i = 0; i < m_jointCount; ++i) highAccuracy |= m_joints[i]->GetRetailHighAccuracy();
+
 	// Solve velocity constraints
 	timer.Reset();
-	for (int32 i = 0; i < step.velocityIterations; ++i)
+	for (int32 i = 0; i < (highAccuracy ? 60 : step.velocityIterations); ++i)
 	{
 		for (int32 j = 0; j < m_jointCount; ++j)
 		{
@@ -322,7 +327,7 @@ void b2Island::Solve(b2Profile* profile, const b2TimeStep& step, const b2Vec2& g
 
 	// Solve position constraints
 	timer.Reset();
-	for (int32 i = 0; i < step.positionIterations; ++i)
+	for (int32 i = 0; i < (highAccuracy ? 81 : step.positionIterations); ++i)
 	{
 		bool contactsOkay = contactSolver.SolvePositionConstraints();
 

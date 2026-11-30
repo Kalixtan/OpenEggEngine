@@ -11,6 +11,8 @@ void RegisterPhysicsJointBindings(gmMachine& a_machine);
 gmVariable MakePhysicsJointIterator(gmMachine& a_machine,
                                     const std::vector<b2Body*>& a_bodies);
 
+std::vector<b2Body*> GetJoinedBodies(const std::vector<b2Body*>& a_bodies);
+
 // Box2D destroys connected joints when a body is destroyed. Clear the
 // matching retail wrappers before that happens so no wrapper retains a
 // dangling b2Joint pointer.

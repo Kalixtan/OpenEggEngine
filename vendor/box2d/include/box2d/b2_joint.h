@@ -147,6 +147,8 @@ public:
 	/// Note: modifying the collide connect flag won't work correctly because
 	/// the flag is only checked when fixture AABBs begin to overlap.
 	bool GetCollideConnected() const;
+	void SetRetailHighAccuracy(bool value) { m_retailHighAccuracy = value; }
+	bool GetRetailHighAccuracy() const { return m_retailHighAccuracy; }
 
 	/// Dump this joint to the log file.
 	virtual void Dump() { b2Dump("// Dump is not supported for this joint type.\n"); }
@@ -187,6 +189,7 @@ protected:
 
 	bool m_islandFlag;
 	bool m_collideConnected;
+	bool m_retailHighAccuracy = false;
 
 	b2JointUserData m_userData;
 };

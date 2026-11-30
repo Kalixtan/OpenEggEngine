@@ -77,3 +77,18 @@ The PS3 ground-registration trace at `0x1cd798` obtains physics bounds from
 bounds of the physics data's bodies. This supports bounds-based registration,
 but the helper's body-level calculations and the actual missing ground have
 not yet been verified against OpenEgg.
+
+## Rotated physics bounds
+
+Retail calculates PhysicsData bounds from each body's transformed shapes.
+OpenEgg previously added the body position to unrotated local bounds. A PS3
+probe with a 20-by-2 box rotated 90 degrees returned x=28.99..31.01 and
+y=-10.01..10.01; OpenEgg returned x=20..40 and y=-1..1. The corrected
+calculation matches all four retail readings. These bounds feed entity screen
+registration, but the reported community level still needs a visual recheck.
+
+A follow-up headless retail comparison matched 16/16 bounds readings for
+vertical, horizontal, offset and multiple-body boxes across positive and
+negative cells. The six large-object draw-callback checks also still match.
+These checks do not verify the pixels of the reported community level or all
+possible culling cases.

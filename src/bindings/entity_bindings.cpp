@@ -2548,12 +2548,72 @@ int GM_CDECL gmf_entity_getTypeName(gmThread* a_thread) {
     return GM_OK;
 }
 
+namespace {
+gmType g_particleType = -1;
+struct ParticleLifetime {
+    float maximum = 0.0f;
+    float remaining = 0.0f;
+};
+
+ParticleLifetime* ThisParticle(gmThread* thread) {
+    return static_cast<ParticleLifetime*>(thread->ThisUserCheckType(g_particleType));
+}
+int GM_CDECL gmf_particle_getLifePercentage(gmThread* thread) {
+    ParticleLifetime* particle = ThisParticle(thread); if (!particle) return GM_EXCEPTION;
+    float result = 0.0f;
+    if (particle->maximum != 0.0f) {
+        const float ratio = static_cast<float>(static_cast<double>(particle->remaining) /
+                                               static_cast<double>(particle->maximum));
+        if (0.0f - ratio < 0.0f) result = ratio;
+        if (1.0f - result < 0.0f) result = 1.0f;
+    }
+    thread->PushFloat(result);
+    return GM_OK;
+}
+int GM_CDECL gmf_particle_getMaxTimeToLive(gmThread* thread) {
+    ParticleLifetime* particle = ThisParticle(thread); if (!particle) return GM_EXCEPTION;
+    thread->PushFloat(particle->maximum); return GM_OK;
+}
+int GM_CDECL gmf_particle_getTimeToLive(gmThread* thread) {
+    ParticleLifetime* particle = ThisParticle(thread); if (!particle) return GM_EXCEPTION;
+    thread->PushFloat(particle->remaining); return GM_OK;
+}
+int GM_CDECL gmf_particle_setMaxTimeToLive(gmThread* thread) {
+    ParticleLifetime* particle = ThisParticle(thread); if (!particle) return GM_EXCEPTION;
+    if (thread->GetNumParams() != 1) return GM_EXCEPTION;
+    particle->maximum = particle->remaining = thread->ParamFloatOrInt(0, 0.0f);
+    return GM_OK;
+}
+int GM_CDECL gmf_particle_setTimeToLive(gmThread* thread) {
+    ParticleLifetime* particle = ThisParticle(thread); if (!particle) return GM_EXCEPTION;
+    if (thread->GetNumParams() != 1) return GM_EXCEPTION;
+    particle->remaining = thread->ParamFloatOrInt(0, 0.0f);
+    return GM_OK;
+}
+void GM_CDECL ParticleLifetimeGCDestruct(gmMachine*, gmUserObject* object) {
+    delete static_cast<ParticleLifetime*>(object->m_user);
+}
+gmFunctionEntry s_particleLifetimeLib[] = {
+    {"getLifePercentage", gmf_particle_getLifePercentage, nullptr},
+    {"getMaxTimeToLive", gmf_particle_getMaxTimeToLive, nullptr},
+    {"getTimeToLive", gmf_particle_getTimeToLive, nullptr},
+    {"setMaxTimeToLive", gmf_particle_setMaxTimeToLive, nullptr},
+    {"setTimeToLive", gmf_particle_setTimeToLive, nullptr},
+};
+} // namespace
+
 int GM_CDECL gmf_entity_createParticle(gmThread* a_thread) {
     const int argc = a_thread->GetNumParams();
     if (argc > 1) return GM_EXCEPTION;
     if (argc == 1 && a_thread->Param(0).m_type != GM_STRING)
         return GM_EXCEPTION;
-    a_thread->PushNull();
+    // Paired probes use a synthetic particle; the retail factory returns null.
+    if (std::getenv("GE3_HEADLESS") && std::getenv("GE3_TEST_PARTICLE_INSTANCE")) {
+        a_thread->Push(gmVariable(a_thread->GetMachine()->AllocUserObject(
+            new ParticleLifetime(), g_particleType)));
+    } else {
+        a_thread->PushNull();
+    }
     return GM_OK;
 }
 
@@ -5389,6 +5449,11 @@ void RegisterEntityBindings(gmMachine& a_machine) {
         sizeof(aiHelperLib) / sizeof(aiHelperLib[0]));
     a_machine.GetGlobals()->Set(&a_machine, "AIHelper",
         gmVariable(a_machine.AllocUserObject(nullptr, aiHelperType)));
+
+    g_particleType = a_machine.CreateUserType("PARTICLE");
+    a_machine.RegisterTypeLibrary(g_particleType, s_particleLifetimeLib,
+        sizeof(s_particleLifetimeLib) / sizeof(s_particleLifetimeLib[0]));
+    a_machine.RegisterUserCallbacks(g_particleType, nullptr, ParticleLifetimeGCDestruct, nullptr);
 
     const gmType particleManagerType = a_machine.CreateUserType("PARTICLEMANAGER");
     a_machine.RegisterTypeLibrary(particleManagerType, s_particleManagerLib,

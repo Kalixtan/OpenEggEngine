@@ -2376,6 +2376,28 @@ int GM_CDECL gmf_pd_getBody(gmThread* a_thread) {
     else a_thread->PushNull();
     return GM_OK;
 }
+int GM_CDECL gmf_pd_getBodyIndex(gmThread* a_thread) {
+    PhysicsDataObj* data = ThisData(a_thread); if (!data) return GM_EXCEPTION;
+    GM_CHECK_NUM_PARAMS(1);
+    PhysicsBodyData* body = GetBodyData(*a_thread->GetMachine(), a_thread->Param(0));
+    for (size_t i = 0; body && i < data->bodies.size(); ++i) {
+        if (GetBodyData(*a_thread->GetMachine(), data->bodies[i]) == body) {
+            a_thread->PushInt(static_cast<int>(i));
+            return GM_OK;
+        }
+    }
+    a_thread->PushInt(-1);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_pd_getBodyBBox(gmThread* a_thread) {
+    if (!ThisData(a_thread)) return GM_EXCEPTION;
+    GM_CHECK_NUM_PARAMS(1);
+    // Retail 0x2f2fc returns a zero vector regardless of the body index.
+    a_thread->Push(MakeVector2D(*a_thread->GetMachine(), 0.0f, 0.0f));
+    return GM_OK;
+}
+
 int GM_CDECL gmf_pd_removeBody(gmThread* a_thread) {
     PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
     int bodyIdOrIndex = -1;
@@ -2606,6 +2628,53 @@ int GM_CDECL gmf_pd_getCollidingEntities(gmThread* a_thread) {
     if (!PushOrRefillEntityListIterator(a_thread, std::move(found), reuse))
         return GM_EXCEPTION;
     return GM_OK;
+}
+
+int GM_CDECL gmf_pd_getNearestCollidingEntity(gmThread* a_thread) {
+    PhysicsDataObj* data = ThisData(a_thread); if (!data) return GM_EXCEPTION;
+    GM_CHECK_NUM_PARAMS(1);
+    float unusedX, unusedY;
+    gmMachine& machine = *a_thread->GetMachine();
+    if (!GetVector2D(machine, a_thread->Param(0), unusedX, unusedY)) return GM_EXCEPTION;
+    std::vector<gmVariable> entities;
+    GetPhysicsCollidingEntitiesForPhysicsData(reinterpret_cast<uintptr_t>(data), entities);
+    PhysicsBodyData* first = MainBody(a_thread, data);
+    gmVariable nearest = gmVariable::s_null;
+    float nearestDistance = 0.0f;
+    for (const gmVariable& entity : entities) {
+        gmTableObject* table = EntityStorage(entity);
+        if (!table || !first || !first->body) continue;
+        gmVariable physics = table->Get(&machine, "PhysicsData");
+        if (physics.m_type == GM_NULL) physics = table->Get(&machine, "__physicsData");
+        b2Body* other = GetB2BodyFromVar(machine, GetPhysicsDataMainBodyVar(machine, physics));
+        if (!other) continue;
+        // Retail 0x31648 compares the first-body positions; the supplied point is unused.
+        const float distance = (other->GetPosition() - first->body->GetPosition()).Length();
+        if (nearest.m_type == GM_NULL || distance < nearestDistance) {
+            nearest = entity;
+            nearestDistance = distance;
+        }
+    }
+    a_thread->Push(EntityScriptValue(nearest));
+    return GM_OK;
+}
+
+int GM_CDECL gmf_pd_getEntitiesJoinedToMe(gmThread* a_thread) {
+    PhysicsDataObj* data = ThisData(a_thread); if (!data) return GM_EXCEPTION;
+    gmMachine& machine = *a_thread->GetMachine();
+    std::vector<b2Body*> bodies;
+    for (const gmVariable& value : data->bodies) {
+        PhysicsBodyData* body = GetBodyData(machine, value);
+        if (body && body->body) bodies.push_back(body->body);
+    }
+    std::vector<gmVariable> entities;
+    for (b2Body* other : GetJoinedBodies(bodies)) {
+        gmVariable owner = FindOwnerEntityForB2Body(other);
+        if (owner.m_type != GM_NULL && owner.m_value.m_ref != data->ownerEntity.m_value.m_ref)
+            entities.push_back(owner);
+    }
+    return PushOrRefillEntityListIterator(a_thread, std::move(entities), nullptr)
+        ? GM_OK : GM_EXCEPTION;
 }
 
 int GM_CDECL gmf_pd_getJointsOnMe(gmThread* a_thread) {
@@ -4058,13 +4127,10 @@ bool ComputePhysicsDataAABB(gmThread* a_thread, PhysicsDataObj* d, b2AABB& a_out
     for (const gmVariable& bodyVar : d->bodies) {
         PhysicsBodyData* body = GetBodyData(machine, bodyVar);
         if (!body || !body->body) continue;
-        b2AABB localBounds;
-        if (!GetBodyLocalBounds(body->body, localBounds)) continue;
-        const b2Vec2 pos = body->body->GetPosition();
-        localBounds.lowerBound += pos;
-        localBounds.upperBound += pos;
-        if (first) { a_out = localBounds; first = false; }
-        else a_out.Combine(localBounds);
+        if (!body->body->GetFixtureList()) continue;
+        const b2AABB bounds = GetBodyWorldAABB(body->body);
+        if (first) { a_out = bounds; first = false; }
+        else a_out.Combine(bounds);
     }
     if (!first) return true;
     PhysicsBodyData* body = MainBody(a_thread, d);
@@ -4837,7 +4903,11 @@ void RegisterPhysicsBodyBindings(gmMachine& a_machine) {
         {"setAllowSleeping", gmf_pd_setAllowSleeping, nullptr},
         {"isSleeping", gmf_pd_isSleeping, nullptr},
         {"getCollidingEntities", gmf_pd_getCollidingEntities, nullptr},
+        {"getNearestCollidingEntity", gmf_pd_getNearestCollidingEntity, nullptr},
         {"getJointsOnMe", gmf_pd_getJointsOnMe, nullptr},
+        {"getEntitiesJoinedToMe", gmf_pd_getEntitiesJoinedToMe, nullptr},
+        {"getBodyIndex", gmf_pd_getBodyIndex, nullptr},
+        {"getBodyBBox", gmf_pd_getBodyBBox, nullptr},
         {"getCollisionInfo", gmf_pd_getCollisionInfo, nullptr},
         {"isColliding", gmf_pd_isColliding, nullptr},
         {"getPos", gmf_pd_getPos, nullptr},
