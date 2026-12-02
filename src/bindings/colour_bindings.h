@@ -3,6 +3,7 @@
 #include <string>
 
 void RegisterColourBindings(gmMachine& a_machine);
+void UpdateColourManager(float a_deltaMs);
 extern gmType g_colourType;
 
 // Native drawList method: same named-colour interpolation as the global

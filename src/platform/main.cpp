@@ -706,6 +706,7 @@ int main(int argc, char** argv) {
             const unsigned int scriptDtMs = (simulationTickCount % 3 == 2) ? 16u : 17u;
             ++simulationTickCount;
             GetEngineContext().video.frameTimeMs = simDtMs;
+            UpdateColourManager(simDtMs);
             // Retail Video's selection render-state callback advances its
             // ping-pong scalar with the current fixed simulation delta.
             GetEngineContext().video.AdvanceSelectionPulse(

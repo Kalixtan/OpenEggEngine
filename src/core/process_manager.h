@@ -31,6 +31,9 @@ struct Process {
         int maxCellY = 0;
     };
     int id = 0;
+    int musicScaleIndex = 0;
+    int musicModeIndex = 0;
+    int musicTranspose = 0;
     std::string name;
     std::string scriptPath;
     // A retail process can exist even when its script fails to load.

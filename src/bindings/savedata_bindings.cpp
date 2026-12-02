@@ -682,6 +682,7 @@ void RegisterSaveDataBindings(gmMachine& a_machine) {
     a_machine.RegisterLibraryFunction("SAVEDATA_reqCreateSave", gmf_SAVEDATA_reqCreateSave);
     a_machine.RegisterLibraryFunction("SAVEDATA_reqOSFreeSpace", gmf_SAVEDATA_reqOSFreeSpace);
     a_machine.RegisterLibraryFunction("SAVEDATA_addTicket", gmf_SAVEDATA_addTicket);
+    a_machine.RegisterLibraryFunction("SAVEDATA_addTicketReq", gmf_SAVEDATA_addTicket);
     a_machine.RegisterLibraryFunction("SAVEDATA_calcNeededSpace", gmf_SAVEDATA_calcNeededSpace);
     a_machine.RegisterLibraryFunction("SAVEDATA_resetLastRequests", gmf_SAVEDATA_resetLastRequests);
     a_machine.RegisterLibraryFunction("SAVEDATA_showNoSpaceOnMediaDialog", gmf_SAVEDATA_showNoSpaceOnMediaDialog);

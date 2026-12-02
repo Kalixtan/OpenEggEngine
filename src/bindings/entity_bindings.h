@@ -69,3 +69,6 @@ void DispatchKeyEventToEntities(int a_keycode, bool a_isPress);
 // that computes them. Returns GM_NULL if no player entity exists yet
 // (before level load finishes, or between levels).
 gmVariable FindPlayerEntity(gmMachine& a_machine);
+
+// Highest live player body position; returns false when no position is available.
+bool GetHighestPlayerY(float& y);

@@ -1,13 +1,5 @@
 # Missing native functions
 
-- `ColourManager.isDoneTransitioning`
-- `ColourManager.setExponentialTransition`
-- `ColourManager.setLinearTransition`
-- `ColourScheme.COLOURSCHEME_CopyColoursToActiveColours`
-- `ColourScheme.COLOURSCHEME_GetColour`
-- `ColourScheme.COLOURSCHEME_SetTexturePaletteAlpha`
-- `ColourScheme.COLOURSCHEME_SetTexturePaletteColour`
-- `ColourScheme.COLOURSCHEME_SetTransitionTime`
 - `Entity.freeze`
 - `EntityManager.createEntity`
 - `EntityBase.ENTITYBASE_GetMixerChannelIDList`
@@ -17,7 +9,6 @@
 - `EntityRegistration.isAnimating`
 - `EntityRegistration.registerGrounds`
 - `EntityRegistration.setIsAnimating`
-- `Game.GAME_GetNoteGotCircleGraphicShader`
 - `Logger.getChangeID`
 - `Logger.getOutput`
 - `Logger.outputToFile`
@@ -38,14 +29,3 @@
 - `sysSetDesiredMemoryUsageSoft`
 - `Input.setLightBar`
 - `Input.setMousePos`
-- `MusicTheory.getCurrentTransposeIndex`
-- `MusicTheory.getModeIndex`
-- `MusicTheory.getNoteIndexWithPositionAndOffset`
-- `MusicTheory.getNumNotesPerOctave`
-- `MusicTheory.getRootNote`
-- `MusicTheory.getTransposeBottom`
-- `MusicTheory.getTransposeIndex`
-- `MusicTheory.getTransposeTop`
-- `MusicTheory.setModeIndex`
-- `SHADER.getFragmentShaderParamIndex`
-- `SaveData.SAVEDATA_addTicketReq`

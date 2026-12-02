@@ -8,6 +8,7 @@
 #include "../render/draw_list.h"
 #include "../ported_native/ppc_float.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
@@ -25,7 +26,7 @@ gmType g_colourType = -1;
 
 namespace {
 
-int g_currentColourSchemeID = 9;
+int g_currentColourSchemeID = 0;
 
 struct ColourData {
     float r = 0.0f, g = 0.0f, b = 0.0f;
@@ -302,11 +303,27 @@ struct ColourManagerState {
     std::deque<std::pair<std::string, ColourData>> colours; // ID == index
     std::unordered_map<std::string, int> nameToIndex;
     std::string lastFilename;
+    bool transitioning = false;
+    bool linearTransition = false;
+    float linearTime = 0.001f;
+    float exponentialRate = 300.0f;
+    float transitionProgress = 0.0f;
+    std::unordered_map<std::string, ColourData> previousColours;
 };
 
 ColourManagerState& GetColourManagerState() {
     static ColourManagerState state;
     return state;
+}
+
+ColourData CurrentManagerColour(const ColourManagerState& state, int index) {
+    const auto& entry = state.colours[index];
+    if (state.transitioning) {
+        const auto previous = state.previousColours.find(entry.first);
+        if (previous != state.previousColours.end())
+            return InterpolateHsl(entry.second, previous->second, state.transitionProgress);
+    }
+    return entry.second;
 }
 
 // Resolves a name (string), an ID (int index), or an existing COLOUR
@@ -318,13 +335,13 @@ bool ResolveColour(gmThread* a_thread, const gmVariable& a_var, ColourData& a_ou
         const char* name = ((gmStringObject*)a_thread->GetMachine()->GetObject(a_var.m_value.m_ref))->GetString();
         auto it = state.nameToIndex.find(name);
         if (it == state.nameToIndex.end()) return false;
-        a_out = state.colours[it->second].second;
+        a_out = CurrentManagerColour(state, it->second);
         return true;
     }
     if (a_var.m_type == GM_INT) {
         int id = a_var.m_value.m_int;
         if (id < 0 || id >= (int)state.colours.size()) return false;
-        a_out = state.colours[id].second;
+        a_out = CurrentManagerColour(state, id);
         return true;
     }
     if (a_var.m_type == g_colourType) {
@@ -344,6 +361,107 @@ int FindOrAddIndex(const std::string& a_name) {
     return idx;
 }
 
+constexpr std::array<const char*, 47> kSchemeColourNames = {
+    "debug",
+    "ground_out",
+    "ground_fill",
+    "ground_noClimb_fill",
+    "ground_noClimb_out",
+    "clear",
+    "grid",
+    "gridAlpha",
+    "note_got_fill",
+    "note_got_out",
+    "note_fill",
+    "note_out",
+    "screenClear",
+    "edit_grid",
+    "edit_beatMarker",
+    "edit_hint",
+    "edit_preview_fill",
+    "edit_preview_out",
+    "edit_selected",
+    "edit_map_fill",
+    "edit_map_out",
+    "edit_map_lit",
+    "edit_map_cur",
+    "score_fill",
+    "score_out",
+    "danger_fill",
+    "danger_out",
+    "interact_fill",
+    "interact_out",
+    "bg_fill",
+    "bg_out",
+    "boulder_fill",
+    "boulder_out",
+    "fg_fill",
+    "fg_out",
+    "struct_fill",
+    "struct_out",
+    "structVis_fill",
+    "structVis_out",
+    "vibe_fill",
+    "vibe_out",
+    "creature_fill",
+    "creature_out",
+    "player_fill",
+    "player_out",
+    "game_fill",
+    "game_out",
+};
+std::array<int, 47> g_schemeColourIndices{};
+std::array<ColourData, 47> g_activeSchemeColours{};
+float g_schemeTransitionTime = 131.0f;
+
+size_t SchemeColourIndex(const char* name) {
+    for (size_t i = 0; i < kSchemeColourNames.size(); ++i)
+        if (std::strcmp(kSchemeColourNames[i], name) == 0) return i;
+    return 0;
+}
+void CopySchemeColours() {
+    const auto& state = GetColourManagerState();
+    for (size_t i = 0; i < g_activeSchemeColours.size(); ++i) {
+        const int index = g_schemeColourIndices[i];
+        g_activeSchemeColours[i] = index >= 0 && index < static_cast<int>(state.colours.size())
+            ? state.colours[index].second : ColourData{};
+    }
+}
+
+int GM_CDECL gmf_CM_isDoneTransitioning(gmThread* a_thread) {
+    a_thread->PushInt(!GetColourManagerState().transitioning);
+    return GM_OK;
+}
+int GM_CDECL gmf_CM_setLinearTransition(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    auto& state = GetColourManagerState();
+    state.linearTransition = true;
+    state.linearTime = a_thread->ParamFloatOrInt(0, 0.0f);
+    return GM_OK;
+}
+int GM_CDECL gmf_CM_setExponentialTransition(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    auto& state = GetColourManagerState();
+    state.linearTransition = false;
+    state.exponentialRate = a_thread->ParamFloatOrInt(0, 0.0f);
+    return GM_OK;
+}
+int GM_CDECL gmf_COLOURSCHEME_CopyColoursToActiveColours(gmThread*) {
+    CopySchemeColours();
+    return GM_OK;
+}
+int GM_CDECL gmf_COLOURSCHEME_GetColour(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1); GM_STRING_PARAM(name, 0, "");
+    a_thread->Push(PushNewColourVar(*a_thread->GetMachine(),
+                                    g_activeSchemeColours[SchemeColourIndex(name)]));
+    return GM_OK;
+}
+int GM_CDECL gmf_COLOURSCHEME_SetTransitionTime(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(1);
+    g_schemeTransitionTime = a_thread->ParamFloatOrInt(0, 0.0f);
+    return GM_OK;
+}
+
 int GM_CDECL gmf_CM_load(gmThread* a_thread) {
     ColourManagerState& state = GetColourManagerState();
     std::string path = state.lastFilename;
@@ -357,6 +475,14 @@ int GM_CDECL gmf_CM_load(gmThread* a_thread) {
         return GM_OK;
     }
 
+    const bool transition = a_thread->GetNumParams() >= 2 && a_thread->ParamInt(1, 0) != 0;
+    state.previousColours.clear();
+    if (transition) {
+        for (const auto& entry : state.colours)
+            state.previousColours.emplace(entry.first, entry.second);
+    }
+    state.transitioning = transition;
+    state.transitionProgress = 0.0f;
     state.colours.clear();
     state.nameToIndex.clear();
     std::istringstream stream(text);
@@ -555,6 +681,19 @@ bool LookupRealColoursDat(const std::string& a_name, float& a_r, float& a_g, flo
 
 } // namespace
 
+void UpdateColourManager(float a_deltaMs) {
+    auto& state = GetColourManagerState();
+    if (!state.transitioning) return;
+    if (state.linearTransition) {
+        state.transitionProgress = std::min(1.0f, std::fma(state.linearTime, a_deltaMs, state.transitionProgress));
+    } else {
+        const float factor = 1.0f - std::exp(-a_deltaMs / state.exponentialRate);
+        state.transitionProgress = std::fma(1.0f - state.transitionProgress, factor, state.transitionProgress);
+        if (state.transitionProgress > 0.99f) state.transitionProgress = 1.0f;
+    }
+    if (state.transitionProgress >= 1.0f) state.transitioning = false;
+}
+
 bool GetLoadedSchemeColourRGB(const std::string& a_name, float& a_r, float& a_g, float& a_b) {
     return LookupRealColoursDat(a_name, a_r, a_g, a_b);
 }
@@ -584,23 +723,12 @@ namespace {
 
 int GM_CDECL gmf_COLOURSCHEME_SetColour(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(2);
+    if (a_thread->GetNumParams() > 3) return GM_EXCEPTION;
     const char* name = a_thread->ParamString(0, "clear");
     if (!name) name = "clear";
 
-    ColourData c;
-    float r, g, b;
-    bool isStringName = a_thread->Param(0).m_type == GM_STRING;
-    bool resolved = !isStringName && ResolveColour(a_thread, a_thread->Param(0), c);
-    // A resolved-but-exactly-(0,0,0) hit is treated the same as
-    // unresolved: nothing in this engine's own known-name table
-    // (LookupColourSchemeDefault) is ever pure black (ground_fill/
-    // ground_out are deliberately near-black, not exactly 0,0,0), so a
-    // real registry hit of exactly (0,0,0) is far more likely a
-    // default-constructed/never-actually-set ColourData than a real
-    // intentional black background.
-    bool isBlack = resolved && c.r == 0.0f && c.g == 0.0f && c.b == 0.0f;
-    if (resolved && !isBlack) { r = c.r; g = c.g; b = c.b; }
-    else GetNamedColourRGB(name, r, g, b);
+    const ColourData c = g_activeSchemeColours[SchemeColourIndex(name)];
+    const float r = c.r, g = c.g, b = c.b;
 
     float alpha = 1.0f;
     DrawListData* target = nullptr;
@@ -643,43 +771,61 @@ int GM_CDECL gmf_COLOURSCHEME_SetColour(gmThread* a_thread) {
     } else {
         GetEngineContext().renderer->SetColour(r, g, b, alpha);
     }
+    // Retail's two-argument numeric branch applies the colour, then falls
+    // through to the draw-list type check and reports a script exception.
+    if (a_thread->GetNumParams() == 2 &&
+        (a_thread->Param(1).m_type == GM_INT || a_thread->Param(1).m_type == GM_FLOAT))
+        return GM_EXCEPTION;
     return GM_OK;
 }
 
 int GM_CDECL gmf_COLOURSCHEME_SetInterpolatedColour(gmThread* a_thread) {
-    GM_CHECK_NUM_PARAMS(3);
+    const int count = a_thread->GetNumParams();
+    if (count < 4 || count > 7) return GM_EXCEPTION;
     GM_FLOAT_OR_INT_PARAM(perc, 0, 0.0f);
-    float t = Clamp01(perc);
 
     auto resolveName = [a_thread](int a_paramIdx, ColourData& a_out) {
         gmVariable v = a_thread->Param(a_paramIdx);
         if (v.m_type == GM_STRING) {
             const char* name = ((gmStringObject*)a_thread->GetMachine()->GetObject(v.m_value.m_ref))->GetString();
-            GetNamedColourRGB(name, a_out.r, a_out.g, a_out.b);
+            a_out = g_activeSchemeColours[SchemeColourIndex(name)];
         } else if (!ResolveColour(a_thread, v, a_out)) {
             a_out.r = a_out.g = a_out.b = 1.0f;
         }
     };
-    ColourData a, b;
-    resolveName(1, a);
-    resolveName(2, b);
-
-    const ColourData result = InterpolateHsl(a, b, t);
+    ColourData a, b, result;
+    if (count >= 6) {
+        GM_STRING_PARAM(managerName, 1, "");
+        const int index = FindOrAddIndex(managerName);
+        const ColourData managerColour = CurrentManagerColour(GetColourManagerState(), index);
+        resolveName(3, a);
+        resolveName(4, b);
+        const ColourData schemeColour = InterpolateHsl(a, b, a_thread->ParamFloatOrInt(2, 0.0f));
+        result = InterpolateHsl(managerColour, schemeColour, perc);
+    } else {
+        resolveName(1, a);
+        resolveName(2, b);
+        result = InterpolateHsl(a, b, perc);
+    }
 
     DrawListData* target = nullptr;
-    if (a_thread->GetNumParams() >= 4) {
-        gmVariable p3 = a_thread->Param(3);
-        if (p3.m_type == GetDrawListType()) {
-            gmUserObject* obj = (gmUserObject*)a_thread->GetMachine()->GetObject(p3.m_value.m_ref);
+    float alpha = 1.0f;
+    if (count == 5 || count == 7)
+        alpha = a_thread->ParamFloatOrInt(count - 2, 1.0f);
+    const int targetParam = count - 1;
+    if (a_thread->GetNumParams() > targetParam) {
+        gmVariable targetVar = a_thread->Param(targetParam);
+        if (targetVar.m_type == GetDrawListType()) {
+            gmUserObject* obj = (gmUserObject*)a_thread->GetMachine()->GetObject(targetVar.m_value.m_ref);
             if (obj) target = (DrawListData*)obj->m_user;
         }
     }
     if (!target) target = RecordingTarget(a_thread);
     float r = result.r, g = result.g, bl = result.b;
     if (target) {
-        target->commandBuffer->commands.push_back([r, g, bl] { GetEngineContext().renderer->SetColour(r, g, bl, 1.0f); });
+        target->commandBuffer->commands.push_back([r, g, bl, alpha] { GetEngineContext().renderer->SetColour(r, g, bl, alpha); });
     } else {
-        GetEngineContext().renderer->SetColour(r, g, bl, 1.0f);
+        GetEngineContext().renderer->SetColour(r, g, bl, alpha);
     }
     return GM_OK;
 }
@@ -690,7 +836,15 @@ int GM_CDECL gmf_COLOURSCHEME_SetColourScheme(gmThread* a_thread) {
         if (n++ < 30) std::fprintf(stderr, "[scheme] SetColourScheme(%d)\n",
                                    a_thread->GetNumParams() >= 1 ? (int)a_thread->ParamInt(0, -1) : -1);
     }
-    if (a_thread->GetNumParams() >= 1) g_currentColourSchemeID = a_thread->ParamInt(0, 0);
+    if (a_thread->GetNumParams() >= 1) {
+        const int id = a_thread->ParamInt(0, 0);
+        if (id != g_currentColourSchemeID) {
+            g_currentColourSchemeID = id;
+            for (size_t i = 0; i < kSchemeColourNames.size(); ++i)
+                g_schemeColourIndices[i] = FindOrAddIndex("s" + std::to_string(id) + "_" + kSchemeColourNames[i]);
+            CopySchemeColours();
+        }
+    }
     return GM_OK;
 }
 int GM_CDECL gmf_COLOURSCHEME_GetCurrentSchemeID(gmThread* a_thread) {
@@ -701,22 +855,15 @@ int GM_CDECL gmf_COLOURSCHEME_GetCurrentSchemeID(gmThread* a_thread) {
 int GM_CDECL gmf_COLOURSCHEME_GetCOLOURSCHEMEID(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
     GM_STRING_PARAM(name, 0, "");
-    ColourManagerState& state = GetColourManagerState();
-    int idx = FindOrAddIndex(name);
-    ColourData& c = state.colours[idx].second;
-    if (c.r == 0.0f && c.g == 0.0f && c.b == 0.0f) {
-        float r, g, b;
-        if (GetNamedColourRGB(name, r, g, b)) { c.r = r; c.g = g; c.b = b; }
-    }
-    a_thread->PushInt(idx);
+    a_thread->PushInt(static_cast<int>(SchemeColourIndex(name)));
     return GM_OK;
 }
 
 void ResolveAnimColour(gmThread* a_thread, const gmVariable& a_var, float& a_r, float& a_g, float& a_b) {
     if (a_var.m_type == GM_STRING) {
         const char* name = ((gmStringObject*)a_thread->GetMachine()->GetObject(a_var.m_value.m_ref))->GetString();
-        if (GetNamedColourRGB(name, a_r, a_g, a_b)) return;
-        a_r = a_g = a_b = 1.0f;
+        const ColourData& c = g_activeSchemeColours[SchemeColourIndex(name)];
+        a_r = c.r; a_g = c.g; a_b = c.b;
         return;
     }
     ColourData c;
@@ -725,6 +872,45 @@ void ResolveAnimColour(gmThread* a_thread, const gmVariable& a_var, float& a_r, 
         return;
     }
     a_r = a_g = a_b = 1.0f;
+}
+
+int GM_CDECL gmf_COLOURSCHEME_SetTexturePaletteColour(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(3);
+    GM_STRING_PARAM(path, 0, "");
+    GM_INT_PARAM(index, 1, 0);
+    GM_STRING_PARAM(name, 2, "");
+    const ColourData& colour = g_activeSchemeColours[SchemeColourIndex(name)];
+    const auto resolved = ResolveTextureAssetPath(path, 1);
+    if (!resolved) return GM_OK;
+    Renderer* renderer = GetEngineContext().renderer;
+    const unsigned int handle = renderer->LoadTexture(*resolved, std::string("1:") + path);
+    auto component = [](float value) {
+        const float scaled = value * 255.0f;
+        if (!std::isfinite(scaled) || static_cast<double>(scaled) < -9223372036854775808.0 ||
+            static_cast<double>(scaled) >= 9223372036854775808.0) return uint8_t{0};
+        return static_cast<uint8_t>(static_cast<uint64_t>(static_cast<int64_t>(scaled)) & 0xffu);
+    };
+    SetTexturePaletteColourByHandle(handle, index, component(colour.r), component(colour.g), component(colour.b), 255);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_COLOURSCHEME_SetTexturePaletteAlpha(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(3);
+    GM_STRING_PARAM(path, 0, "");
+    GM_INT_PARAM(index, 1, 0);
+    const auto resolved = ResolveTextureAssetPath(path, 1);
+    if (!resolved) return GM_OK;
+    Renderer* renderer = GetEngineContext().renderer;
+    const unsigned int handle = renderer->LoadTexture(*resolved, std::string("1:") + path);
+    const auto palette = renderer->GetTextureSubPalette(handle);
+    if (palette && index >= 0 && index < 256 && static_cast<size_t>(index) < palette->entryCount) {
+        // Retail 0x355ed4 writes byte +3 of the ABGR palette entry.
+        palette->rgba[static_cast<size_t>(index) * 4 + 3] =
+            static_cast<uint8_t>(a_thread->Param(2).m_value.m_int & 0xff);
+        palette->dirty = true;
+        renderer->MarkTexturePaletteDirty(handle);
+    }
+    return GM_OK;
 }
 
 int GM_CDECL gmf_COLOURSCHEME_SetAnimationPaletteColour(gmThread* a_thread) {
@@ -777,6 +963,9 @@ int GM_CDECL gmf_COLOURSCHEME_SetGeneratedPaletteColour(gmThread* a_thread) {
 }
 
 gmFunctionEntry s_colourManagerLib[] = {
+    {"isDoneTransitioning", gmf_CM_isDoneTransitioning, nullptr},
+    {"setLinearTransition", gmf_CM_setLinearTransition, nullptr},
+    {"setExponentialTransition", gmf_CM_setExponentialTransition, nullptr},
     {"load", gmf_CM_load, nullptr},
     {"save", gmf_CM_save, nullptr},
     {"getCurrentFilename", gmf_CM_getCurrentFilename, nullptr},
@@ -975,11 +1164,16 @@ void RegisterColourBindings(gmMachine& a_machine) {
 
     a_machine.RegisterLibrary(s_colourManagerLib, sizeof(s_colourManagerLib) / sizeof(s_colourManagerLib[0]), "ColourManager");
 
+    a_machine.RegisterLibraryFunction("COLOURSCHEME_CopyColoursToActiveColours", gmf_COLOURSCHEME_CopyColoursToActiveColours);
+    a_machine.RegisterLibraryFunction("COLOURSCHEME_GetColour", gmf_COLOURSCHEME_GetColour);
+    a_machine.RegisterLibraryFunction("COLOURSCHEME_SetTransitionTime", gmf_COLOURSCHEME_SetTransitionTime);
     a_machine.RegisterLibraryFunction("COLOURSCHEME_SetColour", gmf_COLOURSCHEME_SetColour);
     a_machine.RegisterLibraryFunction("COLOURSCHEME_SetInterpolatedColour", gmf_COLOURSCHEME_SetInterpolatedColour);
     a_machine.RegisterLibraryFunction("COLOURSCHEME_GetCOLOURSCHEMEID", gmf_COLOURSCHEME_GetCOLOURSCHEMEID);
     a_machine.RegisterLibraryFunction("COLOURSCHEME_SetColourScheme", gmf_COLOURSCHEME_SetColourScheme);
     a_machine.RegisterLibraryFunction("COLOURSCHEME_GetCurrentSchemeID", gmf_COLOURSCHEME_GetCurrentSchemeID);
+    a_machine.RegisterLibraryFunction("COLOURSCHEME_SetTexturePaletteColour", gmf_COLOURSCHEME_SetTexturePaletteColour);
+    a_machine.RegisterLibraryFunction("COLOURSCHEME_SetTexturePaletteAlpha", gmf_COLOURSCHEME_SetTexturePaletteAlpha);
     a_machine.RegisterLibraryFunction("COLOURSCHEME_SetAnimationPaletteColour", gmf_COLOURSCHEME_SetAnimationPaletteColour);
     a_machine.RegisterLibraryFunction("COLOURSCHEME_SetGeneratedPaletteColour", gmf_COLOURSCHEME_SetGeneratedPaletteColour);
 }

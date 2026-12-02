@@ -41,7 +41,7 @@ them on `Platformer_Main`. They are now implemented and tested; see
 | `EntityRegistration.registerGrounds` | `0x001d04b4` | not found | 0 |
 | `EntityRegistration.setIsAnimating` | `0x001d08d4` | not found | 0 |
 | `Float.Float` | `0x000e4af0` | string method; retail conversion probes pass | 1 |
-| `Game.GAME_GetNoteGotCircleGraphicShader` | `0x001ae2a8` | handle and parameter probes pass; rendering unverified | 0 |
+| `Game.GAME_GetNoteGotCircleGraphicShader` | `0x001ae2a8` | implemented; handle, parameters and shared shader tested | 0 |
 | `Game.GAME_IsEffectOn` | `0x001adfbc` | not found | 4 |
 | `Game.GAME_SetIsEffectOn` | `0x001ae070` | not found | 1 |
 | `Game.GAME_hack_isPlayerFingers` | `0x001ae68c` | implemented; retail flag probes pass | 2 |
@@ -97,15 +97,6 @@ them on `Platformer_Main`. They are now implemented and tested; see
 | `MathUtil.MATHUTIL_GetValueInRange` | `0x000a3c0c` | not found | 0 |
 | `MathUtil.MATHUTIL_IsAngleBetween` | `0x000a5168` | not found | 0 |
 | `MathUtil.MATHUTIL_RADTODEG` | `0x000a3930` | not found | 0 |
-| `MusicTheory.getCurrentTransposeIndex` | `0x001a44fc` | yes | 0 |
-| `MusicTheory.getModeIndex` | `0x001a4f04` | not found | 2 |
-| `MusicTheory.getNoteIndexWithPositionAndOffset` | `0x001a5048` | yes | 1 |
-| `MusicTheory.getNumNotesPerOctave` | `0x001a4ab4` | yes | 1 |
-| `MusicTheory.getRootNote` | `0x001a4f84` | not found | 1 |
-| `MusicTheory.getTransposeBottom` | `0x001a47c0` | yes | 1 |
-| `MusicTheory.getTransposeIndex` | `0x001a45a8` | yes | 0 |
-| `MusicTheory.getTransposeTop` | `0x001a4910` | yes | 0 |
-| `MusicTheory.setModeIndex` | `0x001a4e90` | not found | 2 |
 | `Physics.getEntitiesJoinedToMe` | `0x000958ec` | not found | 0 |
 | `Physics.getNearestCollidingEntity` | `0x0008bf04` | not found | 0 |
 | `PhysicsBody.getBodyBBox` | `0x00092fe4` | not found | 0 |
@@ -121,8 +112,8 @@ them on `Platformer_Main`. They are now implemented and tested; see
 | `RealPoint.minusEquals` | `0x000650a0` | not found | 0 |
 | `RealPoint.plusEquals` | `0x00065068` | not found | 0 |
 | `RealPoint.timesEquals` | `0x000650d8` | yes | 2 |
-| `SHADER.getFragmentShaderParamIndex` | `0x0006b588` | not found | 0 |
-| `SaveData.SAVEDATA_addTicketReq` | `0x000ae028` | not found | 0 |
+| `SHADER.getFragmentShaderParamIndex` | `0x0006b588` | implemented for supported shaders; retail probes pass | 0 |
+| `SaveData.SAVEDATA_addTicketReq` | `0x000ae028` | implemented; retail queue probes pass | 0 |
 | `String.AppendPath` | `0x000efb68` | not found | 0 |
 | `String.Compare` | `0x000ef340` | not found | 0 |
 | `String.CompareNoCase` | `0x000ef440` | not found | 0 |

@@ -17,16 +17,32 @@ untransformed geometry. A retail shader trace and separate radius, thickness and
 outline probes identified its polar vertex transform. OpenEgg now applies that
 transform when this shader is bound.
 
-In a combined-parameter diagnostic, the transformed geometry overlaps retail
-but 2,480 pixels still differ, mainly around its edges. Both captures used
-1920×1080 without MSAA; frame synchronization and shader colour handling still
-need verification. A zero-parameter scene is black on both engines, but is not
-meaningful evidence of rendering parity. The shader remains on the missing list.
+Ghidra shows that each returned handle references the same native shader. A
+retail scene that binds one handle and sets parameters with another also draws
+the expected geometry in both engines.
 
-Both engines still differ by 2,480 pixels when captured with
-`SAVEDATA_reqSaveScreenShot(..., 1)`. Of 12,646 pixels occupied by either image,
-10,166 match exactly. Retail has grey edge pixels where OpenEgg has hard edges;
-the screenshot readback and rasterization paths both need further investigation.
-In this scene, changing the shader colour parameter from 1 to 0 did not change
-the retail image; changing the draw-list colour from white to red produced red
-geometry on both engines. This does not verify every colour or parameter case.
+A checked 1920×1080 comparison without MSAA matches 2,071,488 of 2,073,600
+pixels (99.898148% raw). Retail has grey edge pixels where OpenEgg has hard
+edges; the same difference appears on an unshaded control marker. Some geometry
+pixels still differ, so this does not establish full shader rendering parity.
+Earlier captures had script errors and should not be used as parity evidence.
+
+The retail screenshot path reads the render surface when available and samples
+it at twice the horizontal stride; the desktop path reads the framebuffer. In
+this scene, the desktop screenshot API and direct framebuffer capture agree
+exactly. On the unshaded marker, all 128 differing pixels fit a 3:1 horizontal
+sampling model. Applying that model diagnostically leaves 1,159 differences in
+the shader shapes; all foreground pixels on each side are within one pixel of
+foreground on the other. This model is not used to mask or score test pixels,
+and it does not establish whether the sampling difference comes from retail
+rendering, screenshot readback or RPCS3.
+
+The unbound-shape control completed after increasing the draw-list buffers.
+It has 8,949 raw differences; all foreground pixels on either side have a
+foreground neighbour within one pixel. A diagnostic 3:1 horizontal sampling
+model leaves 5,617 differences. These are not caused by the note shader.
+
+A depth-interaction probe with separate start and end markers matched 2,071,659
+of 2,073,600 pixels (99.906395% raw) at the tested depths. The retail
+depth-test and depth-write wrappers use the same settings as OpenEgg for this
+case. Other depth values and custom vertex formats remain unverified.

@@ -14,6 +14,7 @@
 #include "physics_body_bindings.h"
 #include "script_compat_bindings.h"
 #include "entity_handle.h"
+#include "entity_bindings.h"
 #include "vector2d_bindings.h"
 #include "sequencer_bindings.h"
 #include <algorithm>
@@ -51,10 +52,9 @@ int GM_CDECL gmf_shader_getVertexShaderParamIndex(gmThread* a_thread) {
         a_thread->PushInt(0);
         return GM_OK;
     }
-    static const char* params[] = {"aPosition", "aData", "aViewWorldProjection",
-                                   "aColour", "aCurve", "aRMin", "aRMax"};
+    static const char* params[] = {"aViewWorldProjection", "aColour", "aCurve", "aRMin", "aRMax"};
     if (shader->shaderId == 0) {
-        for (int i = 0; i < 7; ++i) {
+        for (int i = 0; i < 5; ++i) {
             if (std::strcmp(name, params[i]) == 0) { a_thread->PushInt(i); return GM_OK; }
         }
         LogMissingShaderParameter(name);
@@ -63,6 +63,22 @@ int GM_CDECL gmf_shader_getVertexShaderParamIndex(gmThread* a_thread) {
     }
     GM_EXCEPTION_MSG("SHADER.getVertexShaderParamIndex: unknown parameter %s on shader %d", name, shader->shaderId);
     return GM_EXCEPTION;
+}
+
+int GM_CDECL gmf_shader_getFragmentShaderParamIndex(gmThread* a_thread) {
+    auto* shader = static_cast<ShaderHandleData*>(a_thread->ThisUserCheckType(g_shaderType));
+    if (!shader || a_thread->GetNumParams() != 1 || a_thread->Param(0).m_type != GM_STRING)
+        return GM_EXCEPTION;
+    if (shader->isDefaultPostProcess) {
+        GM_EXCEPTION_MSG("SHADER.getFragmentShaderParamIndex: default post-process shader is null");
+        return GM_EXCEPTION;
+    }
+    if (!shader->isNoteGotCircle && shader->shaderId != 0)
+        return GM_EXCEPTION;
+    // Both supported retail shaders use a fragment program with no named parameters.
+    LogMissingShaderParameter(a_thread->ParamString(0, ""));
+    a_thread->PushInt(0);
+    return GM_OK;
 }
 
 int GM_CDECL gmf_shader_test(gmThread* a_thread) {
@@ -77,6 +93,7 @@ void GM_CDECL ShaderGCDestruct(gmMachine*, gmUserObject* a_object) {
 gmFunctionEntry s_shaderLib[] = {
     {"test", gmf_shader_test, nullptr},
     {"getVertexShaderParamIndex", gmf_shader_getVertexShaderParamIndex, nullptr},
+    {"getFragmentShaderParamIndex", gmf_shader_getFragmentShaderParamIndex, nullptr},
 };
 
 gmTableObject* ThisHandleTable(gmThread* a_thread) { return a_thread->ThisTable(); }
@@ -421,10 +438,89 @@ int GM_CDECL gmf_process_rename(gmThread* a_thread) {
     return GM_OK;
 }
 
+// Scale data initialized by the retail MusicTheory process.
+struct MusicScale { int count, octave; const int* notes; };
+constexpr int kMajor[] = {48,50,52,53,55,57,59};
+constexpr int kPentatonic[] = {48,50,52,55,57,60,62,64,67,69,72,74,76,79,81};
+constexpr int kMinor[] = {45,47,48,50,52,53,55,57,59,60,62,64,65,67,69};
+constexpr int kChromatic[] = {48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64};
+constexpr MusicScale kMusicScales[] = {{7,7,kMajor},{15,5,kPentatonic},
+                                       {15,7,kMinor},{17,12,kChromatic}};
+Process* MusicProcess(gmThread* thread) {
+    auto* table = thread->ThisTable();
+    Process* p = table ? LookupProcess(thread, table) : nullptr;
+    return p && p->name == "Platformer_ScaleOfTheWorld" ? p : nullptr;
+}
+const MusicScale* MusicScaleFor(Process* p, int index) {
+    if (index < 0) index = p->musicScaleIndex;
+    return index >= 0 && index < 4 ? &kMusicScales[index] : nullptr;
+}
+int MusicInt(const gmVariable& value) {
+    return value.m_type == GM_FLOAT ? static_cast<int>(value.m_value.m_float) : value.m_value.m_int;
+}
+int GM_CDECL gmf_music_getMode(gmThread* t) {
+    Process* p = MusicProcess(t); if (!p) return GM_EXCEPTION;
+    t->PushInt(p->musicModeIndex); return GM_OK;
+}
+int GM_CDECL gmf_music_setMode(gmThread* t) {
+    Process* p = MusicProcess(t); if (!p || t->GetNumParams() < 1) return GM_EXCEPTION;
+    if (t->Param(0).m_type != GM_INT && t->Param(0).m_type != GM_FLOAT) return GM_EXCEPTION;
+    p->musicModeIndex = MusicInt(t->Param(0)); return GM_OK;
+}
+int GM_CDECL gmf_music_octave(gmThread* t) {
+    Process* p = MusicProcess(t); const MusicScale* s = p ? MusicScaleFor(p,-1) : nullptr;
+    if (!s) return GM_EXCEPTION; t->PushInt(s->octave); return GM_OK;
+}
+int GM_CDECL gmf_music_root(gmThread* t) {
+    Process* p = MusicProcess(t); const MusicScale* s = p ? MusicScaleFor(p,-1) : nullptr;
+    if (!s) return GM_EXCEPTION;
+    int64_t mode = p->musicModeIndex;
+    int64_t index = mode >= 0 ? mode % s->count : (s->count - (-mode) % s->count) % s->count;
+    int64_t shift = mode >= 0 ? (mode / s->count) * 12 : -((-mode / s->count) * 12 + 12);
+    int64_t note = s->notes[index] + static_cast<int64_t>(p->musicTranspose) + shift;
+    t->PushInt(static_cast<int>(std::max<int64_t>(0, std::min<int64_t>(95,note)))); return GM_OK;
+}
+int GM_CDECL gmf_music_noteIndex(gmThread* t) {
+    Process* p = MusicProcess(t); const MusicScale* s = p ? MusicScaleFor(p,-1) : nullptr;
+    if (!s || t->GetNumParams() < 1 || t->GetNumParams() > 2) return GM_EXCEPTION;
+    float x, y; if (!GetVector2D(*t->GetMachine(),t->Param(0),x,y) || !std::isfinite(y)) return GM_EXCEPTION;
+    int offset = t->GetNumParams() == 2 ? MusicInt(t->Param(1)) : 0;
+    float phase = std::fmod(y,21.96000099182129f);
+    if (phase < 0.0f) phase += 21.96000099182129f;
+    float percent = phase / (static_cast<float>(s->count) * 2.44f);
+    int64_t index = static_cast<int64_t>(percent * s->count) + offset - 1;
+    t->PushInt(static_cast<int>(std::max<int64_t>(0,index) % s->count)); return GM_OK;
+}
+int GM_CDECL gmf_music_currentTranspose(gmThread* t) {
+    Process* p = MusicProcess(t);
+    const MusicScale* scale = p ? MusicScaleFor(p, -1) : nullptr;
+    if (!scale) return GM_EXCEPTION;
+    float y = -9999999.0f;
+    GetHighestPlayerY(y);
+    t->PushInt(static_cast<int>(y / (static_cast<float>(scale->count) * 2.44f)));
+    return GM_OK;
+}
+int GM_CDECL gmf_music_transposeIndex(gmThread* t) {
+    Process* p = MusicProcess(t); if (!p || t->GetNumParams() < 1 || t->GetNumParams() > 2) return GM_EXCEPTION;
+    const MusicScale* s = MusicScaleFor(p,t->GetNumParams() == 2 ? MusicInt(t->Param(1)) : -1);
+    float x,y; if (!s || !GetVector2D(*t->GetMachine(),t->Param(0),x,y) || !std::isfinite(y)) return GM_EXCEPTION;
+    t->PushInt(static_cast<int>(y / (static_cast<float>(s->count) * 2.44f))); return GM_OK;
+}
+int MusicTransposeBoundary(gmThread* t, bool top) {
+    Process* p = MusicProcess(t); if (!p || t->GetNumParams() < 1 || t->GetNumParams() > 2) return GM_EXCEPTION;
+    const MusicScale* s = MusicScaleFor(p,t->GetNumParams() == 2 ? MusicInt(t->Param(1)) : -1);
+    if (!s) return GM_EXCEPTION; float step = static_cast<float>(s->count) * 2.44f;
+    float value = step * static_cast<float>(MusicInt(t->Param(0))); if (top) value += step;
+    t->PushFloat(value); return GM_OK;
+}
+int GM_CDECL gmf_music_bottom(gmThread* t) { return MusicTransposeBoundary(t,false); }
+int GM_CDECL gmf_music_top(gmThread* t) { return MusicTransposeBoundary(t,true); }
+
 int GM_CDECL gmf_setScaleIndex(gmThread* a_thread) {
     gmTableObject* self = a_thread->ThisTable();
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(1);
+    if (Process* p = MusicProcess(a_thread)) p->musicScaleIndex = MusicInt(a_thread->Param(0));
     self->Set(a_thread->GetMachine(), "currentScaleIndex", a_thread->Param(0));
     return GM_OK;
 }
@@ -435,6 +531,7 @@ int GM_CDECL gmf_setTranspose(gmThread* a_thread) {
     const gmVariable value = a_thread->Param(0);
     const gmint transpose = value.m_type == GM_FLOAT
         ? (gmint)value.m_value.m_float : value.m_value.m_int;
+    if (Process* p = MusicProcess(a_thread)) p->musicTranspose = transpose;
     self->Set(a_thread->GetMachine(), "transposeValue", gmVariable(transpose));
     return GM_OK;
 }
@@ -442,6 +539,7 @@ int GM_CDECL gmf_getTranspose(gmThread* a_thread) {
     gmTableObject* self = a_thread->ThisTable();
     if (!self) return GM_EXCEPTION;
     GM_CHECK_NUM_PARAMS(0);
+    if (Process* p = MusicProcess(a_thread)) { a_thread->PushInt(p->musicTranspose); return GM_OK; }
     const gmVariable value = self->Get(a_thread->GetMachine(), "transposeValue");
     const gmint transpose = value.m_type == GM_FLOAT
         ? (gmint)value.m_value.m_float :
@@ -452,6 +550,7 @@ int GM_CDECL gmf_getTranspose(gmThread* a_thread) {
 int GM_CDECL gmf_getScaleIndex(gmThread* a_thread) {
     gmTableObject* self = a_thread->ThisTable();
     if (!self) { a_thread->PushInt(0); return GM_OK; }
+    if (Process* p = MusicProcess(a_thread)) { a_thread->PushInt(p->musicScaleIndex); return GM_OK; }
     gmVariable v = self->Get(a_thread->GetMachine(), "currentScaleIndex");
     a_thread->Push((v.m_type == GM_INT || v.m_type == GM_FLOAT) ? v : gmVariable((gmint)0));
     return GM_OK;
@@ -460,6 +559,7 @@ int GM_CDECL gmf_getScaleIndex(gmThread* a_thread) {
 int GM_CDECL gmf_nextScale(gmThread* a_thread) {
     gmTableObject* self = a_thread->ThisTable();
     if (!self) return GM_EXCEPTION;
+    if (Process* p = MusicProcess(a_thread)) { p->musicScaleIndex = (p->musicScaleIndex + 1) % 4; return GM_OK; }
     gmMachine* machine = a_thread->GetMachine();
     gmVariable scalesVar = self->Get(machine, "scaleList");
     gmVariable indexVar = self->Get(machine, "currentScaleIndex");
@@ -475,6 +575,7 @@ int GM_CDECL gmf_nextScale(gmThread* a_thread) {
 int GM_CDECL gmf_lastScale(gmThread* a_thread) {
     gmTableObject* self = a_thread->ThisTable();
     if (!self) return GM_EXCEPTION;
+    if (Process* p = MusicProcess(a_thread)) { p->musicScaleIndex = (p->musicScaleIndex + 3) % 4; return GM_OK; }
     gmMachine* machine = a_thread->GetMachine();
     gmVariable scalesVar = self->Get(machine, "scaleList");
     gmVariable indexVar = self->Get(machine, "currentScaleIndex");
@@ -514,6 +615,22 @@ int GM_CDECL gmf_getNoteWithPositionAndOffset(gmThread* a_thread) {
     float x, y;
     if (!GetVector2D(machine, a_thread->Param(0), x, y)) return GM_EXCEPTION;
     const int offset = a_thread->GetNumParams() == 2 ? a_thread->ParamInt(1, 0) : 0;
+
+    if (Process* p = MusicProcess(a_thread)) {
+        const MusicScale* s = MusicScaleFor(p, -1);
+        if (!s || !std::isfinite(y)) return GM_EXCEPTION;
+        float phase = std::fmod(y, 21.96000099182129f);
+        if (phase < 0.0f) phase += 21.96000099182129f;
+        float percent = phase / (static_cast<float>(s->count) * 2.44f);
+        int64_t index = std::max<int64_t>(0, static_cast<int64_t>(percent * s->count) + offset - 1) % s->count;
+        int64_t mode = p->musicModeIndex;
+        int64_t shift;
+        if (mode >= 0) { index = (index + mode % s->count) % s->count; shift = (mode / s->count) * 12; }
+        else { index = (index + s->count - (-mode) % s->count) % s->count; shift = -((-mode / s->count) * 12 + 12); }
+        int64_t note = s->notes[index] + static_cast<int64_t>(p->musicTranspose) + shift;
+        a_thread->PushInt(static_cast<int>(std::max<int64_t>(0, std::min<int64_t>(95, note))));
+        return GM_OK;
+    }
 
     gmVariable scalesVar = self->Get(&machine, "scaleList");
     if (scalesVar.m_type != GM_TABLE) return GM_EXCEPTION;
@@ -733,6 +850,17 @@ void InjectProcessHandleMethods(gmMachine& a_machine, gmTableObject* a_table, in
         setNativeIfMissing("getShader", gmf_process_getShader);
         setNativeIfMissing("getNumCellsX", gmf_getNumCellsX);
         setNativeIfMissing("getNumCellsY", gmf_getNumCellsY);
+    }
+    if (shaderOwner && shaderOwner->name == "Platformer_ScaleOfTheWorld") {
+        setNativeIfMissing("getCurrentTransposeIndex", gmf_music_currentTranspose);
+        setNativeIfMissing("getModeIndex", gmf_music_getMode);
+        setNativeIfMissing("setModeIndex", gmf_music_setMode);
+        setNativeIfMissing("getRootNote", gmf_music_root);
+        setNativeIfMissing("getNumNotesPerOctave", gmf_music_octave);
+        setNativeIfMissing("getNoteIndexWithPositionAndOffset", gmf_music_noteIndex);
+        setNativeIfMissing("getTransposeIndex", gmf_music_transposeIndex);
+        setNativeIfMissing("getTransposeBottom", gmf_music_bottom);
+        setNativeIfMissing("getTransposeTop", gmf_music_top);
     }
     setNativeIfMissing("refreshFunctionCache",
         gmf_process_refreshFunctionCache);

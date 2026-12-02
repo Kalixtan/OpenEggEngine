@@ -4707,6 +4707,25 @@ gmVariable FindPlayerEntity(gmMachine& a_machine) {
     return gmVariable::s_null;
 }
 
+bool GetHighestPlayerY(float& y) {
+    gmMachine* machine = GetEngineContext().machine;
+    if (!machine) return false;
+    bool found = false;
+    for (const auto& item : Entities().entities) {
+        if (item.second.m_type != GM_TABLE) continue;
+        auto* table = static_cast<gmTableObject*>(machine->GetObject(item.second.m_value.m_ref));
+        if (!table || !table->Get(machine, "__isPlayer").GetIntSafe()) continue;
+        gmVariable data = table->Get(machine, "PhysicsData");
+        if (data.m_type == GM_NULL) data = table->Get(machine, "__physicsData");
+        float x, playerY;
+        if (GetPhysicsDataPos(*machine, data, x, playerY) && (!found || playerY > y)) {
+            y = playerY;
+            found = true;
+        }
+    }
+    return found;
+}
+
 std::vector<EntityDebugInfo> GetAllEntityDebugPositions() {
     std::vector<EntityDebugInfo> out;
     gmMachine* m = GetEngineContext().machine;

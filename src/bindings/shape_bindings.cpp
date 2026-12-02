@@ -263,9 +263,9 @@ void DrawShapeData(ShapeData* s, bool a_defaultTransVertexOrder = false) {
             y *= param(8) + offset;
         } else if (hasVertexData && soundPreview) {
             const float angle = x;
-            const float radius = y * param(5) + s->vertexData[i * 3] * param(6);
-            x = signedPow(std::cos(angle), param(4)) * radius;
-            y = signedPow(std::sin(angle), param(4)) * radius;
+            const float radius = y * param(3) + s->vertexData[i * 3] * param(4);
+            x = signedPow(std::cos(angle), param(2)) * radius;
+            y = signedPow(std::sin(angle), param(2)) * radius;
         }
         if (a_defaultTransVertexOrder) {
             // DefaultTrans_v evaluates its affine position contribution in
