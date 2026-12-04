@@ -257,6 +257,9 @@ int main(int argc, char** argv) {
 
     GmVm vm;
     if (!std::getenv("GE3_HEADLESS")) {
+        GetEngineContext().showMessage = [&hostFrontend](const char* title, const char* message) {
+            hostFrontend->ShowErrorMessage(title, message);
+        };
         vm.Network().SetMessageHandler([&hostFrontend](const std::string& title,
                                                        const std::string& message) {
             hostFrontend->ShowErrorMessage(title.c_str(), message.c_str());

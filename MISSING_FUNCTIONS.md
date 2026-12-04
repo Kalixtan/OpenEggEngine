@@ -2,10 +2,6 @@
 
 - `Entity.freeze`
 - `EntityManager.createEntity`
-- `EntityBase.ENTITYBASE_GetMixerChannelIDList`
-- `EntityBase.ENTITYBASE_GetMixerIDList`
-- `EntityBase.getStepHeight`
-- `EntityBase.getStepWidth`
 - `EntityRegistration.isAnimating`
 - `EntityRegistration.registerGrounds`
 - `EntityRegistration.setIsAnimating`
@@ -16,16 +12,5 @@
 - `GameSystem.setShouldPauseOnTaskSwitch`
 - `GameMonkeyScript.saveTableToCompressedJsonFile`
 - `GameMonkeyScript.saveTableToJsonFile`
-- `sysCollectGarbage`
-- `sysGetDesiredMemoryUsageHard`
-- `sysGetDesiredMemoryUsageSoft`
-- `sysGetMemoryUsage`
-- `sysGetStatsGCNumFullCollects`
-- `sysGetStatsGCNumIncCollects`
-- `sysGetStatsGCNumWarnings`
-- `sysIsGCRunning`
-- `sysSetDesiredMemoryUsageAuto`
-- `sysSetDesiredMemoryUsageHard`
-- `sysSetDesiredMemoryUsageSoft`
 - `Input.setLightBar`
 - `Input.setMousePos`

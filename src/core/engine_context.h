@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include "file_helper.h"
 #include "localization.h"
 #include "game_system_state.h"
@@ -31,6 +32,7 @@ struct EngineContext {
     Localization* localization = nullptr; // backs the real `_(str)` global function
     GameSystemState gameSystem; // flags/timers/autoload backing GameSystem.* -- see core/game_system_state.h
     VideoState video; // scalar state backing Video.* -- see core/video_state.h
+    std::function<void(const char*, const char*)> showMessage;
     bool quitRequested = false; // set by GameSystem.quit()
 };
 

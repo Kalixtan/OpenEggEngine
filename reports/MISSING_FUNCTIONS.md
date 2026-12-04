@@ -33,10 +33,6 @@ them on `Platformer_Main`. They are now implemented and tested; see
 | `ColourManager.setLinearTransition` | `0x0009ef74` | not found | 0 |
 | `Particle.setMaxTimeToLive` | `0x0009cd78` | not found | 0 |
 | `Particle.setTimeToLive` | `0x0009cc3c` | not found | 0 |
-| `EntityBase.ENTITYBASE_GetMixerChannelIDList` | `0x001c5144` | not found | 2 |
-| `EntityBase.ENTITYBASE_GetMixerIDList` | `0x001c52c4` | not found | 1 |
-| `EntityBase.getStepHeight` | `0x001c5b3c` | not found | 0 |
-| `EntityBase.getStepWidth` | `0x001c5adc` | not found | 0 |
 | `EntityRegistration.isAnimating` | `0x001d0848` | not found | 0 |
 | `EntityRegistration.registerGrounds` | `0x001d04b4` | not found | 0 |
 | `EntityRegistration.setIsAnimating` | `0x001d08d4` | not found | 0 |
@@ -67,17 +63,6 @@ them on `Platformer_Main`. They are now implemented and tested; see
 | `GameMonkeyScript.saveTableToJsonFile` | `0x0006dda8` | not found | 0 |
 | `GameMonkeyScript.setAlwaysReloadScript` | `0x0006cc08` | not found | 0 |
 | `GameMonkeyScript.setShouldPauseOnTaskSwitch` | `0x00070344` | not found | 0 |
-| `GameMonkeyScript.sysCollectGarbage` | `0x000e39e0` | not found | 0 |
-| `GameMonkeyScript.sysGetDesiredMemoryUsageHard` | `0x000e3adc` | not found | 0 |
-| `GameMonkeyScript.sysGetDesiredMemoryUsageSoft` | `0x000e3b3c` | not found | 1 |
-| `GameMonkeyScript.sysGetMemoryUsage` | `0x000e3a14` | not found | 0 |
-| `GameMonkeyScript.sysGetStatsGCNumFullCollects` | `0x000e3bd8` | not found | 0 |
-| `GameMonkeyScript.sysGetStatsGCNumIncCollects` | `0x000e3c38` | not found | 0 |
-| `GameMonkeyScript.sysGetStatsGCNumWarnings` | `0x000e3c98` | not found | 0 |
-| `GameMonkeyScript.sysIsGCRunning` | `0x000e3cf8` | not found | 0 |
-| `GameMonkeyScript.sysSetDesiredMemoryUsageAuto` | `0x000e3b9c` | not found | 0 |
-| `GameMonkeyScript.sysSetDesiredMemoryUsageHard` | `0x000e3a7c` | not found | 0 |
-| `GameMonkeyScript.sysSetDesiredMemoryUsageSoft` | `0x000e3aac` | not found | 2 |
 | `GameMonkeyScript.sysTime` | `0x000e3de0` | not found | 0 |
 | `GameMonkeyScript.tableClear` | `0x000e3f68` | not found | 0 |
 | `GameMonkeyScript.tableCount` | `0x000e3e40` | not found | 949 |
@@ -148,7 +133,7 @@ them on `Platformer_Main`. They are now implemented and tested; see
 
 `Entity.forceDraw` invokes the entity draw callback. Consecutive calls and an invisible entity matched PS3 callback counts. A two-shape nested draw-list scene renders on both engines, with edge differences documented in [DRAWLIST.md](DRAWLIST.md); broader coverage remains.
 
-`Entity.freeze` clears body motion, suspends entity updates and owned animations, and retains the enabled flag. Calling `setIsEnabled(1)` resumes updates and animations. Immediate, multi-frame and animation probes match retail. Other associated objects and manager interactions need further coverage, so the function stays on the missing list. The available scripts call it from the editor movement-sync path while moving or copying entities. No direct script calls to `forceDraw` or `isCanCollideWith` were found in the available game data.
+`Entity.freeze` clears body motion, suspends entity updates and owned animations, and retains the enabled flag. Calling `setIsEnabled(1)` resumes updates and animations. Immediate, multi-body, fixed-rotation, reentrant-update, drawing and animation probes match retail. Other associated objects and manager interactions need further coverage, so the function stays on the missing list. The available scripts call it from the editor movement-sync path while moving or copying entities. No direct script calls to `forceDraw` or `isCanCollideWith` were found in the available game data.
 
 The PS3 safe-area helper calls an immediate return and is now bound. The line, polygon and thick-rectangle helpers have native implementations; the tested return values and vertex counts match retail. They remain partial: a textured unequal-depth line now preserves vertex depth and shows the same half-line occlusion as retail, but its line width and sampled colours differ. Polygon and thick-rectangle cached overflow report the retail error and preserve the exposed vertex count, but the out-of-bounds draw result is not reproduced. The visual comparisons in [DRAWLIST.md](DRAWLIST.md) show differences.
 

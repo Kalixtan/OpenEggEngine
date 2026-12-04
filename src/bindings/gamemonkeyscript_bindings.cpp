@@ -812,6 +812,33 @@ int GM_CDECL gmf_GameMonkeyScript_getNumObjectsInGC(gmThread* a_thread) {
     return GM_OK;
 }
 
+// Retail displays a diagnostic and does not invoke the collector here.
+int GM_CDECL gmf_sysCollectGarbage(gmThread*) {
+    constexpr const char* message = "gmCollectGarbage was called! It should not be called!";
+    if (GetEngineContext().showMessage) GetEngineContext().showMessage("GameMonkeyScript", message);
+    else std::fprintf(stderr, "%s\n", message);
+    return GM_OK;
+}
+
+// These GameMonkey globals use the argument's raw value word on PS3.
+int GM_CDECL gmf_sysSetDesiredMemoryUsageHard(gmThread* thread) {
+    if (thread->GetNumParams() < 1) return GM_EXCEPTION;
+    thread->GetMachine()->SetDesiredByteMemoryUsageHard(thread->Param(0).m_value.m_int);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_sysSetDesiredMemoryUsageSoft(gmThread* thread) {
+    if (thread->GetNumParams() < 1) return GM_EXCEPTION;
+    thread->GetMachine()->SetDesiredByteMemoryUsageSoft(thread->Param(0).m_value.m_int);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_sysSetDesiredMemoryUsageAuto(gmThread* thread) {
+    if (thread->GetNumParams() < 1) return GM_EXCEPTION;
+    thread->GetMachine()->SetAutoMemoryUsage(thread->Param(0).m_value.m_int != 0);
+    return GM_OK;
+}
+
 gmFunctionEntry s_gameMonkeyScriptLib[] = {
     {"loadScript", gmf_GameMonkeyScript_loadScript, nullptr},
     {"setAlwaysReloadScript", gmf_GameMonkeyScript_setAlwaysReloadScript, nullptr},
@@ -1003,6 +1030,10 @@ void RegisterGameMonkeyScriptBindings(gmMachine& a_machine) {
     g_preDrawErrorPath.clear();
     a_machine.RegisterLibrary(s_gameMonkeyScriptLib, sizeof(s_gameMonkeyScriptLib) / sizeof(s_gameMonkeyScriptLib[0]), "GameMonkeyScript");
     a_machine.RegisterLibrary(s_loggerLib, sizeof(s_loggerLib) / sizeof(s_loggerLib[0]), "Logger");
+    a_machine.RegisterLibraryFunction("sysCollectGarbage", gmf_sysCollectGarbage);
+    a_machine.RegisterLibraryFunction("sysSetDesiredMemoryUsageHard", gmf_sysSetDesiredMemoryUsageHard);
+    a_machine.RegisterLibraryFunction("sysSetDesiredMemoryUsageSoft", gmf_sysSetDesiredMemoryUsageSoft);
+    a_machine.RegisterLibraryFunction("sysSetDesiredMemoryUsageAuto", gmf_sysSetDesiredMemoryUsageAuto);
     a_machine.RegisterLibraryFunction("forAllProcesses", gmf_forAllProcesses);
     a_machine.RegisterLibraryFunction("GAME_RegisterFunctionCallbacks", gmf_RegisterGameFunctionCallbacks);
 }

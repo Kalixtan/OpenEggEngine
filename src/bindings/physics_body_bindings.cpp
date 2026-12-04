@@ -1835,19 +1835,6 @@ int GM_CDECL gmf_pb_setRotationDecayRate(gmThread* a_thread) {
     b->rotationDecayRate = ComputeDecayFactor(v);
     return GM_OK;
 }
-// setDoesRotationResponse's retail setter has not yet been located. Retail's
-// getter reads a custom native flag (bit 0x10); mapping it to Box2D fixed
-// rotation is a compatibility approximation until the setter and tick use
-// of that flag are recovered.
-int GM_CDECL gmf_pb_setDoesRotationResponse(gmThread* a_thread) {
-    PhysicsBodyData* b = ThisBody(a_thread); if (!b) return GM_EXCEPTION;
-    GM_CHECK_NUM_PARAMS(1);
-    GM_INT_PARAM(v, 0, 1);
-    auto* owner = (PhysicsDataObj*)(uintptr_t)b->body->GetUserData().pointer;
-    if (PhysicsDataOwnerIsEnabled(*a_thread->GetMachine(), owner)) return GM_OK;
-    b->body->SetFixedRotation(v == 0);
-    return GM_OK;
-}
 // Retail getter returns one when custom native flag bit 0x10 is clear. The
 // constructor initializes this flag clear, so the retail default is enabled.
 // Box2D fixed rotation currently stands in for this custom flag; see the
@@ -2133,7 +2120,6 @@ gmFunctionEntry s_physicsBodyLib[] = {
     {"getBrakeAcc", gmf_pb_getBrakeAcc, nullptr},
     {"setThrustAcc", gmf_pb_setThrustAcc, nullptr},
     {"getThrustAcc", gmf_pb_getThrustAcc, nullptr},
-    {"setDoesRotationResponse", gmf_pb_setDoesRotationResponse, nullptr},
     {"doesRotationResponse", gmf_pb_doesRotationResponse, nullptr},
     {"getRotateVel", gmf_pb_getRotateVel, nullptr},
     {"setRotateVel", gmf_pb_setRotateVel, nullptr},
@@ -4066,15 +4052,6 @@ int GM_CDECL gmf_pd_getRotateAcc(gmThread* a_thread) {
     a_thread->PushFloat(b ? b->rotateAcc : 1e9f);
     return GM_OK;
 }
-int GM_CDECL gmf_pd_setDoesRotationResponse(gmThread* a_thread) {
-    PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
-    GM_CHECK_NUM_PARAMS(1);
-    GM_INT_PARAM(v, 0, 1);
-    if (PhysicsDataOwnerIsEnabled(*a_thread->GetMachine(), d)) return GM_OK;
-    PhysicsBodyData* b = MainBody(a_thread, d);
-    if (b) b->body->SetFixedRotation(v == 0);
-    return GM_OK;
-}
 int GM_CDECL gmf_pd_isSensor(gmThread* a_thread) {
     PhysicsDataObj* d = ThisData(a_thread); if (!d) return GM_EXCEPTION;
     gmMachine& machine = *a_thread->GetMachine();
@@ -4329,6 +4306,7 @@ void FreezePhysicsDataBodies(gmMachine& machine, const gmVariable& physics) {
         if (!body || !body->body) continue;
         body->body->SetLinearVelocity(b2Vec2_zero);
         body->body->SetAngularVelocity(0.0f);
+        body->fixedRotationVel = 0.0f;
         body->body->SetAwake(false);
     }
 }
@@ -4935,7 +4913,6 @@ void RegisterPhysicsBodyBindings(gmMachine& a_machine) {
         {"rotateTo", gmf_pd_rotateTo, nullptr},
         {"stopRotatingTo", gmf_pd_stopRotatingTo, nullptr},
         {"doesRotationResponse", gmf_pd_doesRotationResponse, nullptr},
-        {"setDoesRotationResponse", gmf_pd_setDoesRotationResponse, nullptr},
         {"setVelocityDecayRate", gmf_pd_setVelocityDecayRate, nullptr},
         {"setMaxVelocityDecayRate", gmf_pd_setMaxVelocityDecayRate, nullptr},
         {"setRotationDecayRate", gmf_pd_setRotationDecayRate, nullptr},

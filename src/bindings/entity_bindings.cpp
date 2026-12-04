@@ -184,6 +184,11 @@ std::map<std::pair<int, int>, MixerParamsPtr>& MixerData() {
     return data;
 }
 
+std::set<int>& MixerIDs() {
+    static std::set<int> ids;
+    return ids;
+}
+
 int GM_CDECL gmf_ENTITYBASE_SetMixerData(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(8);
     GM_INT_PARAM(mixerID, 0, 0);
@@ -194,14 +199,35 @@ int GM_CDECL gmf_ENTITYBASE_SetMixerData(gmThread* a_thread) {
     GM_FLOAT_OR_INT_PARAM(maxPan, 5, 0.0f);
     GM_FLOAT_OR_INT_PARAM(minVol, 6, 0.0f);
     GM_FLOAT_OR_INT_PARAM(maxVol, 7, 0.0f);
+    MixerIDs().insert(mixerID);
     MixerParamsPtr& record = MixerData()[{mixerID, id}];
     if (!record) record = std::make_shared<MixerParams>();
     *record = MixerParams{gateSteps, gateStepsRand, minPan, maxPan, minVol, maxVol};
     return GM_OK;
 }
 
+int GM_CDECL gmf_ENTITYBASE_GetMixerIDList(gmThread* thread) {
+    const auto& ids = MixerIDs();
+    thread->Push(MakeIntListRefContainer(*thread->GetMachine(),
+                                         std::vector<int>(ids.begin(), ids.end())));
+    return GM_OK;
+}
+
+int GM_CDECL gmf_ENTITYBASE_GetMixerChannelIDList(gmThread* thread) {
+    if (thread->GetNumParams() < 1) return GM_EXCEPTION;
+    const int id = thread->Param(0).m_value.m_int;
+    MixerIDs().insert(id);
+    std::vector<int> channels;
+    for (const auto& entry : MixerData()) {
+        if (entry.first.first == id) channels.push_back(entry.first.second);
+    }
+    thread->Push(MakeIntListRefContainer(*thread->GetMachine(), std::move(channels)));
+    return GM_OK;
+}
+
 int GM_CDECL gmf_ENTITYBASE_ClearMixer(gmThread* a_thread) {
     MixerData().clear();
+    MixerIDs().clear();
     return GM_OK;
 }
 
@@ -311,9 +337,10 @@ int GM_CDECL gmf_ENTITYBASE_GetMixerParams(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(2);
     GM_INT_PARAM(mixerID, 0, 0);
     GM_INT_PARAM(id, 1, 0);
-    auto it = MixerData().find({mixerID, id});
-    if (it == MixerData().end()) { a_thread->PushNull(); return GM_OK; }
-    a_thread->PushNewUser(new MixerParamsPtr(it->second), g_mixerParamsType);
+    MixerIDs().insert(mixerID);
+    MixerParamsPtr& record = MixerData()[{mixerID, id}];
+    if (!record) record = std::make_shared<MixerParams>();
+    a_thread->PushNewUser(new MixerParamsPtr(record), g_mixerParamsType);
     return GM_OK;
 }
 int GM_CDECL gmf_entity_getMixerParams(gmThread* a_thread) {
@@ -323,6 +350,7 @@ int GM_CDECL gmf_entity_getMixerParams(gmThread* a_thread) {
     const int channelID = a_thread->Param(0).m_value.m_int;
     gmVariable mixer = self->Get(a_thread->GetMachine(), "__mixerID");
     const int mixerID = mixer.m_type == GM_INT ? mixer.m_value.m_int : -1;
+    MixerIDs().insert(mixerID);
     MixerParamsPtr& record = MixerData()[{mixerID, channelID}];
     if (!record) record = std::make_shared<MixerParams>();
     a_thread->PushNewUser(new MixerParamsPtr(record), g_mixerParamsType);
@@ -631,6 +659,11 @@ int GM_CDECL gmf_entity_getPhysicsData(gmThread* a_thread) {
     gmTableObject* self = EntityStorage(*a_thread->GetThis());
     if (!self) return GM_EXCEPTION;
     gmMachine& m = *a_thread->GetMachine();
+    // The retail base constructor only creates physics data for type zero.
+    if (self->Get(&m, "__noNativePhysics").GetIntSafe()) {
+        a_thread->PushNull();
+        return GM_OK;
+    }
     gmVariable field = self->Get(&m, "PhysicsData");
     if (field.m_type != GM_NULL) { a_thread->Push(field); return GM_OK; }
     gmVariable existing = self->Get(&m, "__physicsData");
@@ -751,7 +784,7 @@ void SyncEntityNativeFields(gmMachine& a_machine, gmTableObject* a_handle,
     // A factory can set native flags on its handle before returning the
     // behavior table, when the two objects cannot yet mirror one another.
     static const char* keys[] = {
-        "__enabled", "__nativeFrozen", "__invisible", "__staticDraw", "__staticDrawList", "__dynamicDrawList", "__editable",
+        "__enabled", "__nativeFrozen", "__noNativePhysics", "__invisible", "__staticDraw", "__staticDrawList", "__dynamicDrawList", "__editable",
         "__beingEdited", "__placing", "__alwaysProcessed", "__sauceBase",
         "__noUpdate", "__noPhysicsUpdate", "__noPhysicsCollide", "__isManual", "__isPlayer",
         "__numOffScreensAudible", "__audibilityNeverOnScreen",
@@ -2802,6 +2835,11 @@ int GM_CDECL gmf_entity_getVertexShaderParamIndex(gmThread* a_thread) {
     return GM_OK;
 }
 
+int GM_CDECL gmf_entitybase_getStepSize(gmThread* thread) {
+    thread->PushFloat(0.61f);
+    return GM_OK;
+}
+
 void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int a_uid,
                                const std::string& a_typeName, int a_physicsType,
                                bool isBehaviorTable = false) {
@@ -2832,6 +2870,10 @@ void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int
             gmVariable(a_machine.AllocFunctionObject(gmf_entity_getMainBody)));
     a_table->Set(&a_machine, "getEntityCreationPos", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getEntityCreationPos)));
     a_table->Set(&a_machine, "setEntityCreationPos", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setEntityCreationPos)));
+    if (!a_typeName.empty()) {
+        a_table->Set(&a_machine, "getStepWidth", gmVariable(a_machine.AllocFunctionObject(gmf_entitybase_getStepSize)));
+        a_table->Set(&a_machine, "getStepHeight", gmVariable(a_machine.AllocFunctionObject(gmf_entitybase_getStepSize)));
+    }
     a_table->Set(&a_machine, "freeze", gmVariable(a_machine.AllocFunctionObject(gmf_entity_freeze)));
     a_table->Set(&a_machine, "forceDraw", gmVariable(a_machine.AllocFunctionObject(gmf_entity_forceDraw)));
     a_table->Set(&a_machine, "isCanCollideWith", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isCanCollideWith)));
@@ -3106,9 +3148,15 @@ int GM_CDECL gmf_entity_configureTrampoline(gmThread* a_thread) {
 
 gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_typeName,
                                    int a_uid, int a_physicsType) {
+    // Retail's raw and authored factories interpret type 1 differently.
+    const bool noNativePhysics = a_typeName.empty() ? a_physicsType != 0
+        : a_physicsType != 0 && a_physicsType != 1;
+    if (!a_typeName.empty() && a_physicsType == 1) a_physicsType = 0;
     gmTableObject* handleTable = a_machine.AllocTableObject();
     handleTable->SetNativeTypeName(a_typeName.empty() ? "ENTITY" : "ENTITYBASE");
     InjectEntityHandleMethods(a_machine, handleTable, a_uid, a_typeName, a_physicsType);
+    if (noNativePhysics)
+        handleTable->Set(&a_machine, "__noNativePhysics", gmVariable((gmint)1));
     // Retail-created entities begin disabled; configure/activation enables
     // them after their bodies and level state are ready.
     handleTable->Set(&a_machine, "__enabled", gmVariable((gmint)0));
@@ -3136,7 +3184,8 @@ gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_ty
             RootGmVariable(a_machine, scriptHandle);
             handleTable->Set(&a_machine, "__scriptPath", gmVariable(a_machine.AllocStringObject(loadedPath.c_str())));
             gmTableObject* behavior = EntityBehaviorTable(scriptHandle);
-            gmVariable physics = MakePhysicsData(a_machine, handle, a_physicsType);
+            gmVariable physics = noNativePhysics ? gmVariable::s_null
+                : MakePhysicsData(a_machine, handle, a_physicsType);
             behavior->Set(&a_machine, "PhysicsData", physics);
             handleTable->Set(&a_machine, "PhysicsData", physics);
             gmLog::Marker batchMarker = factoryMarker;
@@ -3178,7 +3227,8 @@ gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_ty
         // Retail keeps the entity and its default behavior table when the
         // factory returns a non-table value instead of a script table.
         gmTableObject* behavior = EntityBehaviorTable(scriptHandle);
-        gmVariable physics = MakePhysicsData(a_machine, handle, a_physicsType);
+        gmVariable physics = noNativePhysics ? gmVariable::s_null
+            : MakePhysicsData(a_machine, handle, a_physicsType);
         behavior->Set(&a_machine, "PhysicsData", physics);
         handleTable->Set(&a_machine, "PhysicsData", physics);
         return handle;
@@ -4117,6 +4167,7 @@ bool GetMixerPlayback(gmThread* a_thread, int a_channelIndex,
     gmMachine& machine = *a_thread->GetMachine();
     gmVariable mixer = self->Get(&machine, "__mixerID");
     const int mixerID = mixer.m_type == GM_INT ? mixer.m_value.m_int : -1;
+    MixerIDs().insert(mixerID);
     MixerParamsPtr& record = MixerData()[{mixerID, RawMixerChannelKey(a_thread, a_channelIndex)}];
     if (!record) record = std::make_shared<MixerParams>();
 
@@ -5423,6 +5474,8 @@ void RegisterEntityBindings(gmMachine& a_machine) {
     a_machine.RegisterLibraryFunction("ENTITY_GetTypeName", gmf_ENTITY_GetTypeName);
     a_machine.RegisterLibraryFunction("ENTITYBASE_SetMixerData", gmf_ENTITYBASE_SetMixerData);
     a_machine.RegisterLibraryFunction("ENTITYBASE_ClearMixer", gmf_ENTITYBASE_ClearMixer);
+    a_machine.RegisterLibraryFunction("ENTITYBASE_GetMixerIDList", gmf_ENTITYBASE_GetMixerIDList);
+    a_machine.RegisterLibraryFunction("ENTITYBASE_GetMixerChannelIDList", gmf_ENTITYBASE_GetMixerChannelIDList);
     g_mixerParamsType = a_machine.CreateUserType("MixerParams");
     a_machine.RegisterTypeLibrary(g_mixerParamsType, s_mixerParamsLib, sizeof(s_mixerParamsLib) / sizeof(s_mixerParamsLib[0]));
     a_machine.RegisterUserCallbacks(g_mixerParamsType, nullptr, MixerParamsGCDestruct, nullptr);
