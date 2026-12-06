@@ -122,5 +122,4 @@ struct GameSystemState {
             static_cast<double>(msSincePlayStart) + a_deltaMs);
     }
 
-    gmVariable temporaryStorage = gmVariable::s_null;
 };

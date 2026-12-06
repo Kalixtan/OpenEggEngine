@@ -29,6 +29,7 @@ void RetainManagedTextureResource(unsigned int a_handle, int a_area,
 // Releases manager-only leases during Video's delayed purge pass. Leases
 // still referenced by a script TEXTURE or recorded draw command stay live.
 std::size_t PurgeUnusedManagedTextureResources();
+void UnloadAllManagedTextureResources();
 // Disconnects all outstanding leases from a renderer before its destruction.
 void ReleaseTextureResourceLeases(Renderer& a_renderer);
 std::shared_ptr<void> ResolveTextureResourceLease(gmMachine& a_machine,

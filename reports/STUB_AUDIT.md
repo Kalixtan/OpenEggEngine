@@ -1,5 +1,58 @@
 # Stub and missing-function audit
 
+## Refresh: 2026-12-17
+
+The current headless checks passed for the no-space guard; texture unload
+handles and paths; task-switch flag values; entity freeze transitions and
+factory modes; logger snapshots; and nine audio-pool and PCM accounting
+suites. These are focused tests, not proof of complete parity. The historical
+tables below describe earlier revisions and should not be read as current
+status where superseded by this section.
+
+`Audio.startRecording`, `stopRecording` and `isRecording` match five fresh
+headless PS3 readings: both calls return null and the recording flag remains
+zero. The retail helpers are empty; no implementation change was needed.
+
+`GameSystem.resetSimulationTimer` now refreshes the desktop frame clock as
+well as sequencer countdowns. The PS3 trace shows a second clock reset and
+two private fields; their desktop equivalents remain unverified. The 8/8
+and 10/10 sequencer probes and a headless tutorial boot pass; they do not
+directly verify the wall-clock reset.
+
+`Video.unloadAllTextures` now retires cached manager entries while preserving
+held handles. A headless PS3 comparison matches 15 readings, including
+reacquisition, unloading a retired handle, loading another texture, and repeating the reset. Other
+texture-manager paths remain unverified; the older no-op finding below is
+historical.
+An additional comparison matched eight readings for managed loads, path-based
+unloads and held handles across a reset.
+
+Save cancellation now sets a worker cancellation flag and returns the traced
+`0x40` status for an active cancelled batch. Four PS3 runs of the same
+immediate-abort probe returned `2`, `2`, `64`, and `2`; the worker may start
+before or after the abort. OpenEgg returned `64` in five local runs. Both
+outcomes occur on retail, but scheduling and cancellation side effects need
+further comparison; this probe is not a deterministic parity score.
+The no-space binding queues the desktop popup on the main thread and returns
+`1`; its PS3 dialog probe did not complete headlessly. A later Ghidra trace
+found one guard write and no other direct accesses to that global. OpenEgg
+now shows the popup once per run and uses the requested byte count in KiB.
+The headless local guard check passes; native worker timing and indirect guard
+accesses remain unverified. Both save bindings remain partial.
+
+The current simple-body scan found 148 candidate registrations; 54 match names
+in the recovered retail wrapper index. Their wrappers were retraced against
+the Ghidra server. This scan misses complex stubs, generated bindings and
+registration paths, and a wrapper can delegate real work to a helper, so the
+counts are candidates rather than verified missing functions. The raw scan and
+trace are in the ignored `networking/agent-work` directory.
+
+The root missing list now includes the previously recorded save-cancellation,
+no-space-dialog, texture-unload, timer and audio-pool gaps. The old priority
+table below predates the current physics bindings: `getBodyBBox`, `getBodyIndex`,
+`getEntitiesJoinedToMe` and `getNearestCollidingEntity` are now registered.
+Their presence alone does not establish parity.
+
 Source scan: 2026-12-14. This is a starting inventory, not proof that every missing implementation has been found. A constant result or empty body can be correct retail behavior. Trace each candidate before changing it.
 
 ## Priority

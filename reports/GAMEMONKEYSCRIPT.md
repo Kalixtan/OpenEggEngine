@@ -104,6 +104,12 @@ A separate retail probe confirmed that `getOutput` returns a 513-entry snapshot:
 ring or later snapshots; reset also leaves previously returned tables intact.
 Missing script loads now add the same error text and change count as the PS3
 logger for the tested paths. Other engine log sources remain incomplete.
+`Audio.unloadAllSounds` now writes its retail warning to the logger. A PS3
+comparison matched its null return, change count and both wrapped log slots.
+`GameSystem.TemporaryStorageCopy` ignores script arguments and writes an empty
+native payload. Four copy readings match retail. Paste after that empty copy
+raises a script exception on both engines; a native nonempty payload path has
+not been implemented or tested in OpenEgg.
 Missing JSON and XML data files leave the logger unchanged on both engines in
 the tested cases, although OpenEgg also prints a diagnostic to stderr.
 The same is true of a missing sound file; retail's traced FMOD allocation

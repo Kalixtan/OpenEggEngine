@@ -941,6 +941,10 @@ void LogEntityCreationFailure(const std::string& name) {
     LoggerWrite("ENTITYMANAGER: Failed to create entity type \"" + name + "\"!!");
 }
 
+void LogDisabledAudioUnload() {
+    LoggerWrite("WARNING: disabled Audio.unloadAllSounds for now because it may crash dirac");
+}
+
 bool LogProcessRuntimeException(gmMachine& machine, const std::string& path, const gmLog::Marker& marker,
                                 const std::string& globalFunction, bool globalScope, bool includePending) {
     if (!includePending && !machine.GetLog().HasRuntimeExceptionSince(marker)) return false;

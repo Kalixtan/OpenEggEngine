@@ -33,6 +33,7 @@ public:
     bool IsKeyDown(int keyCode) const override;
     bool IsMouseButtonDown(int buttonCode) const override;
     void MousePosition(int& x, int& y) const override;
+    void SetMousePosition(int x, int y) override;
     void RefreshControllers() override;
     int ControllerIndexForInstance(int instance) override;
     bool IsControllerPresent(int index) override;

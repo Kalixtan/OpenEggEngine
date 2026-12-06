@@ -33,9 +33,6 @@ them on `Platformer_Main`. They are now implemented and tested; see
 | `ColourManager.setLinearTransition` | `0x0009ef74` | not found | 0 |
 | `Particle.setMaxTimeToLive` | `0x0009cd78` | not found | 0 |
 | `Particle.setTimeToLive` | `0x0009cc3c` | not found | 0 |
-| `EntityRegistration.isAnimating` | `0x001d0848` | not found | 0 |
-| `EntityRegistration.registerGrounds` | `0x001d04b4` | not found | 0 |
-| `EntityRegistration.setIsAnimating` | `0x001d08d4` | not found | 0 |
 | `Float.Float` | `0x000e4af0` | string method; retail conversion probes pass | 1 |
 | `Game.GAME_GetNoteGotCircleGraphicShader` | `0x001ae2a8` | implemented; handle, parameters and shared shader tested | 0 |
 | `Game.GAME_IsEffectOn` | `0x001adfbc` | not found | 4 |
@@ -48,21 +45,14 @@ them on `Platformer_Main`. They are now implemented and tested; see
 | `GameMonkeyScript.closeConsole` | `0x00070040` | not found | 0 |
 | `GameMonkeyScript.enableGC` | `0x0006f730` | not found | 0 |
 | `GameMonkeyScript.format` | `0x000e4110` | not found | 0 |
-| `GameMonkeyScript.getChangeID` | `0x0006ff2c` | not found | 4 |
 | `GameMonkeyScript.getErrorFileCol` | `0x0006f490` | not found | 1 |
 | `GameMonkeyScript.getErrorFileLine` | `0x0006f410` | not found | 1 |
 | `GameMonkeyScript.getErrorFilename` | `0x0006f354` | not found | 1 |
-| `GameMonkeyScript.getOutput` | `0x0006fd50` | not found | 9 |
 | `GameMonkeyScript.globals` | `0x000e3d80` | not found | 10 |
 | `GameMonkeyScript.gmVersion` | `0x000e3624` | not found | 0 |
 | `GameMonkeyScript.isConsoleOpen` | `0x0007008c` | not found | 0 |
-| `GameMonkeyScript.isShouldPauseOnTaskSwitch` | `0x00070290` | not found | 0 |
 | `GameMonkeyScript.logText` | `0x0006fcb4` | not found | 0 |
-| `GameMonkeyScript.outputToFile` | `0x0006fed0` | not found | 0 |
-| `GameMonkeyScript.saveTableToCompressedJsonFile` | `0x0006eeb0` | not found | 0 |
-| `GameMonkeyScript.saveTableToJsonFile` | `0x0006dda8` | not found | 0 |
 | `GameMonkeyScript.setAlwaysReloadScript` | `0x0006cc08` | not found | 0 |
-| `GameMonkeyScript.setShouldPauseOnTaskSwitch` | `0x00070344` | not found | 0 |
 | `GameMonkeyScript.sysTime` | `0x000e3de0` | not found | 0 |
 | `GameMonkeyScript.tableClear` | `0x000e3f68` | not found | 0 |
 | `GameMonkeyScript.tableCount` | `0x000e3e40` | not found | 949 |
@@ -70,7 +60,6 @@ them on `Platformer_Main`. They are now implemented and tested; see
 | `GameMonkeyScript.traceInfo` | `0x0006f774` | not found | 0 |
 | `GameMonkeyScript.typeName` | `0x000e3740` | not found | 44 |
 | `Input.setLightBar` | `0x00074580` | bound; device behavior unverified | 0 |
-| `Input.setMousePos` | `0x000732e4` | bound; device behavior unverified | 0 |
 | `Input.translateString` | `0x00072560` | bound; not registered by tested PS3 build | 0 |
 | `MathUtil.MATHUTIL_ConvertAngleToTWOPIDomain` | `0x000a52b8` | not found | 0 |
 | `MathUtil.MATHUTIL_GetAngleDeg` | `0x000a3d50` | not found | 0 |

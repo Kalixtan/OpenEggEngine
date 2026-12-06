@@ -33,6 +33,7 @@ struct EngineContext {
     GameSystemState gameSystem; // flags/timers/autoload backing GameSystem.* -- see core/game_system_state.h
     VideoState video; // scalar state backing Video.* -- see core/video_state.h
     std::function<void(const char*, const char*)> showMessage;
+    std::function<void()> resetSimulationClock;
     bool quitRequested = false; // set by GameSystem.quit()
 };
 

@@ -1,4 +1,5 @@
 #include "gmThread.h"
+#include "gmIncGC.h"
 #include "process_handle_bindings.h"
 #include "gamemonkeyscript_bindings.h"
 #include "gmTableObject.h"
@@ -26,6 +27,40 @@
 namespace {
 
 gmType g_shaderType = -1;
+gmType g_groundProcessType = -1;
+struct GroundProcessHandle { int id; gmTableObject* storage; };
+GroundProcessHandle* GetGroundHandle(const gmVariable& value) {
+    return g_groundProcessType >= 0
+        ? static_cast<GroundProcessHandle*>(value.GetUserSafe(g_groundProcessType)) : nullptr;
+}
+void GM_CDECL GroundProcessGet(gmThread* thread, gmVariable* args) {
+    auto* handle = GetGroundHandle(args[0]);
+    if (!handle) { args[0] = gmVariable::s_null; return; }
+    gmVariable result = handle->storage->Get(args[1]);
+    if (result.IsNull()) {
+        Process* process = GetEngineContext().processManager->Get(handle->id);
+        gmTableObject* behavior = process ? process->table.GetTableObjectSafe() : nullptr;
+        if (behavior) result = behavior->Get(args[1]);
+    }
+    args[0] = result;
+}
+void GM_CDECL GroundProcessSet(gmThread* thread, gmVariable* args) {
+    auto* handle = GetGroundHandle(args[0]);
+    if (!handle) return;
+    Process* process = GetEngineContext().processManager->Get(handle->id);
+    gmTableObject* behavior = process ? process->table.GetTableObjectSafe() : nullptr;
+    (behavior ? behavior : handle->storage)->Set(thread->GetMachine(), args[2], args[1]);
+}
+bool GM_CDECL GroundProcessTrace(gmMachine*, gmUserObject* object, gmGarbageCollector* gc, int, int& work) {
+    auto* handle = static_cast<GroundProcessHandle*>(object->m_user);
+    gc->GetNextObject(handle->storage);
+    ++work;
+    return true;
+}
+void GM_CDECL GroundProcessDestroy(gmMachine*, gmUserObject* object) {
+    delete static_cast<GroundProcessHandle*>(object->m_user);
+}
+
 struct ShaderHandleData {
     int processId;
     int shaderId;
@@ -96,7 +131,10 @@ gmFunctionEntry s_shaderLib[] = {
     {"getFragmentShaderParamIndex", gmf_shader_getFragmentShaderParamIndex, nullptr},
 };
 
-gmTableObject* ThisHandleTable(gmThread* a_thread) { return a_thread->ThisTable(); }
+gmTableObject* ThisHandleTable(gmThread* thread) {
+    if (auto* handle = GetGroundHandle(*thread->GetThis())) return handle->storage;
+    return thread->ThisTable();
+}
 
 // Every method re-looks-up the Process by id rather than capturing a
 // pointer -- see header comment. Returns nullptr (and raises a GM
@@ -231,6 +269,26 @@ int GM_CDECL gmf_process_setRefreshDrawListsOnChange(gmThread* a_thread) {
         a_thread->Param(0).m_value.m_int != 0;
     return GM_OK;
 }
+
+// EntityRegistration owns a boolean initialized to true at offset +0x1b8.
+int GM_CDECL gmf_registration_isAnimating(gmThread* thread) {
+    gmTableObject* self = ThisHandleTable(thread);
+    Process* process = self ? LookupProcess(thread, self) : nullptr;
+    if (!process) return GM_EXCEPTION;
+    thread->PushInt(process->groundIsAnimating ? 1 : 0);
+    return GM_OK;
+}
+
+int GM_CDECL gmf_registration_setIsAnimating(gmThread* thread) {
+    gmTableObject* self = ThisHandleTable(thread);
+    Process* process = self ? LookupProcess(thread, self) : nullptr;
+    if (!process || thread->GetNumParams() < 1) return GM_EXCEPTION;
+    process->groundIsAnimating = thread->Param(0).m_value.m_int != 0;
+    return GM_OK;
+}
+
+// The PS3 implementation returns without touching the ground registrations.
+int GM_CDECL gmf_registration_registerGrounds(gmThread*) { return GM_OK; }
 
 int GM_CDECL gmf_process_setupDrawLists(gmThread* a_thread) {
     (void)a_thread;
@@ -783,11 +841,9 @@ int GM_CDECL gmf_setAsPauseProcess(gmThread* a_thread) {
         exemptId = selfProc->id;
     } else if (a_thread->GetNumParams() >= 2) {
         gmVariable procVar = a_thread->Param(1);
-        if (procVar.m_type == GM_TABLE) {
-            gmTableObject* procTable = (gmTableObject*)a_thread->GetMachine()->GetObject(procVar.m_value.m_ref);
-            gmVariable idVar = procTable ? procTable->Get(a_thread->GetMachine(), "__id") : gmVariable(GM_NULL, 0);
-            if (idVar.m_type == GM_INT) exemptId = idVar.m_value.m_int;
-        }
+        gmTableObject* procTable = ProcessHandleStorage(procVar);
+        gmVariable idVar = procTable ? procTable->Get(a_thread->GetMachine(), "__id") : gmVariable(GM_NULL, 0);
+        if (idVar.m_type == GM_INT) exemptId = idVar.m_value.m_int;
     } else {
         for (int i = 0; i < pm.GetCount(); ++i) {
             Process* p = pm.GetByIndex(i);
@@ -836,7 +892,8 @@ bool IsNoteGotCircleShaderHandle(gmMachine& a_machine, const gmVariable& value) 
     return object && object->m_user && static_cast<ShaderHandleData*>(object->m_user)->isNoteGotCircle;
 }
 
-void InjectProcessHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int a_processId) {
+void InjectProcessHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int a_processId,
+                                bool a_nativeHandle) {
     a_table->Set(&a_machine, "__id", gmVariable((gmint)a_processId));
     auto setNativeIfMissing = [&](const char* name, gmCFunction function) {
         if (a_table->Get(&a_machine, name).m_type != GM_FUNCTION) {
@@ -850,6 +907,11 @@ void InjectProcessHandleMethods(gmMachine& a_machine, gmTableObject* a_table, in
         setNativeIfMissing("getShader", gmf_process_getShader);
         setNativeIfMissing("getNumCellsX", gmf_getNumCellsX);
         setNativeIfMissing("getNumCellsY", gmf_getNumCellsY);
+    }
+    if (a_nativeHandle && shaderOwner && shaderOwner->name == "Platformer_GroundProcessNEW") {
+        setNativeIfMissing("isAnimating", gmf_registration_isAnimating);
+        setNativeIfMissing("setIsAnimating", gmf_registration_setIsAnimating);
+        setNativeIfMissing("registerGrounds", gmf_registration_registerGrounds);
     }
     if (shaderOwner && shaderOwner->name == "Platformer_ScaleOfTheWorld") {
         setNativeIfMissing("getCurrentTransposeIndex", gmf_music_currentTranspose);
@@ -937,6 +999,10 @@ void InjectProcessHandleMethods(gmMachine& a_machine, gmTableObject* a_table, in
 }
 
 void RegisterProcessHandleBindings(gmMachine& a_machine) {
+    g_groundProcessType = a_machine.CreateUserType("PLATFORMER_GROUNDPROCESSNEW");
+    a_machine.RegisterUserCallbacks(g_groundProcessType, GroundProcessTrace, GroundProcessDestroy);
+    a_machine.RegisterTypeOperator(g_groundProcessType, O_GETDOT, nullptr, GroundProcessGet);
+    a_machine.RegisterTypeOperator(g_groundProcessType, O_SETDOT, nullptr, GroundProcessSet);
     g_shaderType = a_machine.CreateUserType("SHADER");
     a_machine.RegisterTypeLibrary(g_shaderType, s_shaderLib,
         sizeof(s_shaderLib) / sizeof(s_shaderLib[0]));
@@ -949,7 +1015,15 @@ void RegisterProcessHandleBindings(gmMachine& a_machine) {
     a_machine.RegisterLibraryFunction("setAsPauseProcess", gmf_setAsPauseProcess, "GameSystem");
 }
 
+gmTableObject* ProcessHandleStorage(const gmVariable& value) {
+    if (auto* handle = GetGroundHandle(value)) return handle->storage;
+    return value.GetTableObjectSafe();
+}
+
 gmVariable CreateProcessHandle(gmMachine& a_machine, int a_processId) {
+    Process* process = GetEngineContext().processManager->Get(a_processId);
+    const bool isGround = process && process->name == "Platformer_GroundProcessNEW";
+    if (isGround && process->groundHandle.m_type != GM_NULL) return process->groundHandle;
     gmTableObject* table = a_machine.AllocTableObject();
     table->SetNativeTypeName("PROCESS");
     InjectProcessHandleMethods(a_machine, table, a_processId);
@@ -958,5 +1032,11 @@ gmVariable CreateProcessHandle(gmMachine& a_machine, int a_processId) {
     // unmarked -- see strict_calls.h's MarkNative), so a missing method here
     // is unambiguously an engine gap.
     StrictCalls::MarkScriptExtensibleNative(a_machine, table);
+    if (isGround) {
+        gmVariable handle(a_machine.AllocUserObject(new GroundProcessHandle{a_processId, table}, g_groundProcessType));
+        process = GetEngineContext().processManager->Get(a_processId);
+        if (process) { process->groundHandle = handle; RootGmVariable(a_machine, handle); }
+        return handle;
+    }
     return gmVariable(table);
 }

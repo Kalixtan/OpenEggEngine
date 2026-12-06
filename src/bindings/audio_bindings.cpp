@@ -1,4 +1,5 @@
 #include "gmThread.h"
+#include "gamemonkeyscript_bindings.h"
 #include "audio_bindings.h"
 #include "audio_filter_mixer.h"
 #include "audio_recorder_signatures.h"
@@ -1452,7 +1453,11 @@ int GM_CDECL gmf_unloadSound(gmThread* a_thread) {
     g_decodedSounds.erase(path);
     return GM_OK;
 }
-int GM_CDECL gmf_unloadAllSounds(gmThread* a_thread) { return GM_OK; }
+int GM_CDECL gmf_unloadAllSounds(gmThread* a_thread) {
+    (void)a_thread;
+    LogDisabledAudioUnload();
+    return GM_OK;
+}
 int GM_CDECL gmf_loadSampleList(gmThread* a_thread) {
     FileHelper* files = GetEngineContext().fileHelper;
     std::string contents;

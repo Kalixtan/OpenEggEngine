@@ -2,6 +2,7 @@
 #include "gmMachine.h"
 
 gmVariable CreateProcessHandle(gmMachine& a_machine, int a_processId);
+gmTableObject* ProcessHandleStorage(const gmVariable& a_value);
 
 // Sets `__id` and fills in missing native methods on the given table -- used
 // both for the `p` handle above and (via process_base_bindings.h's
@@ -9,7 +10,8 @@ gmVariable CreateProcessHandle(gmMachine& a_machine, int a_processId);
 // Script-authored methods already present on the behavior table keep
 // precedence. Real scripts call `.isInited()`/etc directly on that table too,
 // not only through a stored `.Process` handle. See process_base_bindings.h.
-void InjectProcessHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int a_processId);
+void InjectProcessHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int a_processId,
+                                bool a_nativeHandle = true);
 
 // Registers GameSystem.setAsPauseProcess(active, process) onto the existing
 // GameSystem library table. Call after RegisterGameSystemBindings.

@@ -1,4 +1,5 @@
 #include "gmThread.h"
+#include "gmIncGC.h"
 #include "gamesystem_bindings.h"
 #include "../core/engine_context.h"
 #include "../core/process_manager.h"
@@ -245,6 +246,18 @@ int GM_CDECL gmf_processListRef_size(gmThread* a_thread) {
     a_thread->PushInt(it ? (gmint)it->processes.size() : 0);
     return GM_OK;
 }
+bool GM_CDECL ProcessListRefGCTrace(gmMachine* machine, gmUserObject* object,
+                                     gmGarbageCollector* gc, int, int& work) {
+    auto* data = static_cast<ProcessListRefData*>(object->m_user);
+    for (const gmVariable& value : data->processes) {
+        if (!value.IsReference()) continue;
+        if (gmObject* target = machine->GetObject(value.m_value.m_ref)) {
+            gc->GetNextObject(target);
+            ++work;
+        }
+    }
+    return true;
+}
 void GM_CDECL ProcessListRefGCDestruct(gmMachine* machine, gmUserObject* a_object) {
     auto* data = (ProcessListRefData*)a_object->m_user;
     for (const gmVariable& handle : data->ownedHandles) UnrootGmVariable(*machine, handle);
@@ -272,7 +285,10 @@ int GM_CDECL gmf_startNewProcessList(gmThread* a_thread) {
     int id = pm ? pm->StartNewProcessList(name, cleanupPrevious) : -1;
     Process* proc = (id >= 0 && pm) ? pm->Get(id) : nullptr;
 
-    if (proc) a_thread->Push(proc->table); else a_thread->PushNull();
+    if (proc && proc->name == "Platformer_GroundProcessNEW")
+        a_thread->Push(CreateProcessHandle(*a_thread->GetMachine(), proc->id));
+    else if (proc) a_thread->Push(proc->table);
+    else a_thread->PushNull();
     return GM_OK;
 }
 
@@ -377,7 +393,8 @@ int GM_CDECL gmf_runProcess(gmThread* a_thread) {
             }
         }
     }
-    if (proc && proc->nativeOnly) a_thread->Push(CreateProcessHandle(*a_thread->GetMachine(), proc->id));
+    if (proc && (proc->nativeOnly || proc->name == "Platformer_GroundProcessNEW"))
+        a_thread->Push(CreateProcessHandle(*a_thread->GetMachine(), proc->id));
     else if (proc) a_thread->Push(proc->table);
     else a_thread->PushNull();
     return GM_OK;
@@ -412,7 +429,8 @@ int GM_CDECL gmf_getProcess(gmThread* a_thread) {
             proc = pm->Get(p.m_value.m_int);
         }
     }
-    if (proc && proc->nativeOnly) a_thread->Push(CreateProcessHandle(*a_thread->GetMachine(), proc->id));
+    if (proc && (proc->nativeOnly || proc->name == "Platformer_GroundProcessNEW"))
+        a_thread->Push(CreateProcessHandle(*a_thread->GetMachine(), proc->id));
     else if (proc) a_thread->Push(proc->table);
     else a_thread->PushNull();
     return GM_OK;
@@ -421,7 +439,10 @@ int GM_CDECL gmf_getProcess(gmThread* a_thread) {
 int GM_CDECL gmf_getEntityUpdateProcess(gmThread* a_thread) {
     ProcessManager* pm = GetEngineContext().processManager;
     Process* proc = pm ? pm->GetEntityUpdateProcess() : nullptr;
-    if (proc) a_thread->Push(proc->table); else a_thread->PushNull();
+    if (proc && proc->name == "Platformer_GroundProcessNEW")
+        a_thread->Push(CreateProcessHandle(*a_thread->GetMachine(), proc->id));
+    else if (proc) a_thread->Push(proc->table);
+    else a_thread->PushNull();
     return GM_OK;
 }
 
@@ -436,7 +457,9 @@ int GM_CDECL gmf_getAllProcesses(gmThread* a_thread) {
         int n = pm->GetCount();
         for (int i = 0; i < n; ++i) {
             Process* p = pm->GetByIndex(i);
-            if (p && p->nativeOnly) {
+            if (p && p->name == "Platformer_GroundProcessNEW") {
+                it->processes.push_back(CreateProcessHandle(*a_thread->GetMachine(), p->id));
+            } else if (p && p->nativeOnly) {
                 gmVariable handle = CreateProcessHandle(*a_thread->GetMachine(), p->id);
                 RootGmVariable(*a_thread->GetMachine(), handle);
                 it->ownedHandles.push_back(handle);
@@ -464,7 +487,8 @@ int GM_CDECL gmf_getProcessByIndex(gmThread* a_thread) {
     const gmint index = a_thread->Param(0).m_value.m_int;
     ProcessManager* pm = GetEngineContext().processManager;
     Process* p = pm ? pm->GetByIndex(index) : nullptr;
-    if (p && p->nativeOnly) a_thread->Push(CreateProcessHandle(*a_thread->GetMachine(), p->id));
+    if (p && (p->nativeOnly || p->name == "Platformer_GroundProcessNEW"))
+        a_thread->Push(CreateProcessHandle(*a_thread->GetMachine(), p->id));
     else if (p) a_thread->Push(p->table);
     else a_thread->PushNull();
     return GM_OK;
@@ -510,8 +534,10 @@ int GM_CDECL gmf_setShouldPauseOnTaskSwitch(gmThread* a_thread) {
 
 int GM_CDECL gmf_resetSimulationTimer(gmThread* a_thread) {
     (void)a_thread;
-    // Retail also resets two native wall clocks and private accumulators.
-    // The script-visible play timer is separate and is not reset here.
+    // Retail resets the frame clock and a separate sequencer clock.
+    // The script-visible play timer is not reset here.
+    if (GetEngineContext().resetSimulationClock)
+        GetEngineContext().resetSimulationClock();
     ResetSequencerStepTimers();
     return GM_OK;
 }
@@ -627,24 +653,15 @@ int GM_CDECL gmf_setSimulationSpeed(gmThread* a_thread) {
 
 
 int GM_CDECL gmf_TemporaryStorageCopy(gmThread* a_thread) {
-    gmTableObject* thisTable = a_thread->ThisTable();
-    if (!thisTable) return GM_EXCEPTION;
-    GetEngineContext().gameSystem.temporaryStorage = *a_thread->GetThis();
+    (void)a_thread;
+    // The PS3 binding copies an empty payload regardless of script arguments.
     return GM_OK;
 }
 
 int GM_CDECL gmf_TemporaryStoragePaste(gmThread* a_thread) {
-    GameSystemState& state = GetEngineContext().gameSystem;
-    if (state.temporaryStorage.m_type != GM_TABLE) return GM_EXCEPTION;
-    gmTableObject* dst = a_thread->ThisTable();
-    gmTableObject* src = (gmTableObject*)a_thread->GetMachine()->GetObject(state.temporaryStorage.m_value.m_ref);
-    if (!dst || !src) return GM_EXCEPTION;
-    // Shallow copy every key from the clipboard table onto `this`.
-    gmTableIterator it;
-    for (gmTableNode* node = src->GetFirst(it); !src->IsNull(it); node = src->GetNext(it)) {
-        dst->Set(a_thread->GetMachine(), node->m_key, node->m_value);
-    }
-    return GM_OK;
+    (void)a_thread;
+    // The PS3 helper rejects an empty payload; the wrapper returns an exception.
+    return GM_EXCEPTION;
 }
 
 
@@ -838,7 +855,7 @@ void RegisterGameSystemBindings(gmMachine& a_machine) {
     g_processListRefType = a_machine.CreateUserType("PROCESSLISTREFCONTAINER");
     a_machine.RegisterTypeLibrary(g_processListRefType, s_processListRefLib,
                                   sizeof(s_processListRefLib) / sizeof(s_processListRefLib[0]));
-    a_machine.RegisterUserCallbacks(g_processListRefType, nullptr, ProcessListRefGCDestruct, nullptr);
+    a_machine.RegisterUserCallbacks(g_processListRefType, ProcessListRefGCTrace, ProcessListRefGCDestruct, nullptr);
     a_machine.RegisterLibrary(s_gameSystemLib, sizeof(s_gameSystemLib) / sizeof(s_gameSystemLib[0]), "GameSystem");
     a_machine.RegisterLibraryFunction("DumpObject", gmf_DumpObject);
     a_machine.RegisterLibraryFunction("ClearTable", gmf_ClearTable);

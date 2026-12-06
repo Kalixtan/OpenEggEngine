@@ -12,6 +12,7 @@ void LogGameMonkeyScriptCompilationError(gmMachine& machine, const std::string& 
 void LogMissingScript(const std::string& path, bool fileMissing = false);
 void LogMissingShaderParameter(const std::string& name);
 void LogEntityCreationFailure(const std::string& name);
+void LogDisabledAudioUnload();
 bool LogProcessRuntimeException(gmMachine& machine, const std::string& path, const gmLog::Marker& marker,
                                 const std::string& globalFunction = {}, bool globalScope = false,
                                 bool includePending = false);

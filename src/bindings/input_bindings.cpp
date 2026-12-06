@@ -12,6 +12,7 @@
 #include <cctype>
 #include <cmath>
 #include <limits>
+#include <cstdio>
 
 // Frontend-neutral input bindings. Keyboard usage codes and logical pad
 // buttons are translated by the active platform frontend.
@@ -447,6 +448,35 @@ int GM_CDECL gmf_getMousePosVec(gmThread* a_thread) {
 }
 int GM_CDECL gmf_getMousePos(gmThread* a_thread) { return gmf_getMousePosVec(a_thread); }
 
+int GM_CDECL gmf_setMousePos(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(2);
+    auto number = [](const gmVariable& value) {
+        return value.m_type == GM_FLOAT ? value.m_value.m_float
+                                        : static_cast<float>(value.m_value.m_int);
+    };
+    const float x = number(a_thread->Param(0));
+    const float y = number(a_thread->Param(1));
+    Renderer* renderer = GetEngineContext().renderer;
+    if (!renderer || !g_frontend || !std::isfinite(x) || !std::isfinite(y)) return GM_OK;
+    const int width = renderer->GetWidth(), height = renderer->GetHeight();
+    if (width <= 0 || height <= 0) return GM_OK;
+    const int px = static_cast<int>(std::clamp(x, 0.0f, 1.0f) * (width - 1));
+    const int py = static_cast<int>(std::clamp(y, 0.0f, 1.0f) * (height - 1));
+    Frontend().SetMousePosition(px, py);
+    if (g_virtualMouseValid) { g_virtualMouseX = px; g_virtualMouseY = py; }
+    return GM_OK;
+}
+
+int GM_CDECL gmf_setLightBar(gmThread* a_thread) {
+    GM_CHECK_NUM_PARAMS(4);
+    std::fprintf(stderr, "TODO: Input.setLightBar controller=%d rgb=(%u,%u,%u)\n",
+        a_thread->Param(0).m_value.m_int,
+        static_cast<unsigned>(a_thread->Param(1).m_value.m_int) & 0xffu,
+        static_cast<unsigned>(a_thread->Param(2).m_value.m_int) & 0xffu,
+        static_cast<unsigned>(a_thread->Param(3).m_value.m_int) & 0xffu);
+    return GM_OK;
+}
+
 int GM_CDECL gmf_KEYCODE_GetAscii(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
     GM_INT_PARAM(code, 0, 0);
@@ -539,9 +569,9 @@ gmFunctionEntry s_inputLib[] = {
     {"getMousePosX", gmf_getMousePosX, nullptr},
     {"getMousePosY", gmf_getMousePosY, nullptr},
     // The tested PS3 backend leaves the mouse position unchanged.
-    {"setMousePos", gmf_noop, nullptr},
+    {"setMousePos", gmf_setMousePos, nullptr},
     // The tested PS3 call has no observable light-bar effect.
-    {"setLightBar", gmf_noop, nullptr},
+    {"setLightBar", gmf_setLightBar, nullptr},
     {"translateString", gmf_translateString, nullptr},
     {"getFrontTouchCount", gmf_zeroInt, nullptr},
     {"getBackTouchCount", gmf_zeroInt, nullptr},

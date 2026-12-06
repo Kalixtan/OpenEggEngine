@@ -155,6 +155,26 @@ int ProcessManager::RunProcess(const std::string& a_name, bool a_replaceExisting
 }
 
 int ProcessManager::CreateProcess(const std::string& a_name, bool a_keepMissing) {
+    // Retail creates this registered process natively, without invoking a
+    // same-named GameMonkey factory. Its exposed script table starts empty.
+    if (a_name == "Platformer_GroundProcessNEW") {
+        Process process;
+        process.id = static_cast<int>(AllocateRetailObjectId());
+        process.name = a_name;
+        process.nativeOnly = true;
+        process.scriptCallbacksDisabled = true;
+        process.constructed = true;
+        process.activationGeneration = m_dispatchGeneration + 1;
+        process.fireThickness = 0.061f;
+        process.table = gmVariable(m_machine.AllocTableObject());
+        RootGmVariable(m_machine, process.table);
+        const int id = process.id;
+        m_processes.push_back(std::move(process));
+        gmVariable handle = CreateProcessHandle(m_machine, id);
+        if (Process* current = Get(id))
+            current->table.GetTableObjectSafe()->Set(&m_machine, "Process", handle);
+        return id;
+    }
     const gmLog::Marker factoryMarker = m_machine.GetLog().GetMarker();
     gmVariable globalFunc = m_machine.GetGlobals()->Get(&m_machine, a_name.c_str());
     std::string loadedPath;
@@ -204,6 +224,7 @@ int ProcessManager::CreateProcess(const std::string& a_name, bool a_keepMissing)
     auto discardReservation = [this, id]() {
         for (auto it = m_processes.begin(); it != m_processes.end(); ++it) {
             if (it->id == id) {
+                UnrootGmVariable(m_machine, it->groundHandle);
                 m_processes.erase(it);
                 return;
             }
@@ -471,6 +492,7 @@ void ProcessManager::ResetProcessList() {
     m_pauseDispatchPaused = false;
     for (const Process& proc : retired) {
         UnrootGmVariable(m_machine, proc.table);
+        UnrootGmVariable(m_machine, proc.groundHandle);
         UnrootGmVariable(m_machine, proc.preDrawList);
         UnrootGmVariable(m_machine, proc.postDrawList);
     }
@@ -508,6 +530,7 @@ void ProcessManager::DestroyProcess(int a_id) {
     for (auto it = m_processes.begin(); it != m_processes.end(); ++it) {
         if (it->id != a_id) continue;
         UnrootGmVariable(m_machine, it->table);
+        UnrootGmVariable(m_machine, it->groundHandle);
         UnrootGmVariable(m_machine, it->preDrawList);
         UnrootGmVariable(m_machine, it->postDrawList);
         m_processes.erase(it);

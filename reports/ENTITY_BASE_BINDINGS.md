@@ -1,5 +1,12 @@
 # Entity and EntityBase bindings
 
+The PS3 `freeze` wrapper at `0x9a6d8` calls `0xc0a18`. That function removes
+eligible physics and update registrations, removes owned animations from their
+manager, and resets each physics body's motion and sleep state. The entity
+creation path at `0xc3334` selects raw or named construction, reports failed
+factories and queues successful objects. These paths were retraced in Ghidra;
+the edge cases below remain open.
+
 The mixer ID and channel ID queries return sorted integer-list snapshots. A
 channel query for an unknown mixer creates an empty mixer; retrieving mixer
 parameters also creates a missing mixer and channel. Clearing the mixer leaves
@@ -42,6 +49,14 @@ Freeze comparisons match retail for multiple bodies, fixed-rotation velocity,
 repeated freezes, drawing, update removal during an entity callback, and owned
 animation pause/resume. Other manager interactions remain on the missing list
 pending further tests.
+
+On 17 December 2026, the existing freeze and factory comparisons were rerun:
+seven freeze suites and four factory suites matched their saved PS3 readings.
+The separate no-physics probe could not complete on retail: raw-entity freeze
+completed, then the authored entity faulted reading `0x68742f7a`. Its partial
+capture is retained for investigation; it is not counted as a passing test.
+An additional PS3 comparison matched five update-count readings for freezing
+before enable, disabling after freeze, and resuming via `setIsEnabled`.
 
 The PS3 registers no `setDoesRotationResponse` method on either physics type.
 OpenEgg now leaves it unbound, and strict mode accepts that known retail null

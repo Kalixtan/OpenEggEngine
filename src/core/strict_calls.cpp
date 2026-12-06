@@ -292,6 +292,13 @@ void OnNullCall(gmThread* a_thread, const char* a_symbol) {
     // never seen its name. Otherwise precisely the newly discovered gaps
     // this trap is intended to expose pass through silently.
     bool receiverIsNativeUser = receiver.m_type >= GM_USER;
+    if (receiverIsNativeUser) {
+        const char* type = a_thread->GetMachine()->GetTypeName(receiver.m_type);
+        if (type && std::strcmp(type, "PLATFORMER_GROUNDPROCESSNEW") == 0 &&
+            !IsRetailProcessMethod(a_symbol) &&
+            !FindRetailSymbol(std::string("EntityRegistration.") + a_symbol))
+            return;
+    }
 
     // A plain script table may use the same method name as an unrelated
     // native class. CampaignScreenBase's widgets, for example, call an

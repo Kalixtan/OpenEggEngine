@@ -32,11 +32,21 @@ struct TextureResourceLease {
     unsigned int handle = 0;
     int area = 1;
     std::string path;
+    bool retired = false;
 
     ~TextureResourceLease() {
         if (renderer && handle != 0) renderer->UnloadTexture(handle);
     }
 };
+
+unsigned int LiveTextureHandle(const TextureHandleData* texture) {
+    if (!texture) return 0;
+    if (texture->resourceLease) {
+        const auto lease = std::static_pointer_cast<TextureResourceLease>(texture->resourceLease);
+        if (!lease->handle) return 0;
+    }
+    return texture->handle;
+}
 
 std::unordered_map<std::string, std::weak_ptr<TextureResourceLease>>& TextureResources() {
     static std::unordered_map<std::string, std::weak_ptr<TextureResourceLease>> resources;
@@ -93,13 +103,14 @@ TextureHandleData* ThisTexture(gmThread* a_thread) {
 int GM_CDECL gmf_getDimensions(gmThread* a_thread) {
     TextureHandleData* t = ThisTexture(a_thread);
     if (!t) return GM_EXCEPTION;
+    const unsigned int handle = LiveTextureHandle(t);
     if (t->handle == 0 && !t->palette) {
         a_thread->PushNull();
         return GM_OK;
     }
     int w = 0, h = 0;
     if (t->handle != 0)
-        GetEngineContext().renderer->GetTextureDimensions(t->handle, w, h);
+        GetEngineContext().renderer->GetTextureDimensions(handle, w, h);
     else {
         w = t->nativeWidth;
         h = t->nativeHeight;
@@ -112,9 +123,10 @@ int GM_CDECL gmf_getDimensions(gmThread* a_thread) {
 
 int GM_CDECL gmf_isValid(gmThread* a_thread) {
     TextureHandleData* t = ThisTexture(a_thread); if (!t) return GM_EXCEPTION;
+    const unsigned int handle = LiveTextureHandle(t);
     int w = 0, h = 0;
-    GetEngineContext().renderer->GetTextureDimensions(t->handle, w, h);
-    a_thread->PushInt((t->handle != 0 && (w > 0 || h > 0)) ? 1 : 0);
+    GetEngineContext().renderer->GetTextureDimensions(handle, w, h);
+    a_thread->PushInt((handle != 0 && (w > 0 || h > 0)) ? 1 : 0);
     return GM_OK;
 }
 
@@ -468,6 +480,18 @@ std::size_t PurgeUnusedManagedTextureResources() {
     return purged;
 }
 
+void UnloadAllManagedTextureResources() {
+    auto& resources = TextureResources();
+    for (auto& entry : resources) {
+        if (auto lease = entry.second.lock()) {
+            lease->retired = true;
+            if (lease->renderer) lease->renderer->DetachTexturePath(lease->handle);
+        }
+    }
+    resources.clear();
+    ManagedTextureResources().clear();
+}
+
 void ReleaseTextureResourceLeases(Renderer& a_renderer) {
     // Texture leases may outlive the VM and are held in function-static
     // registries. Disconnect them while Renderer is still alive so static
@@ -511,6 +535,11 @@ bool UnloadTextureResourceByHandle(gmMachine& a_machine, const gmVariable& a_val
                                    int a_area) {
     auto lease = TextureLeaseFor(a_machine, a_value);
     if (!lease || lease->area != a_area) return false;
+    if (lease->retired) {
+        if (lease->renderer && lease->handle) lease->renderer->UnloadTexture(lease->handle);
+        lease->handle = 0;
+        return false;
+    }
     auto& resources = TextureResources();
     const std::string key = TextureResourceKey(lease->area, lease->path);
     auto found = resources.find(key);
@@ -535,7 +564,7 @@ std::size_t GetLiveTextureResourceCount() {
 
 unsigned int ResolveTextureHandle(gmMachine& a_machine, const gmVariable& a_var) {
     if (a_var.m_type == g_textureType) {
-        return ((TextureHandleData*)((gmUserObject*)a_machine.GetObject(a_var.m_value.m_ref))->m_user)->handle;
+        return LiveTextureHandle((TextureHandleData*)((gmUserObject*)a_machine.GetObject(a_var.m_value.m_ref))->m_user);
     }
     if (a_var.m_type == GM_INT) return (unsigned int)a_var.m_value.m_int;
     return 0;

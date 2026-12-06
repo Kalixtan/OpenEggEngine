@@ -95,6 +95,7 @@ public:
     virtual bool IsKeyDown(int keyCode) const = 0;
     virtual bool IsMouseButtonDown(int buttonCode) const = 0;
     virtual void MousePosition(int& x, int& y) const = 0;
+    virtual void SetMousePosition(int x, int y) = 0;
     virtual void RefreshControllers() = 0;
     virtual int ControllerIndexForInstance(int instance) = 0;
     virtual bool IsControllerPresent(int index) = 0;

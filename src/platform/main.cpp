@@ -485,6 +485,10 @@ int main(int argc, char** argv) {
     uint32_t lastTicks = hostFrontend->Milliseconds();
     const uint64_t performanceFrequency = hostFrontend->PerformanceFrequency();
     uint64_t lastPerformanceCounter = hostFrontend->PerformanceCounter();
+    GetEngineContext().resetSimulationClock = [&]() {
+        lastTicks = hostFrontend->Milliseconds();
+        lastPerformanceCounter = hostFrontend->PerformanceCounter();
+    };
     unsigned int simulationTickCount = 0;
     InputRepeat inputRepeat;
     float simulationAccumulatorMs = 0.0f;
@@ -885,6 +889,7 @@ int main(int argc, char** argv) {
         if (harness.QuitRequested()) running = false;
     }
 
+    GetEngineContext().resetSimulationClock = {};
     ShutdownSaveDataRequests();
     if (trace) fprintf(trace, "[TRACE] shutting down renderer\n"), fflush(trace);
     ShutdownAudioOutput();

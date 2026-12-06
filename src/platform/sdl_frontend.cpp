@@ -480,6 +480,9 @@ bool SdlFrontend::IsMouseButtonDown(int buttonCode) const {
 }
 
 void SdlFrontend::MousePosition(int& x, int& y) const { SDL_GetMouseState(&x, &y); }
+void SdlFrontend::SetMousePosition(int x, int y) {
+    if (m_window) SDL_WarpMouseInWindow(m_window, x, y);
+}
 
 void SdlFrontend::RefreshControllers() {
     if (!m_controllerSubsystemInitialized) {

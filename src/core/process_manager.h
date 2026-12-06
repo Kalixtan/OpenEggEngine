@@ -56,6 +56,7 @@ struct Process {
     // constructor's pre-script default is still being checked against PPC.
     float fireThickness = 0.0f;
     bool refreshGroundDrawListsOnChange = false;
+    bool groundIsAnimating = true;
     // EntityRegistration owns TriangleLfo members at +0xbc (amplitude) and
     // +0xdc (colour); keep their phase, direction, and rate scalar here.
     float fireAmplitudePhase = 0.0f;
@@ -65,6 +66,7 @@ struct Process {
     float fireColourRate = 1.0f;
     float fireColourScale = 2.0f / 600.0f;
     gmVariable table; // GM_TABLE -- the object returned by e.g. Main(p)
+    gmVariable groundHandle = gmVariable::s_null;
 
     // constructor() has run and `table` is safe for the caller to reach
     // into (e.g. call .configure(...) on it) -- true as soon as

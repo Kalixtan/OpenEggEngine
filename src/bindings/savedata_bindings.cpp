@@ -5,6 +5,7 @@
 #include "../render/renderer.h"
 #include "gmStringObject.h"
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdint>
 #include <filesystem>
@@ -91,7 +92,12 @@ struct WorkerResult {
 };
 std::optional<WorkerResult> g_workerResult;
 bool g_workerComplete = false;
+bool g_workerActive = false;
 std::uint64_t g_batchGeneration = 0;
+bool g_noSpaceDialogPending = false;
+bool g_noSpaceDialogShown = false;
+gmint g_noSpaceRequestedBytes = 0;
+std::atomic<bool> g_abortRequested{false};
 
 void Enqueue(const TicketRef& ticket) {
     ticket->flags = 0;
@@ -129,7 +135,7 @@ void MergeCompletedRequestLocked() {
         g_queue[i].deleteTarget = result.queue[i].deleteTarget;
     }
     g_mediaBytes = result.mediaBytes;
-    g_managerStatus = result.managerStatus;
+    g_managerStatus = g_abortRequested.load() ? 0x40 : result.managerStatus;
     g_workerResult.reset();
     g_workerComplete = false;
     g_batch = BatchState::Finished;
@@ -187,6 +193,7 @@ int GM_CDECL gmf_SAVEDATA_doRequest(gmThread* a_thread) {
         g_batch = BatchState::Finished;
     } else {
         g_batch = BatchState::Submitted;
+        g_abortRequested.store(false);
         g_workerResult.reset();
         g_workerComplete = false;
         const auto generation = ++g_batchGeneration;
@@ -198,9 +205,14 @@ int GM_CDECL gmf_SAVEDATA_doRequest(gmThread* a_thread) {
             }
             g_requestWorker = std::thread([snapshot = std::move(snapshot), stopOnError,
                                            skipSpaceCheck, generation]() mutable {
+                {
+                    std::lock_guard<std::mutex> workerLock(g_requestMutex);
+                    g_workerActive = true;
+                }
                 WorkerResult result = ExecuteSaveDataBatch(std::move(snapshot), stopOnError,
                                                            skipSpaceCheck, generation);
                 std::lock_guard<std::mutex> workerLock(g_requestMutex);
+                g_workerActive = false;
                 if (g_batch == BatchState::Submitted && generation == g_batchGeneration) {
                     g_workerResult.emplace(std::move(result));
                     g_workerComplete = true;
@@ -271,6 +283,8 @@ int GM_CDECL gmf_SAVEDATA_clearRequest(gmThread* a_thread) {
 
 int GM_CDECL gmf_SAVEDATA_abortLoad(gmThread* a_thread) {
     (void)a_thread;
+    std::lock_guard<std::mutex> lock(g_requestMutex);
+    if (g_batch == BatchState::Submitted && g_workerActive) g_abortRequested.store(true);
     return GM_OK;
 }
 
@@ -478,7 +492,15 @@ int GM_CDECL gmf_SAVEDATA_resetLastRequests(gmThread*) {
 }
 
 int GM_CDECL gmf_SAVEDATA_showNoSpaceOnMediaDialog(gmThread* a_thread) {
-    (void)a_thread;
+    {
+        std::lock_guard<std::mutex> lock(g_requestMutex);
+        if (!g_noSpaceDialogShown) {
+            g_noSpaceDialogShown = true;
+            g_noSpaceRequestedBytes = a_thread->GetNumParams() ? a_thread->Param(0).m_value.m_int : 0;
+            g_noSpaceDialogPending = true;
+        }
+    }
+    a_thread->PushInt(1);
     return GM_OK;
 }
 int GM_CDECL gmf_SAVEDATA_showOsMsgDialog(gmThread* a_thread) {
@@ -495,6 +517,7 @@ int GM_CDECL gmf_Dialog_SaveDialogUsrMsg(gmThread* a_thread) {
 bool SubmitWrites(std::vector<QueueEntry>& queue, bool stopOnError,
                   std::uint32_t& mediaBytes) {
     for (const auto& entry : queue) {
+        if (g_abortRequested.load()) break;
         auto& ticket = *entry.ticket;
         if (ticket.flags & Error) {
             if (stopOnError) break;
@@ -516,6 +539,7 @@ void SubmitReads(std::vector<QueueEntry>& queue) {
     // file. A missing or oversized load before that cursor remains unfinished.
     auto first = queue.end();
     for (auto it = queue.begin(); it != queue.end(); ++it) {
+        if (g_abortRequested.load()) break;
         auto& ticket = *it->ticket;
         if (ticket.type == RequestType::Write) continue;
         if (ticket.type == RequestType::OSFreeSpace) {
@@ -544,6 +568,7 @@ void SubmitReads(std::vector<QueueEntry>& queue) {
         }
     }
     for (auto it = first; it != queue.end(); ++it) {
+        if (g_abortRequested.load()) break;
         auto& ticket = *it->ticket;
         ticket.flags |= Visited;
         if (ticket.flags & Error) continue;
@@ -586,6 +611,7 @@ WorkerResult ExecuteSaveDataBatch(std::vector<QueueEntry> queue,
         if (writes) result.mediaBytes = AvailableSaveBytes();
         SubmitReads(result.queue);
     }
+    if (g_abortRequested.load()) result.managerStatus = 0x40;
     for (const auto& entry : result.queue) {
         auto& flags = entry.ticket->flags;
         if (flags & Visited) flags = (flags & ~Visited) | Done;
@@ -597,12 +623,27 @@ WorkerResult ExecuteSaveDataBatch(std::vector<QueueEntry> queue,
 
 void ServiceSaveDataRequests() {
     bool finished;
+    bool showNoSpaceDialog;
+    gmint requestedBytes;
     {
         std::lock_guard<std::mutex> lock(g_requestMutex);
         MergeCompletedRequestLocked();
         finished = g_batch == BatchState::Finished;
+        showNoSpaceDialog = g_noSpaceDialogPending;
+        requestedBytes = g_noSpaceRequestedBytes;
+        g_noSpaceDialogPending = false;
     }
     if (finished) JoinRequestWorker();
+    if (showNoSpaceDialog) {
+        auto& showMessage = GetEngineContext().showMessage;
+        char message[160];
+        if (requestedBytes > 0)
+            std::snprintf(message, sizeof(message), "There is not enough free space to save the game.\nSpace needed: %d KiB.", requestedBytes / 1024);
+        else
+            std::snprintf(message, sizeof(message), "There is not enough free space to save the game.");
+        if (showMessage) showMessage("Not enough space", message);
+        else std::fprintf(stderr, "Save data: not enough free space. %s\n", message);
+    }
 }
 
 void ShutdownSaveDataRequests() {

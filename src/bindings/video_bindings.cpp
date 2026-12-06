@@ -651,7 +651,11 @@ int GM_CDECL gmf_unloadTexture(gmThread* a_thread) {
     return GM_OK;
 }
 
-int GM_CDECL gmf_unloadAllTextures(gmThread* a_thread) { (void)a_thread; return GM_OK; }
+int GM_CDECL gmf_unloadAllTextures(gmThread* a_thread) {
+    (void)a_thread;
+    UnloadAllManagedTextureResources();
+    return GM_OK;
+}
 
 int GM_CDECL gmf_getSubTexture(gmThread* a_thread) {
     // No texture-atlas sub-rect tracking -- returns the same handle back,
@@ -1012,7 +1016,7 @@ void UpdateVideoTextureMaintenance() {
 }
 
 void InjectProcessBaseMethods(gmMachine& a_machine, gmTableObject* a_table, int a_processId) {
-    InjectProcessHandleMethods(a_machine, a_table, a_processId);
+    InjectProcessHandleMethods(a_machine, a_table, a_processId, false);
     if (a_table->Get(&a_machine, "notifyEvent").m_type != GM_FUNCTION) {
         a_table->Set(&a_machine, "notifyEvent", gmVariable(a_machine.AllocFunctionObject(gmf_defaultNotifyEvent)));
     }
