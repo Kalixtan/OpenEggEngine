@@ -309,3 +309,12 @@ waveforms, asynchronous playback timing, or every pause condition.
 | `Audio.setVoiceGateTime` | Audio.setVoiceGateTime.afterTwentyTicks | `1` | `1` | PASS |
 | `Audio.setVoiceGateTime` | Audio.setVoiceGateTime.afterSixtyTicks | `1` | `1` | PASS |
 | `Audio.setVoiceGateTime` | Audio.setVoiceGateTime.afterHundredTicks | `1` | `1` | PASS |
+
+A headless MP3 stream probe now uses a physical file at the retail stream
+path. Both engines start a voice, but 4/7 memory readings differ: retail
+reports 87,071,344 bytes immediately after playback and 87,063,120 after
+updates; OpenEgg reports 87,106,256 and 87,089,808. Unloading the path does
+not release the retail stream in this capture. A safe allocator hook produced
+the same readings as the unmodified executable. The earlier archive-only
+fixture failed to start a retail voice and is not a valid stream comparison.
+Raw captures and the matching probe are in ignored `networking/agent-work`.

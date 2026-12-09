@@ -2,6 +2,7 @@
 #include "gmMachine.h"
 #include <string>
 
+bool IsSaveDataSafeToExit();
 void ServiceSaveDataRequests();
 void ShutdownSaveDataRequests();
 void RegisterSaveDataBindings(gmMachine& a_machine);

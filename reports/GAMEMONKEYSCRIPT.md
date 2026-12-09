@@ -90,10 +90,10 @@ their complete exported logs and error-file readings now match as well.
 
 `Logger.getOutput` and `getChangeID` use a 512-line native ring on PS3. The
 local ring matches the tested direct writes, multiline wrapping, reset and
-change-count behavior. Automatic engine log producers and the initial change
-count remain incomplete. In the startup probe retail had change ID 3 and
-included audio and splash messages; OpenEgg had change ID 0 and neither
-message. The missing producers should be connected at their actual lifecycle
+change-count behavior. The PS3 constructor starts the change ID at 1; OpenEgg
+now does the same. Automatic engine log producers remain incomplete. In the
+startup probe retail had change ID 3 and included audio and splash messages;
+OpenEgg has change ID 1 and neither message. The missing producers should be connected at their actual lifecycle
 points rather than seeding the logger with startup values.
 The PS3 trace places the audio message after successful FMOD software-channel
 configuration, and the splash message after the native intro completes, before
@@ -370,7 +370,10 @@ The PS3 getter is the only direct byte read of that offset in the scanned
 game-system code; indirect or wider reads have not been ruled out. With no
 setter argument, one retail call continued and set the flag, while OpenEgg
 raises a script error. The retail binding reads an unchecked stack slot in
-that case, so its value is not established as a stable default.
+that case, so its value is not established as a stable default. A further
+probe called it after both zero and one, then called it again: all three
+returned one in two retail runs. This still does not establish the value for
+other stack layouts, so OpenEgg keeps its argument check.
 Seven integer, float, null and extra-argument readings match retail.
 String, table and function arguments also match. For vectors, retail reads
 the raw bits of the first component; zero, negative zero, nonzero X and

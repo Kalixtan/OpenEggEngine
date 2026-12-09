@@ -21,6 +21,8 @@ gmVariable MakeTextureHandle(gmMachine& a_machine, unsigned int a_handle,
                               float a_resizeFactor);
 std::shared_ptr<void> MakeTextureResourceLease(unsigned int a_handle, int a_area,
                                                 const std::string& a_path);
+std::shared_ptr<void> MakeMissingTextureResourceLease(unsigned int a_handle, int a_area,
+                                                       const std::string& a_path);
 // Retain a path-loaded texture as manager-owned until the matching retail
 // unload call releases it. Unlike Video.getTexture, Video.loadTexture does
 // not return a script TEXTURE object.

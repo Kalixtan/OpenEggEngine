@@ -1027,7 +1027,7 @@ void RegisterGameMonkeyScriptBindings(gmMachine& a_machine) {
     g_errorColumn = 0;
     g_loggerBytes.fill(0);
     g_loggerHead = 0;
-    g_loggerChangeId = 0;
+    g_loggerChangeId = 1;
     g_gameHooks = a_machine.AllocTableObject();
     RootGmVariable(a_machine, gmVariable(g_gameHooks));
     g_preDrawErrorPending = false;

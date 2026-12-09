@@ -540,16 +540,18 @@ int PushTextureForScript(gmThread* a_thread, int a_maxParams) {
     auto resolved = ResolveTextureAssetPath(path, area);
     if (!resolved) {
         LogTextureFallbackOnce(area, path, "resource-not-found");
-        a_thread->Push(MakeTextureHandle(*a_thread->GetMachine(),
-                                         EnsureBadTextureFallback()));
+        const unsigned int fallback = EnsureBadTextureFallback();
+        auto lease = MakeMissingTextureResourceLease(fallback, area, path);
+        a_thread->Push(MakeTextureHandle(*a_thread->GetMachine(), fallback, std::move(lease)));
         return GM_OK;
     }
     const std::string cacheKey = std::to_string(area) + ":" + path;
     unsigned int handle = ctx.renderer->LoadTexture(*resolved, cacheKey);
     if (handle == 0) {
         LogTextureFallbackOnce(area, path, "decode-or-upload-failed");
-        a_thread->Push(MakeTextureHandle(*a_thread->GetMachine(),
-                                         EnsureBadTextureFallback()));
+        const unsigned int fallback = EnsureBadTextureFallback();
+        auto lease = MakeMissingTextureResourceLease(fallback, area, path);
+        a_thread->Push(MakeTextureHandle(*a_thread->GetMachine(), fallback, std::move(lease)));
         return GM_OK;
     }
     auto lease = MakeTextureResourceLease(handle, area, path);

@@ -33,6 +33,7 @@ struct TextureResourceLease {
     int area = 1;
     std::string path;
     bool retired = false;
+    bool missing = false;
 
     ~TextureResourceLease() {
         if (renderer && handle != 0) renderer->UnloadTexture(handle);
@@ -124,6 +125,8 @@ int GM_CDECL gmf_getDimensions(gmThread* a_thread) {
 int GM_CDECL gmf_isValid(gmThread* a_thread) {
     TextureHandleData* t = ThisTexture(a_thread); if (!t) return GM_EXCEPTION;
     const unsigned int handle = LiveTextureHandle(t);
+    const auto lease = std::static_pointer_cast<TextureResourceLease>(t->resourceLease);
+    if (lease && lease->missing) { a_thread->PushInt(0); return GM_OK; }
     int w = 0, h = 0;
     GetEngineContext().renderer->GetTextureDimensions(handle, w, h);
     a_thread->PushInt((handle != 0 && (w > 0 || h > 0)) ? 1 : 0);
@@ -453,6 +456,19 @@ std::shared_ptr<void> MakeTextureResourceLease(unsigned int a_handle, int a_area
     return lease;
 }
 
+std::shared_ptr<void> MakeMissingTextureResourceLease(unsigned int a_handle, int a_area,
+                                                       const std::string& a_path) {
+    auto lease = std::static_pointer_cast<TextureResourceLease>(
+        MakeTextureResourceLease(a_handle, a_area, a_path));
+    if (lease) {
+        // The fallback belongs to Video, not to the resource cache.
+        lease->renderer = nullptr;
+        lease->missing = true;
+        ManagedTextureResources()[TextureResourceKey(a_area, a_path)] = lease;
+    }
+    return lease;
+}
+
 void RetainManagedTextureResource(unsigned int a_handle, int a_area,
                                   const std::string& a_path) {
     if (a_handle == 0) return;
@@ -533,23 +549,36 @@ bool UnloadTextureResourceByPath(int a_area, const std::string& a_path) {
 
 bool UnloadTextureResourceByHandle(gmMachine& a_machine, const gmVariable& a_value,
                                    int a_area) {
-    auto lease = TextureLeaseFor(a_machine, a_value);
-    if (!lease || lease->area != a_area) return false;
-    if (lease->retired) {
-        if (lease->renderer && lease->handle) lease->renderer->UnloadTexture(lease->handle);
-        lease->handle = 0;
-        return false;
+    if (a_value.m_type != g_textureType) return false;
+    auto* object = static_cast<gmUserObject*>(a_machine.GetObject(a_value.m_value.m_ref));
+    if (!object || object->m_userType != g_textureType || !object->m_user) return false;
+    auto* texture = static_cast<TextureHandleData*>(object->m_user);
+    auto lease = std::static_pointer_cast<TextureResourceLease>(texture->resourceLease);
+    bool removed = false;
+    if (lease && lease->area == a_area) {
+        auto& resources = TextureResources();
+        auto found = resources.find(TextureResourceKey(lease->area, lease->path));
+        if (lease->missing && (found == resources.end() || !found->second.lock() ||
+                               !found->second.lock()->missing)) {
+            found = std::find_if(resources.begin(), resources.end(), [a_area](const auto& entry) {
+                auto candidate = entry.second.lock();
+                return candidate && candidate->area == a_area && candidate->missing;
+            });
+        }
+        auto registered = found == resources.end() ? nullptr : found->second.lock();
+        if (registered && (registered == lease || (lease->missing && registered->missing))) {
+            const std::string key = found->first;
+            resources.erase(found);
+            ManagedTextureResources().erase(key);
+            if (registered->renderer) registered->renderer->DetachTexturePath(registered->handle);
+            removed = true;
+        }
     }
-    auto& resources = TextureResources();
-    const std::string key = TextureResourceKey(lease->area, lease->path);
-    auto found = resources.find(key);
-    if (found == resources.end()) return false;
-    auto registered = found->second.lock();
-    if (registered != lease) return false;
-    resources.erase(found);
-    ManagedTextureResources().erase(key);
-    if (lease->renderer) lease->renderer->DetachTexturePath(lease->handle);
-    return true;
+    // Retail replaces the argument's texture reference even on a failed lookup.
+    // Other script handles may still own the same underlying resource.
+    texture->handle = 0;
+    texture->resourceLease.reset();
+    return removed;
 }
 
 std::size_t GetLiveTextureResourceCount() {

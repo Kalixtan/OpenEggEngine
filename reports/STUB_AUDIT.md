@@ -18,6 +18,16 @@ well as sequencer countdowns. The PS3 trace shows a second clock reset and
 two private fields; their desktop equivalents remain unverified. The 8/8
 and 10/10 sequencer probes and a headless tutorial boot pass; they do not
 directly verify the wall-clock reset.
+The follow-up PS3 trace resolves the second clock: `0x16a38` reads system
+time, returns the elapsed interval and updates the clock; `0x16d8c0` uses that
+interval for sequencer countdowns. A long-frame probe showed a retail/OpenEgg
+mismatch. OpenEgg now uses elapsed time in normal runs, and the probe matches.
+Fixed-step runs retain deterministic sequencer timing; `GE3_TEST_REAL_CLOCK=1`
+lets a headless probe exercise the elapsed-time path. A combined busy-frame and
+reset probe matched all five retail markers, including the next sequencer step.
+A direct instruction scan found writes to the two private reset fields in the
+constructor and reset helper, but no direct reads; indirect access remains
+possible. This is scoped test coverage, not proof of all timing edge cases.
 
 `Video.unloadAllTextures` now retires cached manager entries while preserving
 held handles. A headless PS3 comparison matches 15 readings, including
@@ -25,7 +35,14 @@ reacquisition, unloading a retired handle, loading another texture, and repeatin
 texture-manager paths remain unverified; the older no-op finding below is
 historical.
 An additional comparison matched eight readings for managed loads, path-based
-unloads and held handles across a reset.
+unloads and held handles across a reset. A new cross-area probe found that unloading
+one retired handle incorrectly invalidated another handle for the same
+resource. The PS3 wrapper replaces only the argument reference; OpenEgg now
+does the same. The older unload probes still pass. The new probe also found
+a missing-texture fallback mismatch. Failed loads now retain a cache entry and
+report invalid while preserving the fallback image. The missing-texture probe
+matches 11/11 readings, including null dimensions after unload; the cross-area probe matches 16/16, and the earlier unload
+probes still pass. These cover sampled manager and handle-lifetime paths.
 
 Save cancellation now sets a worker cancellation flag and returns the traced
 `0x40` status for an active cancelled batch. Four PS3 runs of the same
@@ -33,12 +50,71 @@ immediate-abort probe returned `2`, `2`, `64`, and `2`; the worker may start
 before or after the abort. OpenEgg returned `64` in five local runs. Both
 outcomes occur on retail, but scheduling and cancellation side effects need
 further comparison; this probe is not a deterministic parity score.
+The retail stat callback checks missing files before the transfer callback
+checks cancellation. OpenEgg now preserves that order. In one active-abort
+capture, both missing-file tickets matched retail's error and unfinished
+flags. The probe reports an inconclusive result if the worker never overlaps
+the abort; other cancellation timings and ticket types remain unverified.
+The PS3 write callback does not check the load-abort flag. OpenEgg no longer
+interrupts queued writes for that flag. An isolated active-abort probe matched
+five retail readings: status `64` with both write tickets completed without
+error. The test uses temporary save directories.
+Another active-abort capture matched seven readings for two missing-file size
+requests: both completed without error and returned size zero. One local run
+was inconclusive before a later run observed an active abort.
+An isolated mixed write/missing-load capture matched five readings. A further
+probe seeds an existing 16-byte file and aborts a batch containing that load
+and a missing load. Three retail captures reported the existing ticket as
+unfinished; one local capture reported it done. Both reported status `64`,
+size 16 and a missing-file error for the other ticket. Whether this difference
+is transfer scheduling or a callback-order bug remains unresolved; do not
+count this case as passing.
+A later local run produced an unfinished ticket and matched the retail
+capture; two other runs did not observe an active abort. The test does not
+yet control the transfer stage and cannot establish which timing caused the
+earlier difference.
+To hold the workers in the stat phase, a separate probe queues 128 missing
+file-size requests before an existing and a missing load. The PS3 capture and
+three OpenEgg runs matched eight readings: all 128 size tickets completed with
+size zero, the existing load remained unfinished with size 16, and the missing
+load retained its error. This covers cancellation before transfer, not during
+or after a transfer.
+A 128-load probe produced 0, 103 and 0 completed tickets across three retail
+runs of the same script. In each run the completed tickets formed a prefix;
+all 128 sizes were 16 and no ticket had an error. Four OpenEgg runs matched
+those stable observations, each with zero completed tickets. The completion
+count is reported but excluded from scoring because retail itself varies.
+The probe validates its script hash and rejects missing completion counts.
+A delayed version also captured partial transfers on both engines: retail
+completed 24, 60 and 101 tickets across runs, while a local run completed 14.
+The stable ticket flags, sizes and ordering matched. A separate partial-transfer
+probe verified that a completed JSON load retained its contents after abort on
+both engines; retail completed 25 and 56 tickets, and OpenEgg completed 8.
+Completion counts are excluded only because they vary between retail runs.
+An isolated inactive-abort probe matched 11 PS3 readings: aborting with no
+request and after a completed write did not cancel that write or a subsequent
+16-byte load. The temporary test saves were not written to the user's save.
+A delete probe matched 11 retail readings when cancellation occurred before
+transfer: the delete ticket remained unfinished and the file remained intact.
+Later retail captures deleted the file before cancellation, consistent with
+the transfer callback ordering. The retry setup reseeds the file each time.
 The no-space binding queues the desktop popup on the main thread and returns
 `1`; its PS3 dialog probe did not complete headlessly. A later Ghidra trace
 found one guard write and no other direct accesses to that global. OpenEgg
 now shows the popup once per run and uses the requested byte count in KiB.
-The headless local guard check passes; native worker timing and indirect guard
-accesses remain unverified. Both save bindings remain partial.
+The traced worker wait shows retail waits for the dialog task before returning.
+OpenEgg shows its desktop popup before the script call returns. A headless
+local check verifies the one-shot guard, return values and ordering. RPCS3
+stalls at the system dialog headlessly; the desktop popup is platform-specific.
+A headless retail comparison of `SAVEDATA_resetLastRequests` matched eight
+readings: resetting a completed batch clears its ticket error and done flags,
+and the following process call succeeds. This covers one completed batch,
+not resetting while a worker is active.
+Retail checks the `SAVEDATA_setSaveSystemSafe` flag and manager state before
+leaving its main loop. OpenEgg now defers shutdown until the flag is set and
+the request is processed. Headless local checks cover both conditions. A retail
+quit probe used an invalid native receiver and crashed, so it is not a retail
+comparison; the exit gate is supported by the Ghidra trace.
 
 The current simple-body scan found 148 candidate registrations; 54 match names
 in the recovered retail wrapper index. Their wrappers were retraced against
@@ -90,8 +166,8 @@ temporary ownership, and other edge cases may still differ.
 | Functions | Finding | Evidence |
 | --- | --- | --- |
 | `Audio.getFreeMemory` | **Mismatch:** PS3 sums its sound-pool free list; OpenEgg reports its modeled pool free space. Some allocation paths and timing remain incomplete. | `networking/agent-work/audio-default-bindings-audit.md` |
-| `SAVEDATA_abortLoad` | **Mismatch:** PS3 sets an abort flag while a request is active. OpenEgg now has a request worker, but abort handling and the retail cancellation outcome are unimplemented. | `networking/agent-work/savedata_storage_audit.md` |
-| `SAVEDATA_showNoSpaceOnMediaDialog` | **Mismatch:** PS3 queues a guarded dialog request and starts a worker; OpenEgg does nothing. | `networking/agent-work/savedata_storage_audit.md` |
+| `SAVEDATA_abortLoad` | **Tested:** Active cancellation, ticket outcomes and transfer ordering match the sampled retail cases; completion counts depend on worker timing. | `networking/agent-work/savedata_storage_audit.md` |
+| `SAVEDATA_showNoSpaceOnMediaDialog` | **Adapted:** PS3 waits for a guarded dialog worker; OpenEgg displays a guarded synchronous desktop popup. The platform dialogs differ. | `networking/agent-work/savedata_storage_audit.md` |
 | `Audio.unloadAllSounds` | **State effect matches:** retail logs a warning and does not unload. | `networking/agent-work/audio-default-bindings-audit.md` |
 | `Audio.startRecording`, `stopRecording`, `isRecording` | **Traced match:** retail helpers do nothing and the getter returns false. | `networking/agent-work/audio-recording-retrigger-audit.md` |
 | `Audio.startRetriggering`, `stopRetriggering`, `setRetriggerTime` | **Normal-call side effects match:** retail helpers are empty; argument conversion is omitted locally. | `networking/agent-work/audio-recording-retrigger-audit.md` |

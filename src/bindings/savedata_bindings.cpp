@@ -94,9 +94,7 @@ std::optional<WorkerResult> g_workerResult;
 bool g_workerComplete = false;
 bool g_workerActive = false;
 std::uint64_t g_batchGeneration = 0;
-bool g_noSpaceDialogPending = false;
 bool g_noSpaceDialogShown = false;
-gmint g_noSpaceRequestedBytes = 0;
 std::atomic<bool> g_abortRequested{false};
 
 void Enqueue(const TicketRef& ticket) {
@@ -156,6 +154,7 @@ bool NumericFlag(gmThread* thread, int index) {
 int GM_CDECL gmf_SAVEDATA_setSaveSystemSafe(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1);
     GM_INT_PARAM(safe, 0, 0);
+    std::lock_guard<std::mutex> lock(g_requestMutex);
     g_saveSystemSafe = (safe != 0);
     return GM_OK;
 }
@@ -492,13 +491,24 @@ int GM_CDECL gmf_SAVEDATA_resetLastRequests(gmThread*) {
 }
 
 int GM_CDECL gmf_SAVEDATA_showNoSpaceOnMediaDialog(gmThread* a_thread) {
+    bool showDialog = false;
     {
         std::lock_guard<std::mutex> lock(g_requestMutex);
         if (!g_noSpaceDialogShown) {
             g_noSpaceDialogShown = true;
-            g_noSpaceRequestedBytes = a_thread->GetNumParams() ? a_thread->Param(0).m_value.m_int : 0;
-            g_noSpaceDialogPending = true;
+            showDialog = true;
         }
+    }
+    if (showDialog) {
+        const gmint requestedBytes = a_thread->GetNumParams() ? a_thread->Param(0).m_value.m_int : 0;
+        char message[160];
+        if (requestedBytes > 0)
+            std::snprintf(message, sizeof(message), "There is not enough free space to save the game.\nSpace needed: %d KiB.", requestedBytes / 1024);
+        else
+            std::snprintf(message, sizeof(message), "There is not enough free space to save the game.");
+        auto& showMessage = GetEngineContext().showMessage;
+        if (showMessage) showMessage("Not enough space", message);
+        else std::fprintf(stderr, "Save data: not enough free space. %s\n", message);
     }
     a_thread->PushInt(1);
     return GM_OK;
@@ -517,7 +527,6 @@ int GM_CDECL gmf_Dialog_SaveDialogUsrMsg(gmThread* a_thread) {
 bool SubmitWrites(std::vector<QueueEntry>& queue, bool stopOnError,
                   std::uint32_t& mediaBytes) {
     for (const auto& entry : queue) {
-        if (g_abortRequested.load()) break;
         auto& ticket = *entry.ticket;
         if (ticket.flags & Error) {
             if (stopOnError) break;
@@ -539,7 +548,6 @@ void SubmitReads(std::vector<QueueEntry>& queue) {
     // file. A missing or oversized load before that cursor remains unfinished.
     auto first = queue.end();
     for (auto it = queue.begin(); it != queue.end(); ++it) {
-        if (g_abortRequested.load()) break;
         auto& ticket = *it->ticket;
         if (ticket.type == RequestType::Write) continue;
         if (ticket.type == RequestType::OSFreeSpace) {
@@ -621,29 +629,19 @@ WorkerResult ExecuteSaveDataBatch(std::vector<QueueEntry> queue,
 
 } // namespace
 
+bool IsSaveDataSafeToExit() {
+    std::lock_guard<std::mutex> lock(g_requestMutex);
+    return g_saveSystemSafe && g_batch == BatchState::Idle;
+}
+
 void ServiceSaveDataRequests() {
     bool finished;
-    bool showNoSpaceDialog;
-    gmint requestedBytes;
     {
         std::lock_guard<std::mutex> lock(g_requestMutex);
         MergeCompletedRequestLocked();
         finished = g_batch == BatchState::Finished;
-        showNoSpaceDialog = g_noSpaceDialogPending;
-        requestedBytes = g_noSpaceRequestedBytes;
-        g_noSpaceDialogPending = false;
     }
     if (finished) JoinRequestWorker();
-    if (showNoSpaceDialog) {
-        auto& showMessage = GetEngineContext().showMessage;
-        char message[160];
-        if (requestedBytes > 0)
-            std::snprintf(message, sizeof(message), "There is not enough free space to save the game.\nSpace needed: %d KiB.", requestedBytes / 1024);
-        else
-            std::snprintf(message, sizeof(message), "There is not enough free space to save the game.");
-        if (showMessage) showMessage("Not enough space", message);
-        else std::fprintf(stderr, "Save data: not enough free space. %s\n", message);
-    }
 }
 
 void ShutdownSaveDataRequests() {

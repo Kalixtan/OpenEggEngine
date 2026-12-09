@@ -485,9 +485,13 @@ int main(int argc, char** argv) {
     uint32_t lastTicks = hostFrontend->Milliseconds();
     const uint64_t performanceFrequency = hostFrontend->PerformanceFrequency();
     uint64_t lastPerformanceCounter = hostFrontend->PerformanceCounter();
+    uint64_t lastSequencerCounter = lastPerformanceCounter;
+    uint32_t lastSequencerTicks = lastTicks;
     GetEngineContext().resetSimulationClock = [&]() {
         lastTicks = hostFrontend->Milliseconds();
         lastPerformanceCounter = hostFrontend->PerformanceCounter();
+        lastSequencerTicks = lastTicks;
+        lastSequencerCounter = lastPerformanceCounter;
     };
     unsigned int simulationTickCount = 0;
     InputRepeat inputRepeat;
@@ -497,6 +501,7 @@ int main(int argc, char** argv) {
     // Temporary slow-motion diagnostic: keep the effective simulation speed
     // at 1.0 until the recurring script-selected 0.1 value is understood.
     bool running = true;
+    bool exitRequested = false;
     // Runtime physics-debug-draw toggle -- GE3_PHYSICS_DEBUG_DRAW=1 still
     // forces it on for a whole session, but that means relaunching just to
     // look at collision shapes for a few seconds. +/= (USB HID equals key
@@ -574,7 +579,7 @@ int main(int argc, char** argv) {
         while (hostFrontend->PollEvent(event)) {
             switch (event.type) {
                 case PlatformEventType::Quit:
-                    running = false;
+                    exitRequested = true;
                     break;
                 case PlatformEventType::KeyDown:
                     if (event.code == KeyCode::F1 && !event.repeat) {
@@ -725,7 +730,18 @@ int main(int argc, char** argv) {
             ServiceGameMonkeyScriptCleanPass(vm.Machine());
             GetEngineContext().gameSystem.currentTick++;
             EnsureCampaignSaveDataComplete();
-            UpdateAllSequencers(vm.Machine(), simDtMs);
+            float sequencerDtMs = simDtMs;
+            if (!s_fixedStepEnv || std::getenv("GE3_TEST_REAL_CLOCK")) {
+                const uint64_t counter = hostFrontend->PerformanceCounter();
+                const uint32_t ticks = hostFrontend->Milliseconds();
+                sequencerDtMs = performanceFrequency != 0
+                    ? static_cast<float>(static_cast<double>(counter - lastSequencerCounter) * 1000.0 /
+                                         static_cast<double>(performanceFrequency))
+                    : static_cast<float>(ticks - lastSequencerTicks);
+                lastSequencerCounter = counter;
+                lastSequencerTicks = ticks;
+            }
+            UpdateAllSequencers(vm.Machine(), sequencerDtMs);
 
             // GameSystem.setIsShouldUpdateEntities is bytecode-backed and
             // gates both entity callbacks and physics during level loading.
@@ -885,7 +901,8 @@ int main(int argc, char** argv) {
             if (frameElapsed < kFrameBudgetMs) hostFrontend->Delay(kFrameBudgetMs - frameElapsed);
         }
 
-        if (ctx.quitRequested) running = false;
+        if (ctx.quitRequested) exitRequested = true;
+        if (exitRequested && IsSaveDataSafeToExit()) running = false;
         if (harness.QuitRequested()) running = false;
     }
 
