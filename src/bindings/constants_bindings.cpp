@@ -143,7 +143,7 @@ void RegisterConstantsBindings(gmMachine& a_machine) {
     g->Set(&a_machine, "PHYSICSJOINTTYPE_PIN", gmVariable((gmint)9));
     g->Set(&a_machine, "PHYSICSJOINTTYPE_RELATIVE", gmVariable((gmint)10));
 
-    g->Set(&a_machine, "PHYSICSTYPE_MULTIBODY", gmVariable((gmint)1));
+    g->Set(&a_machine, "PHYSICSTYPE_MULTIBODY", gmVariable((gmint)0));
 
     g->Set(&a_machine, "BASE_GROUND_FRICTION", gmVariable((gmfloat)0.3f));
 

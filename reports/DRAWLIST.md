@@ -103,11 +103,11 @@ the one-, four-, and six-argument `plotVertex` forms.
 
 | Function / scene | Result | Renderer | Full frame | Nonblack pixels | Interior nonblack | Excluded foreground | Unexplained differences |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `VIDEOHELPER_DrawLine` — unequal endpoint depth and occlusion | FAIL | software | 99.872396% | — | — | — | 2646 raw pixels |
-| `VIDEOHELPER_DrawLine` — textured unequal-depth line | FAIL | software | 99.841917% | — | — | — | 3278 raw pixels |
+| `VIDEOHELPER_DrawLine` — unequal endpoint depth and occlusion | FAIL | software | 99.937114% | — | — | — | 1304 raw pixels |
+| `VIDEOHELPER_DrawLine` — textured unequal-depth line | FAIL | software | 99.876157% | — | — | — | 2568 raw pixels |
 | `VMSHAPE.plotVertex` — textured line with explicit UV and unequal depth | FAIL | software | 99.868248% | — | — | — | 2732 raw pixels |
 | `VMSHAPE.plotVertex` — four-argument textured line | FAIL | software | 99.799479% | — | — | — | 4158 raw pixels |
-| `VIDEOHELPER_DrawPolygon` — triangle outline | FAIL | software | 99.671827% | — | — | — | 6805 raw pixels |
+| `VIDEOHELPER_DrawPolygon` — triangle outline | FAIL | software | 99.875000% | — | — | — | 2592 raw pixels |
 | `VIDEOHELPER_DrawThickRect` — fresh and cached shapes | FAIL | software | 99.706115% | — | — | — | 6094 raw pixels |
 | `VIDEOHELPER_DrawThickLine2D` — diagonal line | FAIL | software | 99.929784% | — | — | — | 1456 raw pixels |
 | `VIDEOHELPER_DrawFilledDonut` — fresh eight-segment shape | FAIL (edges) | software | 99.888117% | — | 100.000000% | 10884 | 2320 raw edge pixels |
@@ -941,4 +941,46 @@ The `Entity.forceDraw` scene records two coloured shapes into a standalone draw 
 
 The polygon and thick-rectangle scenes use 1920×1080, MSAA off, and two identical consecutive retail frames. The polygon outline is substantially wider on retail in this setup; `Video.setLineWidth(1)` did not change the retail capture. The thick-rectangle fixture uses a 24-vertex cache: a previous six-vertex cache overflowed on retail and that capture was discarded. The causes of the remaining raster and edge differences are not established. Captures and scripts are in ignored `tests/drawlist/videohelper_*` and `networking/agent-work/graphics-parity/captures/`.
 
-The unequal-depth line scene uses a depth-writing rectangle to hide part of a line. Two independent retail captures match; both engines show the same visible half of the line. Retail shows a four-pixel-wide line in this setup, while OpenEgg draws one pixel, accounting for part of the raw difference. Changing `Video.setLineWidth` did not change the polygon control on retail. The cause of the line-width mismatch is unverified. The retained shape now preserves both endpoint depths on its plain draw path; textured and shader-bound cache variants are unverified.
+The unequal-depth line scene uses a depth-writing rectangle to hide part of a line. Two independent retail captures match; both engines show the same visible half of the line. The retained shape preserves both endpoint depths on its plain draw path; textured and shader-bound cache variants are unverified.
+
+A polygon experiment changing desktop line width from 2 to 4 reduced raw
+differences from 6,805 to 2,592 pixels. The retail trace below confirms the
+four-pixel device setting.
+
+A 720p follow-up could not compare matching dimensions: RPCS3 was configured
+for 1280×720, but the game screenshot remained 1920×1080. The pair is not
+scored; its captures and configuration are retained with the experiment.
+
+The retail render setup writes `2 << 4` to the RSX line-width register.
+The [RPCS3 register decoder](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/RSX/rsx_decode.h)
+interprets that value in eighths of a pixel, yielding a four-pixel line.
+OpenEgg now uses that device width; the script-facing width remains separate.
+Headless 1920×1080, MSAA-off comparisons now differ by 2,592 polygon pixels,
+1,304 depth-line pixels and 2,568 textured-line pixels. Thick rectangles
+remain unchanged at 6,094 pixels. Raw edge differences remain unverified.
+
+A second thick-rectangle scene uses different, fractional coordinates. Two
+independent retail captures match. Of 3,758 raw differences, all are consistent
+with the observed horizontal screenshot writeback blend; the original scene
+still has 2,210 differences unexplained by that model. This diagnostic does not
+prove the edge pixels or the implementation are correct. The scene and capture
+script are in the ignored `tests/drawlist/videohelper_thickrect_offset/` and
+`networking/agent-work/graphics-parity/` directories.
+In the original scene, the horizontal red edges lie on half-pixel boundaries:
+retail covers rows 202–228 and 850–876, while OpenEgg covers 203–229 and
+851–877. At the offset coordinates, these rows match. The cause of the
+half-pixel difference is not yet established. Run
+`python3 tests/drawlist/compare_thickrect_edge_cases.py` to reproduce the
+diagnostic from saved captures; a two-pixel displacement control confirms it
+does not accept that geometry error as a writeback difference.
+
+A horizontal-line sweep around `y = 0.2` also shows different raster boundaries:
+at `0.199999`, `0.1999999`, `0.2` and `0.2000001`, retail covers rows
+850–876 and OpenEgg covers 851–877. Both cover 851–877 at `0.19999`.
+This narrows the discrepancy to boundary handling but does not identify whether
+the vertex transform or rasterizer causes it. An earlier capture omitted a
+shape. After increasing the draw-list buffers, two independent reversed-order
+captures and a forward-order capture contain all seven shapes and are identical;
+the earlier omission's cause remains unconfirmed. Scene, capture script and
+images are ignored under `tests/drawlist/videohelper_edge_sweep/` and
+`networking/agent-work/`.

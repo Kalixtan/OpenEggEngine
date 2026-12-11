@@ -12,7 +12,8 @@ for results, test limitations and reproduction details.
 - [x] `Video.unloadAllTextures` — held handles, cache resets and missing-texture cases match sampled retail probes.
 - [x] `GameSystem.resetSimulationTimer` — clock and sequencer resets match the traced and tested cases.
 - [ ] `Audio.getFreeMemory` — account for the remaining retail pool allocations and their timing.
-- [ ] `Entity.freeze` and `EntityManager.createEntity` — investigate remaining manager interactions and the retail nonzero-physics allocation edge case; normal cases are implemented.
+- [x] `Entity.freeze` — manager, contact, animation and body cases match sampled retail probes for valid entities.
+- [ ] `EntityManager.createEntity` — investigate the retail nonzero-physics uninitialized-pointer edge case.
 - [ ] `Input.setLightBar` — connect controller hardware support; currently logs the request.
 - [ ] `VideoHelper.VIDEOHELPER_DrawLine`, `VIDEOHELPER_DrawPolygon`, `VIDEOHELPER_DrawThickRect`, `VIDEOHELPER_DrawThickRectCentered` — resolve the reported rendering differences.
 - [ ] DrawList `setTextureSubImg`, textured shapes and palette updates — resolve the reported pixel mismatches.
@@ -39,7 +40,8 @@ Details: [GameMonkeyScript](reports/GAMEMONKEYSCRIPT.md), [input](reports/INPUT_
 ## Candidates to trace
 
 - [ ] Audit the remaining constant-return and empty handlers; some are correct retail no-ops. The latest scan found 148 candidates, not 148 confirmed omissions.
-- [ ] Verify the retail ownership and behavior of entity auto-removal, deletability, particle-manager, telescope and physics-body candidate handlers.
+- [x] Verify entity auto-removal and deletability method ownership and sampled null-call behavior.
+- [ ] Verify the retail ownership and behavior of particle-manager, telescope and remaining physics-body candidate handlers.
 - [ ] Check platform, store, trophy and online placeholders against the PS3 trace and the intended desktop behavior.
 - [ ] Review unmatched retail wrapper names and dynamically registered methods; do not treat a name-only mismatch as proof of a missing binding.
 - [ ] Expand coverage for shader parameters, animation lifecycle, entity culling, player rendering, contacts and sequencer edge cases.

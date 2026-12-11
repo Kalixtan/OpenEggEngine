@@ -137,7 +137,7 @@ Source scan: 2026-12-14. This is a starting inventory, not proof that every miss
 | --- | --- | --- |
 | 1 | Audio memory accounting | `Audio.getFreeMemory` reports free space from an experimental retail-style audio pool model; some allocation paths and timing remain incomplete. |
 | 1 | Save operations | `SAVEDATA_abortLoad` and `SAVEDATA_showNoSpaceOnMediaDialog` omit retail manager behavior; these need an appropriate worker and dialog integration. |
-| 2 | Entity and physics integration | `physicsBody.getShape`, `physicsBody.putToSleep`, and entity auto-removal/deletability have inert handlers; trace their correct retail owner and behavior. |
+| 2 | Entity and physics integration | Retail's entity auto-removal compatibility calls are unbound and return null; OpenEgg now matches the tested calls and method checks. Body `getShape` is a retail no-op; `putToSleep` belongs to the multibody data type. |
 | 1 | Missing retail entries | `getBodyBBox`, `getBodyIndex`, `getEntitiesJoinedToMe`, `getNearestCollidingEntity` have retail addresses but no matching names in `src/bindings`; check actual owner and alternate registrations before calling them unbound. |
 | 2 | Audio | `Audio.getDefaultBaseNote`, `isRetriggering`, and `getRetriggerTime` read manager fields in retail but return constants locally; trace initialization and possible writes. Recording and retrigger setters are retail no-ops. |
 | 2 | Rendering | Video buffer clears, render-buffer and scissor methods use inert or fixed handlers. Some are documented PS3 no-ops or superseded paths; trace individually. |
@@ -366,8 +366,8 @@ This scan found **143 registration candidates**; this is not a count of missing 
 | Registered name | Handler | Source line | Trace status |
 | --- | --- | ---: | --- |
 | `physicsBody.dummy` | `gmf_pb_dummy` | 2025 | UNVERIFIED |
-| `physicsBody.getShape` | `gmf_pb_getShape` | 1443 | UNVERIFIED |
-| `physicsBody.putToSleep` | `gmf_pb_putToSleep` | 1193 | UNVERIFIED |
+| `physicsBody.getShape` | `gmf_pb_getShape` | 1443 | RETAIL NO-OP: descriptor `0x415450` points to `0x8dcc4`, which returns without a value. |
+| `physicsBody.putToSleep` | `gmf_pb_putToSleep` | 1193 | BODY METHOD ABSENT IN RETAIL: the multibody data type has the working sleep method. |
 | `physicsShape.dummy` | `gmf_shape_dummy` | 540 | MATCH (scope above) |
 
 ### process_handle_bindings.cpp

@@ -55,3 +55,20 @@ places and its position differences are at most 0.000004 units. Across the
 four synthetic chain probes, 75 of 84 position/velocity readings match
 exactly after treating signed zero as equal. These results do not establish
 full object parity or cover actual player pickup and changing link counts.
+
+## Link insertion and removal
+
+A paired synthetic probe now deletes the top joint, inserts a link, reconnects
+the chain, removes that link and reconnects it again while applying force.
+Both engines report body counts of 5, 6 and 5, and all **52/52** sampled
+readings match within 1e-5. This checks one insertion and removal sequence;
+it does not run the actual object's input, player pickup or repeated retraction.
+The ignored fixture and retail baseline are `tests/physics/chain_resize.gm`
+and `tests/physics/chain_resize-retail.json`. Run the saved comparison with
+`python3 networking/agent-work/middleware/compare_chain_resize.py`.
+
+The object calls both body and PhysicsData `putToSleep`. The retail body method
+table does not register that name, while the multibody data method does. A
+paired body probe shows the body call leaves an awake body's velocity unchanged;
+OpenEgg follows that observed behavior. The PhysicsData call is implemented
+separately and puts its bodies to sleep.

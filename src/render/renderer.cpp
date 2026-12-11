@@ -374,7 +374,8 @@ void main() { gl_FragColor = vColor; }
         glHint(GL_LINE_SMOOTH_HINT, GL_NICEST);
         glEnable(GL_LINE_SMOOTH);
     }
-    SetLineWidth(kDefaultLineWidth);
+    // Retail sends the fixed value 2 << 4 in RSX 1/8-pixel units.
+    SetLineWidth(4.0f);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_DEPTH_TEST);

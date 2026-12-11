@@ -20,6 +20,9 @@ comparison matched 59 observations across raw and authored creation, including
 zero, positive and negative physics types. Creation, flush, deletion and an
 unknown entity type also matched. Non-table script factory returns matched the
 existing retail capture.
+A new retail probe confirmed `PHYSICSTYPE_MULTIBODY` is 0, not 1. OpenEgg
+now exposes 0. Creating an authored entity with the constant, creating a body
+and freezing it match all 7 probe readings.
 
 The authored nonzero-physics cases need more investigation: the retail probe's
 `!= null` result matched OpenEgg, but a separate type check returned
@@ -48,7 +51,13 @@ crash; no general crash warning is emitted.
 Freeze comparisons match retail for multiple bodies, fixed-rotation velocity,
 repeated freezes, drawing, update removal during an entity callback, and owned
 animation pause/resume. Other manager interactions remain on the missing list
-pending further tests.
+pending further tests. A further headless comparison matches 9/9
+readings through creation, freezing, manager flush, ID lookup and deletion;
+freezing preserves the entity in the manager until it is tagged for deletion.
+A sensor-contact probe also matches 7/7 readings: contacts remain queryable
+while frozen, separate and re-enter normally, and persist after re-enabling.
+An additional 11/11 comparison verifies touch callbacks on both entities across
+separation and re-entry while one entity is frozen.
 
 On 17 December 2026, the existing freeze and factory comparisons were rerun:
 seven freeze suites and four factory suites matched their saved PS3 readings.
@@ -62,3 +71,55 @@ The PS3 registers no `setDoesRotationResponse` method on either physics type.
 OpenEgg now leaves it unbound, and strict mode accepts that known retail null
 call. Eight retail comparison readings match. Fixed rotation remains available
 through body creation, including the freeze case above.
+
+## Entity auto-removal compatibility
+
+The retail `ENTITY` method table at `0x4225e4` contains 38 entries; none is
+`setIsAutoRemove`, `setIsAutoRemoveStranded` or `setIsDeletable`. A paired
+probe confirms all three method-existence checks return 0 on retail. OpenEgg
+now leaves them unbound and accepts the observed null calls in strict mode.
+All 9/9 paired readings match, including calls returning null and a tagged
+entity being removed after a flush. This probe does not establish automatic
+removal behavior for every entity lifecycle.
+
+`Platformer_EntityBase_Install` supplies a separate script-level
+`setIsDeletable`; it stores the requested value. This is not the native
+`ENTITY` method tested above. The ignored probe and captures are
+`tests/physics/entity_autoremove_probe.gm` and
+`networking/agent-work/middleware/pool-hook/entityautoremove-*.log`.
+
+## Telescope defaults and ownership
+
+The PS3 constructor at `0x1c0b1c` initializes segment width and height to
+0.61 and segment count to 32. OpenEgg now uses those defaults; the paired
+headless probe matches 6/6 readings, including the default count. Retail's
+`clearTelescopes` resets the owner's telescope collection at `0x1c0c9c`.
+OpenEgg now retains and reuses the owner's slots after clearing. In a paired
+probe, an old handle sees the replacement's segment count on both engines;
+all 12/12 lifecycle and raycast readings match. In this probe the original
+collision body remains visible to raycasts after clearing and reusing the
+slot; OpenEgg now retains it as well. A separate 13-reading probe keeps the
+handle alive while deleting its owner: retail removes the collision body, and
+OpenEgg now does the same during entity teardown. A two-owner probe matches
+13/13 readings across clearing, reuse and deletion of each owner; native
+collection reallocation remains unverified.
+
+The retail extension update at `0x1c145c` truncates the segment count instead
+of rounding to the nearest integer. OpenEgg now follows that rule: a headless
+sweep from -50% to 150% matches 11/11 saved retail readings. This covers the
+tested four-segment setup, not every collision configuration.
+The direct segment-count setter at `0x1c1558` updates the same segment flags;
+it clamps the effective count to the available segments. A later extension
+update replaces that setting. OpenEgg now follows both behaviors, and the
+combined retail probe matches 15/15 readings.
+An axis-aligned raycast sweep also matches 25/25 readings at zero, quarter,
+half and full extension. Rotated geometry and contact response need separate
+checks; the current probe does not establish their parity.
+
+Calling `getNumberOfSolidSegments` on an unconfigured telescope faulted in
+one retail emulator probe at `0x1c8804`. Its boot log was overwritten by the
+subsequent run, and the exact prerequisites have not been established; no
+general crash warning is asserted from this single case.
+The fixture and logs are ignored under `tests/physics/telescope_probe.gm` and
+`networking/agent-work/middleware/pool-hook/telescopeprobe-*`.
+

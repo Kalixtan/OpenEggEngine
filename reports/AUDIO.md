@@ -318,3 +318,35 @@ not release the retail stream in this capture. A safe allocator hook produced
 the same readings as the unmodified executable. The earlier archive-only
 fixture failed to start a retail voice and is not a valid stream comparison.
 Raw captures and the matching probe are in ignored `networking/agent-work`.
+
+A separate looping stream probe confirms that `unloadSound` leaves the stream
+voice valid on the next update and that `stopVoice` ends it. OpenEgg now keeps
+stream voices independent of sound-cache unloads; all 6/6 probe readings match
+retail. A mixed sample-and-stream probe also matches 6/6: unloading stops
+the sample voice while leaving the stream active. Stream memory accounting
+remains mismatched.
+
+A two-stream retail probe confirms each stopped voice releases its own stream
+allocations while the other stays valid. For the noise MP3, each stream freed
+73,936 bytes; a different untagged MP3 freed 85,336 bytes per stream. Retail
+allocations and frees were observed with the pointer hook, and an uninstrumented
+run confirmed the first sample. One earlier memory checkpoint varied by 8,224
+bytes with mixer timing. The different sample sizes and deferred mixer work mean
+a fixed per-stream adjustment would not be supported by this evidence.
+
+The same two-stream test with a stereo MP3 used a 73,784-byte output buffer,
+compared with 23,080 and 34,600 bytes for the two mono fixtures. The traced
+middleware allocates this buffer from a decoded-format field plus overhead.
+The field’s derivation is not yet established; the memory entry remains open.
+
+Streaming no longer registers the file in the loaded-sound cache. A retail
+probe matches 4/4 readings: a stream starts, disabled sound-length lookup
+returns zero, and the enabled lookup succeeds. Both stream-unload probes and
+the sample-voice memory check still pass. Stream allocation accounting remains
+a separate open mismatch.
+
+The same stream probe captured 24 kHz and 32 kHz MP3s: decoded buffers were
+18,472 and 25,384 bytes. The five captured buffers are consistent with a
+roughly 0.4-second frame-aligned cap, limited by estimated file length. This
+is a working hypothesis, not a verified formula; the native writer and other
+formats still need tracing before it can drive pool accounting.

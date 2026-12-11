@@ -248,6 +248,10 @@ bool IsKnownRetailNullCall(gmThread* a_thread, const std::string& a_name) {
     if (a_name == "setEntityUID") return receiverIsLibrary("EntityManager");
     if (a_name == "unloadTexturebyHandle") return receiverIsLibrary("Video");
 
+    if ((a_name == "setIsAutoRemove" || a_name == "setIsAutoRemoveStranded" ||
+         a_name == "setIsDeletable") && IsEntityHandle(a_thread->GetLastNullReceiver()))
+        return true;
+
     if (a_name == "stopSound" || a_name == "playSoundWithMixer")
         return receiverIsLibrary("Audio");
     if (a_name == "setRotateSpeed" || a_name == "dot" ||

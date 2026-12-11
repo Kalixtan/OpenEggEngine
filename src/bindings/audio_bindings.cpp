@@ -313,6 +313,7 @@ struct VoiceState {
     std::shared_ptr<DecodedSound> timeStretchedSample;
     bool sampleLoadAttempted = false;
     bool sampleUnloaded = false;
+    bool isStream = false;
 };
 
 struct AudioState {
@@ -1371,17 +1372,20 @@ void QueueMixedVoices(float a_deltaMs, int frameCount) {
 
 int CreateVoiceState(const std::string& a_path, float a_pan, float a_volume,
                      int a_note = 96, bool a_applyFrequencyMultiplier = false,
-                     int a_referenceNote = 48) {
+                     int a_referenceNote = 48, bool a_isStream = false) {
     auto sample = DecodeSound(a_path);
     if (!sample || sample->stereo.empty()) return 0;
     AccountSoundMemory(a_path, *sample);
-    State().loadedSounds.insert(a_path);
-    g_loadedSoundSamples[a_path] = sample;
-    g_loadedSoundModes.try_emplace(a_path, 0);
-    g_loadedSoundResourceKinds.try_emplace(a_path, RetailSoundResourceKind(a_path));
+    if (!a_isStream) {
+        State().loadedSounds.insert(a_path);
+        g_loadedSoundSamples[a_path] = sample;
+        g_loadedSoundModes.try_emplace(a_path, 0);
+        g_loadedSoundResourceKinds.try_emplace(a_path, RetailSoundResourceKind(a_path));
+    }
 
     const int id = State().nextVoiceId++;
     VoiceState voice;
+    voice.isStream = a_isStream;
     voice.soundFile = a_path;
     voice.sample = std::move(sample);
     voice.sampleLoadAttempted = true;
@@ -1444,7 +1448,8 @@ int GM_CDECL gmf_unloadSound(gmThread* a_thread) {
     State().soundLengthMs.erase(path);
     g_loadedSoundSamples.erase(path);
     for (auto& entry : State().voices) {
-        if (entry.second.soundFile == path) entry.second.sampleUnloaded = true;
+        if (entry.second.soundFile == path && !entry.second.isStream)
+            entry.second.sampleUnloaded = true;
     }
     g_loadedSoundModes.erase(path);
     g_loadedSoundResourceKinds.erase(path);
@@ -1757,7 +1762,7 @@ int GM_CDECL gmf_playStream(gmThread* a_thread) {
         return GM_OK;
     }
     const int id = CreateVoiceState(path, pan, volume, note, false,
-                                    referenceNote);
+                                    referenceNote, true);
     if (id != 0) State().voices[id].gateDurationMs = gate;
     a_thread->PushInt(id);
     return GM_OK;

@@ -368,9 +368,10 @@ int GM_CDECL gmf_ENTITY_GetMixerIDFromType(gmThread* a_thread) {
 }
 
 struct TelescopeData {
-    float segmentWidth = 0.0f;  // length along the extension axis, per segment
-    float segmentHeight = 0.0f; // width perpendicular to the extension axis
-    int numSegments = 0;
+    // Retail's telescope constructor initializes both dimensions to 0.61.
+    float segmentWidth = 0.61f;  // length along the extension axis, per segment
+    float segmentHeight = 0.61f; // width perpendicular to the extension axis
+    int numSegments = 32;
     int numberOfSolidSegments = 0;
     bool numberOfSolidSegmentsExplicit = false; // true once setNumberOfSolidSegments() is called
     float extensionPerc = 0.0f;
@@ -379,14 +380,23 @@ struct TelescopeData {
     int collisionCategory = 0;
     int categoriesToCollideWith = 0;
     b2Body* body = nullptr;
+    std::vector<b2Body*> previousBodies;
     int builtSolidSegments = -1; // solid-segment count the current fixture (if any) was built for
+
+    void ResetForReuse() {
+        auto retained = std::move(previousBodies);
+        if (body) retained.push_back(body);
+        body = nullptr;
+        *this = TelescopeData{};
+        previousBodies = std::move(retained);
+    }
 
     int ComputeSolidSegments() const {
         if (numberOfSolidSegmentsExplicit) return numberOfSolidSegments;
-        int approx = (int)std::lround((double)numSegments * (double)extensionPerc);
-        if (approx < 0) approx = 0;
-        if (approx > numSegments) approx = numSegments;
-        return approx;
+        const double extended = static_cast<double>(numSegments) * extensionPerc;
+        if (!(extended > 0.0) || numSegments <= 0) return 0;
+        if (extended >= numSegments) return numSegments;
+        return static_cast<int>(extended);
     }
 
     void EnsureBody() {
@@ -457,9 +467,14 @@ struct TelescopeData {
         body->CreateFixture(&fd);
     }
 
-    ~TelescopeData() {
+    void DestroyBodies() {
         if (body) GetPhysicsWorld().DestroyBody(body);
+        body = nullptr;
+        for (b2Body* oldBody : previousBodies) GetPhysicsWorld().DestroyBody(oldBody);
+        previousBodies.clear();
     }
+
+    ~TelescopeData() { DestroyBodies(); }
 };
 gmType g_telescopeType = -1;
 TelescopeData* ThisTelescope(gmThread* a_thread) { return (TelescopeData*)a_thread->ThisUserCheckType(g_telescopeType); }
@@ -490,7 +505,7 @@ int GM_CDECL gmf_telescope_getNumSegments(gmThread* a_thread) {
 int GM_CDECL gmf_telescope_setNumberOfSolidSegments(gmThread* a_thread) {
     TelescopeData* t = ThisTelescope(a_thread); if (!t) return GM_OK;
     GM_CHECK_NUM_PARAMS(1); GM_INT_PARAM(v, 0, 0);
-    t->numberOfSolidSegments = v;
+    t->numberOfSolidSegments = std::clamp(v, 0, std::max(t->numSegments, 0));
     t->numberOfSolidSegmentsExplicit = true;
     t->RebuildShapeIfNeeded();
     return GM_OK;
@@ -504,6 +519,7 @@ int GM_CDECL gmf_telescope_setExtensionPerc(gmThread* a_thread) {
     TelescopeData* t = ThisTelescope(a_thread); if (!t) return GM_OK;
     GM_CHECK_NUM_PARAMS(1); GM_FLOAT_OR_INT_PARAM(v, 0, 0.0f);
     t->extensionPerc = v;
+    t->numberOfSolidSegmentsExplicit = false;
     t->RebuildShapeIfNeeded();
     return GM_OK;
 }
@@ -582,8 +598,41 @@ void GM_CDECL TelescopeGCDestruct(gmMachine*, gmUserObject* a_object) {
     delete (TelescopeData*)a_object->m_user;
 }
 int GM_CDECL gmf_entity_addTelescope(gmThread* a_thread) {
-    a_thread->PushNewUser(new TelescopeData(), g_telescopeType);
+    gmMachine& machine = *a_thread->GetMachine();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    if (!self) return GM_EXCEPTION;
+    gmVariable slotsValue = self->Get(&machine, "__telescopeSlots");
+    gmTableObject* slots = slotsValue.GetTableObjectSafe();
+    if (!slots) {
+        slots = machine.AllocTableObject();
+        self->Set(&machine, "__telescopeSlots", gmVariable(slots));
+    }
+    gmVariable countValue = self->Get(&machine, "__telescopeCount");
+    const int count = countValue.m_type == GM_INT ? countValue.m_value.m_int : 0;
+    gmVariable value = slots->Get(count);
+    if (value.m_type == g_telescopeType) {
+        auto* telescope = static_cast<TelescopeData*>(value.GetUserObjectSafe()->m_user);
+        telescope->ResetForReuse();
+    } else {
+        value = gmVariable(machine.AllocUserObject(new TelescopeData(), g_telescopeType));
+        slots->Set(&machine, count, value);
+    }
+    self->Set(&machine, "__telescopeCount", gmVariable((gmint)(count + 1)));
+    a_thread->Push(value);
     return GM_OK;
+}
+
+void DestroyEntityTelescopeBodies(gmMachine& machine, const gmVariable& entity) {
+    gmTableObject* self = EntityStorage(entity);
+    if (!self) return;
+    gmTableObject* slots = self->Get(&machine, "__telescopeSlots").GetTableObjectSafe();
+    if (!slots) return;
+    for (int i = 0; i < slots->Count(); ++i) {
+        gmVariable value = slots->Get(i);
+        if (value.m_type != g_telescopeType) continue;
+        auto* telescope = static_cast<TelescopeData*>(value.GetUserObjectSafe()->m_user);
+        if (telescope) telescope->DestroyBodies();
+    }
 }
 
 
@@ -900,6 +949,7 @@ void FlushEntityDeletions(gmMachine& a_machine, bool a_deleteAll) {
                     entity, GetEngineContext().processManager);
                 RemoveEntityFromVideoDrawMap(a_machine, entity);
                 DetachEntityOwnedAnimations(a_machine, entity);
+                DestroyEntityTelescopeBodies(a_machine, entity);
                 DestroyPhysicsDataForEntity(a_machine, entity);
                 UnrootGmVariable(a_machine, EntityScriptValue(entity));
             }
@@ -979,6 +1029,7 @@ void FlushEntityDeletions(gmMachine& a_machine, bool a_deleteAll) {
                 entity, GetEngineContext().processManager);
             RemoveEntityFromVideoDrawMap(a_machine, entity);
             DetachEntityOwnedAnimations(a_machine, entity);
+            DestroyEntityTelescopeBodies(a_machine, entity);
             DestroyPhysicsDataForEntity(a_machine, entity);
             UnrootGmVariable(a_machine, EntityScriptValue(entity));
         }
@@ -1912,7 +1963,9 @@ int GM_CDECL gmf_entity_initializeScreenExtents(gmThread* a_thread) {
 }
 
 int GM_CDECL gmf_entity_clearTelescopes(gmThread* a_thread) {
-    (void)a_thread;
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    if (!self) return GM_EXCEPTION;
+    self->Set(a_thread->GetMachine(), "__telescopeCount", gmVariable((gmint)0));
     return GM_OK;
 }
 
@@ -2883,8 +2936,6 @@ void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int
     a_table->Set(&a_machine, "getVectorToNormalized", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getVectorToNormalized)));
     a_table->Set(&a_machine, "setIsEnabled", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setIsEnabled)));
     a_table->Set(&a_machine, "isEnabled", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isEnabled)));
-    a_table->Set(&a_machine, "setIsAutoRemove", gmVariable(a_machine.AllocFunctionObject(gmf_entity_noop)));
-    a_table->Set(&a_machine, "setIsAutoRemoveStranded", gmVariable(a_machine.AllocFunctionObject(gmf_entity_noop)));
     a_table->Set(&a_machine, "setIsInvisible", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setIsInvisible)));
     a_table->Set(&a_machine, "setIsStaticDraw", gmVariable(a_machine.AllocFunctionObject(gmf_entity_setIsStaticDraw)));
     a_table->Set(&a_machine, "isStaticDraw", gmVariable(a_machine.AllocFunctionObject(gmf_entity_isStaticDraw)));
@@ -2954,7 +3005,6 @@ void InjectEntityHandleMethods(gmMachine& a_machine, gmTableObject* a_table, int
     a_table->Set(&a_machine, "playSound", gmVariable(a_machine.AllocFunctionObject(gmf_entity_playSound)));
     a_table->Set(&a_machine, "playSoundWithMixer", gmVariable(a_machine.AllocFunctionObject(gmf_entity_playSoundWithMixer)));
     a_table->Set(&a_machine, "playInstrumentWithMixer", gmVariable(a_machine.AllocFunctionObject(gmf_entity_playInstrumentWithMixer)));
-    a_table->Set(&a_machine, "setIsDeletable", gmVariable(a_machine.AllocFunctionObject(gmf_entity_noop)));
     if (!isBehaviorTable)
         a_table->Set(&a_machine, "getObjectID", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getObjectID)));
     a_table->Set(&a_machine, "getUID", gmVariable(a_machine.AllocFunctionObject(gmf_entity_getUID)));
