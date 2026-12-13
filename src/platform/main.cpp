@@ -99,15 +99,7 @@ FILE* OpenTextFileForWrite(const std::filesystem::path& a_path) {
 }
 
 int KeyboardEventAliasCodes(int scancode, int* codes, int capacity) {
-    // Retail PS3 menus commonly accept both KEYBOARD_LEFT and JOYSTICK0_LEFT
-    // in one key handler. Dispatching both for one PC arrow press navigates
-    // twice. Keep joystick aliases in held-key/onKeyType polling, where some
-    // UI scripts listen only for JOYSTICK0_UP/DOWN, but avoid the duplicate
-    // discrete event. Physical controller events still use their own path.
-    if (scancode == PlatformKeyCode::Left || scancode == PlatformKeyCode::Right ||
-        scancode == PlatformKeyCode::Up || scancode == PlatformKeyCode::Down) {
-        return 0;
-    }
+    if (SystemConfig::Get().devKeyboard) return 0;
     return KeyboardJoystickAliasCodes(scancode, codes, capacity);
 }
 
@@ -533,12 +525,14 @@ int main(int argc, char** argv) {
         std::vector<int> hKeyDown, hKeyUp, hMouseDown, hMouseUp;
         harness.BeginFrame(hKeyDown, hKeyUp, hMouseDown, hMouseUp);
         for (int sc : hKeyDown) {
-            if (sc == KeyCode::F1) {
+            if (sc == KeyCode::F1 && SystemConfig::Get().devKeyboard) {
                 OpenScriptConsole(processManager, vm.Machine());
                 continue;
             }
-            processManager.DispatchKeyEvent(sc, true);
-            DispatchKeyEventToEntities(sc, true);
+            if (SystemConfig::Get().devKeyboard) {
+                processManager.DispatchKeyEvent(sc, true);
+                DispatchKeyEventToEntities(sc, true);
+            }
             int aliases[32];
             int count = KeyboardEventAliasCodes(sc, aliases, 32);
             for (int i = 0; i < count; ++i) {
@@ -547,8 +541,10 @@ int main(int argc, char** argv) {
             }
         }
         for (int sc : hKeyUp) {
-            processManager.DispatchKeyReleaseEvent(sc);
-            DispatchKeyEventToEntities(sc, false);
+            if (SystemConfig::Get().devKeyboard) {
+                processManager.DispatchKeyReleaseEvent(sc);
+                DispatchKeyEventToEntities(sc, false);
+            }
             int aliases[32];
             int count = KeyboardEventAliasCodes(sc, aliases, 32);
             for (int i = 0; i < count; ++i) {
@@ -582,7 +578,7 @@ int main(int argc, char** argv) {
                     exitRequested = true;
                     break;
                 case PlatformEventType::KeyDown:
-                    if (event.code == KeyCode::F1 && !event.repeat) {
+                    if (event.code == KeyCode::F1 && !event.repeat && SystemConfig::Get().devKeyboard) {
                         OpenScriptConsole(processManager, vm.Machine());
                         break;
                     }
@@ -590,9 +586,12 @@ int main(int argc, char** argv) {
                     // Escape is an in-game cancel action; close the host
                     // window to quit rather than swallowing that key.
                     if (event.repeat) break;
-                    if (event.code == PlatformKeyCode::Equals) physicsDebugDraw = !physicsDebugDraw;
-                    processManager.DispatchKeyEvent(event.code, true);
-                    DispatchKeyEventToEntities(event.code, true);
+                    if (event.code == PlatformKeyCode::Equals && SystemConfig::Get().devKeyboard)
+                        physicsDebugDraw = !physicsDebugDraw;
+                    if (SystemConfig::Get().devKeyboard) {
+                        processManager.DispatchKeyEvent(event.code, true);
+                        DispatchKeyEventToEntities(event.code, true);
+                    }
                     {
                         int aliases[32];
                         const int count = KeyboardEventAliasCodes(event.code, aliases, 32);
@@ -603,8 +602,10 @@ int main(int argc, char** argv) {
                     }
                     break;
                 case PlatformEventType::KeyUp:
-                    processManager.DispatchKeyReleaseEvent(event.code);
-                    DispatchKeyEventToEntities(event.code, false);
+                    if (SystemConfig::Get().devKeyboard) {
+                        processManager.DispatchKeyReleaseEvent(event.code);
+                        DispatchKeyEventToEntities(event.code, false);
+                    }
                     {
                         int aliases[32];
                         const int count = KeyboardEventAliasCodes(event.code, aliases, 32);
@@ -659,17 +660,17 @@ int main(int argc, char** argv) {
         const uint8_t* keyState = hostFrontend->KeyboardState(keyCount);
         for (int sc = 0; sc < keyCount; ++sc) {
             if (keyState[sc]) {
-                heldKeys.push_back(sc);
+                if (SystemConfig::Get().devKeyboard) heldKeys.push_back(sc);
                 int aliases[32];
-                int count = KeyboardJoystickAliasCodes(sc, aliases, 32);
+                int count = KeyboardEventAliasCodes(sc, aliases, 32);
                 for (int i = 0; i < count; ++i) heldKeys.push_back(aliases[i]);
             }
         }
         for (int sc : harness.HeldKeys()) {
             if (sc >= 0 && (sc >= keyCount || !keyState[sc])) {
-                heldKeys.push_back(sc);
+                if (SystemConfig::Get().devKeyboard) heldKeys.push_back(sc);
                 int aliases[32];
-                int count = KeyboardJoystickAliasCodes(sc, aliases, 32);
+                int count = KeyboardEventAliasCodes(sc, aliases, 32);
                 for (int i = 0; i < count; ++i) heldKeys.push_back(aliases[i]);
             }
         }

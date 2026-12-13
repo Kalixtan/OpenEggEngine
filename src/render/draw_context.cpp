@@ -127,7 +127,7 @@ int GM_CDECL DC_gmf_setAttrCulling(gmThread* a_thread) {
     });
 }
 
-static unsigned int RetailDrawOrderKey(const gmVariable& value, bool transparent) {
+unsigned int RetailDrawOrderKey(const gmVariable& value, bool transparent) {
     float z;
     static_assert(sizeof(z) == sizeof(value.m_value.m_int));
     std::memcpy(&z, &value.m_value.m_int, sizeof(z));

@@ -4,6 +4,7 @@
 #include "gmStringObject.h"
 #include "../bindings/vector2d_bindings.h"
 #include "../core/engine_context.h"
+#include "../core/system_config.h"
 #include "../core/localization.h"
 #include "../render/renderer.h"
 #include <string>
@@ -48,6 +49,12 @@ const ControllerAlias kAliases[] = {
     {"JOYSTICK0_LS_DOWN", PlatformPadButton::DpadDown, KeyCode::S},
     {"JOYSTICK0_LS_LEFT", PlatformPadButton::DpadLeft, KeyCode::A},
     {"JOYSTICK0_LS_RIGHT", PlatformPadButton::DpadRight, KeyCode::D},
+    {"JOYSTICK0_L2", -1, KeyCode::Num1},
+    {"JOYSTICK0_R2", -1, KeyCode::Num3},
+    {"JOYSTICK0_RS_UP", -1, KeyCode::I},
+    {"JOYSTICK0_RS_DOWN", -1, KeyCode::K},
+    {"JOYSTICK0_RS_LEFT", -1, KeyCode::J},
+    {"JOYSTICK0_RS_RIGHT", -1, KeyCode::L},
 };
 constexpr int kNumberedButtons[] = {
     PlatformPadButton::A, PlatformPadButton::B,
@@ -332,12 +339,30 @@ bool KeyDown(int code) {
     if (!g_frontend) return false;
     if (code >= 0 && code < 3)
         return g_virtualMouseButtons[code] || Frontend().IsMouseButtonDown(code);
-    if (code >= kNumberedButtonBase && code < kNumberedButtonBase + kNumberedButtonCount)
-        return Frontend().IsControllerButtonDown(0, kNumberedButtons[code - kNumberedButtonBase]);
+    if (code >= kNumberedButtonBase && code < kNumberedButtonBase + kNumberedButtonCount) {
+        const int button = kNumberedButtons[code - kNumberedButtonBase];
+        if (Frontend().IsControllerButtonDown(0, button)) return true;
+        if (SystemConfig::Get().devKeyboard) return false;
+        for (const auto& alias : kAliases) {
+            const int key = alias.fallback;
+            if (alias.button == button && key > KeyCode::Unknown && key < KeyCode::Count &&
+                (g_virtualKeys[key] || Frontend().IsKeyDown(key))) return true;
+        }
+        return false;
+    }
     if (code >= kAliasBase && code < kAliasBase + kAliasCount) {
         const ControllerAlias& alias = kAliases[code - kAliasBase];
-        if (Frontend().IsControllerButtonDown(0, alias.button)) return true;
-        code = alias.fallback;
+        if (alias.button >= 0 && Frontend().IsControllerButtonDown(0, alias.button)) return true;
+        if (SystemConfig::Get().devKeyboard) return false;
+        for (int i = 0; i < kAliasCount; ++i) {
+            if (AliasCode(i) != code) continue;
+            const int key = kAliases[i].fallback;
+            if (key > KeyCode::Unknown && key < KeyCode::Count &&
+                (g_virtualKeys[key] || Frontend().IsKeyDown(key))) return true;
+        }
+        return false;
+    } else if (!SystemConfig::Get().devKeyboard) {
+        return false;
     }
     if (code <= KeyCode::Unknown || code >= KeyCode::Count) return false;
     if (g_virtualKeys[code]) return true;
@@ -390,20 +415,26 @@ int GM_CDECL gmf_getJoystickAxis(gmThread* a_thread) {
     float value = 0.0f;
     if (g_frontend && Frontend().IsControllerPresent(joyIndex)) {
         value = Frontend().ControllerAxis(joyIndex, axis);
-    } else if (joyIndex == 0) {
+    }
+    if (joyIndex == 0 && !SystemConfig::Get().devKeyboard && g_frontend) {
+        const auto held = [](int key) {
+            return g_virtualKeys[key] || Frontend().IsKeyDown(key);
+        };
+        float simulated = 0.0f;
         if (axis == 0) {
-            if (KeyDown(KeyCode::D) || KeyDown(KeyCode::Right)) value += 1.0f;
-            if (KeyDown(KeyCode::A) || KeyDown(KeyCode::Left)) value -= 1.0f;
+            if (held(KeyCode::D) || held(KeyCode::Right)) simulated += 1.0f;
+            if (held(KeyCode::A) || held(KeyCode::Left)) simulated -= 1.0f;
         } else if (axis == 1) {
-            if (KeyDown(KeyCode::W) || KeyDown(KeyCode::Up)) value += 1.0f;
-            if (KeyDown(KeyCode::S) || KeyDown(KeyCode::Down)) value -= 1.0f;
+            if (held(KeyCode::W) || held(KeyCode::Up)) simulated += 1.0f;
+            if (held(KeyCode::S) || held(KeyCode::Down)) simulated -= 1.0f;
         } else if (axis == 2) {
-            if (KeyDown(KeyCode::L)) value += 1.0f;
-            if (KeyDown(KeyCode::J)) value -= 1.0f;
+            if (held(KeyCode::L)) simulated += 1.0f;
+            if (held(KeyCode::J)) simulated -= 1.0f;
         } else if (axis == 3) {
-            if (KeyDown(KeyCode::I)) value += 1.0f;
-            if (KeyDown(KeyCode::K)) value -= 1.0f;
+            if (held(KeyCode::I)) simulated += 1.0f;
+            if (held(KeyCode::K)) simulated -= 1.0f;
         }
+        if (simulated != 0.0f) value = simulated;
     }
     a_thread->PushFloat(value);
     return GM_OK;
@@ -675,6 +706,14 @@ int KeyboardJoystickAliasCodes(int scancode, int* codes, int capacity) {
     int count = 0;
     for (int i = 0; i < kAliasCount; ++i) {
         if (kAliases[i].fallback == scancode && count < capacity) {
+            for (int j = 0; j < kNumberedButtonCount && count < capacity; ++j) {
+                if (kNumberedButtons[j] != kAliases[i].button) continue;
+                const int numbered = kNumberedButtonBase + j;
+                bool present = false;
+                for (int k = 0; k < count; ++k) present |= codes[k] == numbered;
+                if (!present) codes[count++] = numbered;
+            }
+            if (count >= capacity) break;
             const int code = AliasCode(i);
             bool alreadyAdded = false;
             for (int j = 0; j < count; ++j) alreadyAdded |= codes[j] == code;
@@ -693,7 +732,7 @@ int HeldControllerCodes(int* codes, int capacity) {
     }
     for (int i = 0; i < kAliasCount; ++i) {
         if (std::string(kAliases[i].name).find("JOYSTICK0_LS_") == 0) continue;
-        if (!Frontend().IsControllerButtonDown(0, kAliases[i].button)) continue;
+        if (kAliases[i].button < 0 || !Frontend().IsControllerButtonDown(0, kAliases[i].button)) continue;
         const int code = AliasCode(i);
         bool alreadyAdded = false;
         for (int j = 0; j < count; ++j) alreadyAdded |= codes[j] == code;
@@ -732,14 +771,7 @@ void RegisterInputBindings(gmMachine& a_machine, PlatformFrontend& a_frontend) {
         g->Set(&a_machine, kAliases[i].name, gmVariable((gmint)code));
     }
 
-    // Remaining aliases still use keyboard fallbacks until trigger and
-    // right-stick digital thresholds are implemented.
-    g->Set(&a_machine, "JOYSTICK0_L2", gmVariable((gmint)KeyCode::Num1));
-    g->Set(&a_machine, "JOYSTICK0_R2", gmVariable((gmint)KeyCode::Num3));
-    g->Set(&a_machine, "JOYSTICK0_RS_UP", gmVariable((gmint)KeyCode::I));
-    g->Set(&a_machine, "JOYSTICK0_RS_DOWN", gmVariable((gmint)KeyCode::K));
-    g->Set(&a_machine, "JOYSTICK0_RS_LEFT", gmVariable((gmint)KeyCode::J));
-    g->Set(&a_machine, "JOYSTICK0_RS_RIGHT", gmVariable((gmint)KeyCode::L));
+    // Physical trigger and right-stick digital thresholds are not yet mapped.
 
     g->Set(&a_machine, "MOUSE_LEFTBUTTON", gmVariable((gmint)0));
     g->Set(&a_machine, "MOUSE_RIGHTBUTTON", gmVariable((gmint)1));

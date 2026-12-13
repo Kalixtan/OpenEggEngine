@@ -1,5 +1,6 @@
 #include "gmThread.h"
 #include "shape_bindings.h"
+#include "entity_handle.h"
 #include "shader_parameters.h"
 #include "vector2d_bindings.h"
 #include "../render/draw_context.h"
@@ -741,10 +742,10 @@ int GM_CDECL gmf_shapeBindEntityShader(gmThread* a_thread) {
     const int numParams = a_thread->GetNumParams();
     if (numParams != 1 && numParams != 2) return GM_EXCEPTION;
     const gmVariable entity = a_thread->Param(0);
-    if (entity.m_type != GM_TABLE) return GM_EXCEPTION;
+    gmTableObject* entityTable = EntityHandleStorage(entity);
+    if (!entityTable) return GM_EXCEPTION;
     shape->shaderSlot = numParams == 2 ? a_thread->ParamInt(1, 0) : 0;
     gmMachine& machine = *a_thread->GetMachine();
-    gmTableObject* entityTable = (gmTableObject*)machine.GetObject(entity.m_value.m_ref);
     gmVariable objectId = entityTable->Get(&machine, "__objectID");
     if (objectId.m_type != GM_INT) return GM_EXCEPTION;
     shape->shaderEntityId = objectId.m_value.m_int;

@@ -186,15 +186,14 @@ int GM_CDECL gmf_STRINGHELPER_ConvertHexStringToInt(gmThread* a_thread) {
  * @ingroup script_api
  * @brief `STRINGHELPER_GetFirstOccurrence`
  * Script call: `STRINGHELPER_GetFirstOccurrence(needle: string, haystack: string) -> int`.
- * Returns the 1-based match position, or 0 if there is no match.
+ * Returns the zero-based byte position, or -1 if there is no match.
  */
 int GM_CDECL gmf_STRINGHELPER_GetFirstOccurrence(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(2);
     GM_STRING_PARAM(needle, 0, "");
     GM_STRING_PARAM(haystack, 1, "");
-    if (!needle || !*needle) { a_thread->PushInt(0); return GM_OK; }
     const char* found = std::strstr(haystack, needle);
-    a_thread->PushInt(found ? (gmint)((found - haystack) + 1) : 0);
+    a_thread->PushInt(found ? (gmint)(found - haystack) : -1);
     return GM_OK;
 }
 
@@ -277,7 +276,8 @@ int GM_CDECL gmf_MakeGMScriptFilename(gmThread* a_thread) {
  * @ingroup script_api
  * @brief `STRINGHELPER_GetLastOccurrence`
  * Script call: `STRINGHELPER_GetLastOccurrence(needle: string, haystack: string) -> int`.
- * Returns the 1-based last match position, or 0 if there is no match.
+ * Returns -1 if absent. Matching searches return a 1-based position locally;
+ * the sampled retail build hangs on a matching search.
  */
 int GM_CDECL gmf_STRINGHELPER_GetLastOccurrence(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(2);
@@ -286,7 +286,7 @@ int GM_CDECL gmf_STRINGHELPER_GetLastOccurrence(gmThread* a_thread) {
     if (!needle || !*needle) { a_thread->PushInt(0); return GM_OK; }
     std::string hay(haystack);
     size_t pos = hay.rfind(needle);
-    a_thread->PushInt(pos == std::string::npos ? 0 : (gmint)(pos + 1));
+    a_thread->PushInt(pos == std::string::npos ? -1 : (gmint)(pos + 1));
     return GM_OK;
 }
 

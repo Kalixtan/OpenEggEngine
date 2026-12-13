@@ -3,6 +3,8 @@
 #include <vector>
 #include <functional>
 
+unsigned int RetailDrawOrderKey(const gmVariable& value, bool transparent);
+
 struct DrawContext {
     bool depthTest = true;
     int depthCompareIndex = 2; // VIDEOPARAMS_LESS_EQUAL

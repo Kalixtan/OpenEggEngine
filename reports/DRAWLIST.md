@@ -984,3 +984,142 @@ captures and a forward-order capture contain all seven shapes and are identical;
 the earlier omission's cause remains unconfirmed. Scene, capture script and
 images are ignored under `tests/drawlist/videohelper_edge_sweep/` and
 `networking/agent-work/`.
+
+A headless blank-editor keyboard test reproduced a missing Basic Object: its
+script failed while binding an entity shader, then again when setting a vertex
+parameter. Both bindings now accept native entity handles. The object renders
+and the menu reopens in the same test. A paired retail probe matches 5/5
+completion readings for entity shader binding and vertex/fragment parameters;
+it does not verify shader pixels. The user's separate partially blank menu
+screen has not yet been reproduced.
+
+Further headless keyboard checks selected a second Basic Object and a
+second-row object, then reopened the Objects menu. Both menus remained
+populated; the second Basic Object was visible during placement. These are
+limited local checks and do not rule out the reported blank section with other
+objects or save data. Harnesses and captures are in ignored
+`networking/agent-work/editor-note-hang/`.
+
+The native SauceBase draw previously ran immediately while the frame's
+background clear was still queued. It now submits at the entity's draw-list
+position. In a headless blank-editor fixture, one decoration each from Nature,
+Lizzywanders and Hohokum now renders after placement. This is a visibility
+check, not a retail pixel comparison or a test of every decoration.
+
+The retail SauceBase draw at `0x1c25a0` calls the animation colour helper
+`0x1d1b18`, which resolves both names through the active scheme table at
+`0x1d0b48`. OpenEgg now uses that table and the same argument order as its
+script-facing animation colour helper. A local editor fixture confirms an
+active-scheme override reaches a Nature decoration; retail pixel matching,
+transition timing and the native draw cache remain unverified.
+
+A subsequent 1920×1080, MSAA-free retail editor capture shows a Nature
+PineNeedles decoration after creation and configuration. The direct-launch
+fixture bypassed the editor undo event after placement, so it checks rendering
+only. OpenEgg also displays the decoration. A follow-up captures an unselected decoration after the retail post-draw
+callback. Both engines report camera position (19.52, 10.98) and the same
+scheme 152 `bg_out` and `bg_fill` values at ticks 180, 250 and 490. The
+rendered decoration still differs at a later frame: common line colours
+include RGB (184, 164, 154) on retail and (225, 200, 188) in OpenEgg. Cursor
+animation and other editor elements differ, so this is not a pixel parity
+score. A screenshot requested during update produced a partial frame and is
+not valid evidence. Palette and draw state still need tracing.
+The ignored fixture and captures are in `networking/agent-work/editor-note-hang/`.
+
+A separate animation probe uses the same Nature FSA, palette names and scheme
+on a black background. Both captures contain the same major palette colours,
+including RGB (225, 200, 188) and (187, 166, 156); their edge coverage differs.
+This narrows the editor mismatch but does not establish palette or blending
+parity. A follow-up with the editor background failed its visibility gate and
+was discarded, even though two consecutive captured frames matched.
+
+The retail editor identifies the decoration's colours as `bg_out` and
+`bg_fill`, bank 0. Reapplying those palette colours every update left the
+sampled decoration region unchanged, so later palette replacement is not
+established as the cause. A separate black-background animation probe showed
+that changing DrawList RGB to 0.5 did not tint this animation on retail; its
+three captured frames passed the visibility and stability checks. These
+checks do not explain the editor mismatch.
+
+A corrected standalone scene draws the same animation over an opaque editor-
+coloured quad. Both engines produce the same major interior colours, while
+edge coverage still differs; the retail capture passed its visibility and
+stability gate. Reapplying the palette again in retail post-draw also left the
+sampled editor region unchanged. The remaining difference is specific to the
+editor scene or native entity draw path; its cause is still unknown.
+
+The three consecutive black colour previews in the editor correspond to
+schemes 87–89 in the supplied `Platformer/colours.dat`; their preview colours
+are black in that data. A retail/OpenEgg script probe matches 21/21 sampled
+readings for those schemes and their neighbours. Other black previews and
+other retail data versions have not been checked.
+
+Retail SauceBase draw `0x1c25a0` checks only `pulseAnimData[0].anim` when
+choosing pulse or idle data. A retail editor probe with the first animation
+stopped and a second animation playing kept the idle image. OpenEgg previously
+selected pulse data if any entry played; it now checks the first entry. Local
+checks also confirm the first playing entry selects pulse data. This fixes that
+selection case, not the remaining decoration colour difference.
+
+The native SauceBase draw also checks the static-draw flag and the first
+pulse animation's hidden state. A retail editor probe with both set did not
+draw the decoration. OpenEgg now skips that draw in the same case; local
+controls still draw when either flag is clear. Missing or invalid first
+animations in this state have not been tested.
+
+Retail SauceBase reads each animation entry's `scaleX` and `scaleY` during
+native draw construction. A Nature decoration probe using scale (2, 0.5)
+showed the entry scales around the entity origin; with an offset of (1, 0.5),
+the offset is scaled too. OpenEgg now applies the scale before the entry
+translation. In two 1920×1080 headless checks, the visible bounds matched
+retail within one pixel. Other scales, rotations and the remaining colour
+mismatch are not covered by these checks.
+
+Retail also applies the entity's `xFlip` value to the native decoration
+transform. Headless probes with -1 and 2 showed a horizontal flip and a
+doubled width respectively. OpenEgg now applies the value with the animation
+scale; the sampled visible bounds match retail within two pixels. Rotation
+and colour output need further comparison.
+
+A further headless Nature probe combined a quarter-turn body direction,
+`xFlip = -1`, and scale (2, 0.5). Retail and OpenEgg produced the same sampled
+visible bounds at 1920×1080 with MSAA off. Pixel coverage and colour still
+differ, and other rotation/scale combinations remain unverified.
+
+Retail caches the native decoration draw list until the colour scheme or first
+pulse animation's playing state changes, an explicit redraw is requested, or
+the entity is being edited. In a retail Nature probe, changing an entry's
+scale without a redraw left the image unchanged; requesting a redraw updated
+it. OpenEgg now caches the corresponding draw data. Headless checks also
+confirm that editing rebuilds it. Other cache invalidation cases and the
+decoration colour mismatch still need comparison.
+
+The retail native draw also reads `isTriColoured` and, when set, applies
+`colour3` to animation palette entry 3. OpenEgg now does the same. A
+headless CraigDangerComputer probe shows a visible change in both engines
+when that flag is disabled; it does not establish pixel parity.
+
+The retail SauceBase draw list uses its entity Z for the sort key and selects
+the transparent tier when `alphaBlend` is present, including when its value is
+zero. OpenEgg now uses the same order-key functions. Headless local checks at
+Z = -3 produced `20000163` for a null flag and `30000e9c` for both zero and
+one, as specified by the retail trace. An editor probe placed two overlapping
+pine decorations in different palette banks, then changed the first entity's
+flag from null to zero. The sampled retail decoration was unchanged, while
+OpenEgg changed 302 pixels. Both placements and flag values were logged, but
+the fixture bypasses editor undo and the cause of the mismatch is not yet
+known. With each decoration isolated, retail's overlap matches its second
+decoration in both cases; OpenEgg matches its second with a null flag and its
+first with zero. Both engines report the same two scheme colours, but the
+second decoration's sampled colour differs (retail RGB 201,139,80; OpenEgg
+246,170,98). This does not verify the full ordering or blending path.
+Retail produces the same darker sample with only one decoration and with
+either palette bank 0 or 1. Its `structVis_fill` lookup remains unchanged
+between ticks 180 and 490, so neither bank selection nor a changing script
+colour explains that sample in these captures. Ghidra also shows that the
+script colour getter and the native lookup both reach `0x1d0b48`; a separate
+colour table does not explain it.
+Reapplying the struct colour to the animation every tick was confirmed by a
+retail log marker. The sampled solid decoration colour remained RGB 201,139,80;
+the background changed, so this is not a full-frame comparison. This test
+does not establish what changes the sampled colour.

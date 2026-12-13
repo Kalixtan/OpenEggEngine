@@ -4,6 +4,7 @@
 #include "../core/engine_context.h"
 #include "../core/physics_world.h"
 #include "../bindings/entity_bindings.h"
+#include "../bindings/entity_handle.h"
 #include "../bindings/shape_bindings.h"
 #include "../bindings/process_handle_bindings.h"
 #include "../bindings/animation_bindings.h"
@@ -363,8 +364,9 @@ int GM_CDECL gmf_setVertexShaderParam(gmThread* a_thread) {
     const gmVariable target = a_thread->Param(0);
     gmMachine& machine = *a_thread->GetMachine();
     int entityId = 0;
-    if (target.m_type == GM_TABLE) {
-        gmTableObject* entity = (gmTableObject*)machine.GetObject(target.m_value.m_ref);
+    if (target.m_type == GM_TABLE || IsEntityHandle(target)) {
+        gmTableObject* entity = EntityHandleStorage(target);
+        if (!entity) return GM_EXCEPTION;
         const gmVariable objectId = entity->Get(&machine, "__objectID");
         if (objectId.m_type != GM_INT) return GM_EXCEPTION;
         entityId = objectId.m_value.m_int;
@@ -400,8 +402,9 @@ int GM_CDECL gmf_setFragmentShaderParam(gmThread* a_thread) {
     gmMachine& machine = *a_thread->GetMachine();
     const gmVariable target = a_thread->Param(0);
     int entityId = 0;
-    if (target.m_type == GM_TABLE) {
-        auto* entity = static_cast<gmTableObject*>(machine.GetObject(target.m_value.m_ref));
+    if (target.m_type == GM_TABLE || IsEntityHandle(target)) {
+        gmTableObject* entity = EntityHandleStorage(target);
+        if (!entity) return GM_EXCEPTION;
         const gmVariable objectId = entity->Get(&machine, "__objectID");
         if (objectId.m_type != GM_INT) return GM_EXCEPTION;
         entityId = objectId.m_value.m_int;

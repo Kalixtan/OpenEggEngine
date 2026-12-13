@@ -271,6 +271,11 @@ endif()
 
 add_executable(OpenEgg src/platform/main.cpp)
 target_link_libraries(OpenEgg PRIVATE OpenEgg_frontend OpenEgg_backend)
+set_property(TARGET OpenEgg APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/CONTROLS.txt")
+add_custom_command(TARGET OpenEgg POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${CMAKE_CURRENT_SOURCE_DIR}/CONTROLS.txt" "$<TARGET_FILE_DIR:OpenEgg>/CONTROLS.txt"
+  COMMENT "Copying keyboard controls beside OpenEgg")
 if(UNIX AND NOT APPLE)
   # Keep the vendored version private when desktop libraries use system FreeType.
   target_link_options(OpenEgg PRIVATE "LINKER:--exclude-libs,libopengg_freetype.a")

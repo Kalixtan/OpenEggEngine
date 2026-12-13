@@ -17,6 +17,7 @@ for results, test limitations and reproduction details.
 - [ ] `Input.setLightBar` — connect controller hardware support; currently logs the request.
 - [ ] `VideoHelper.VIDEOHELPER_DrawLine`, `VIDEOHELPER_DrawPolygon`, `VIDEOHELPER_DrawThickRect`, `VIDEOHELPER_DrawThickRectCentered` — resolve the reported rendering differences.
 - [ ] DrawList `setTextureSubImg`, textured shapes and palette updates — resolve the reported pixel mismatches.
+- [ ] SauceBase decoration rendering — verify retail draw order, colours and animation beyond the tested editor examples.
 - [ ] DrawList text rendering and icon alignment — resolve the reported font, shadow and layout mismatches.
 - [ ] DrawList static-surface depth and stencil — complete shared depth and sample behavior.
 - [ ] Physics rotation and `getDir` — trace the remaining small direction drift.
@@ -31,6 +32,7 @@ Details: [stub audit](reports/STUB_AUDIT.md), [entity bindings](reports/ENTITY_B
 - [ ] `GameSystem.isShouldPauseOnTaskSwitch` and `setShouldPauseOnTaskSwitch` — verify the flag's effect on task switching; no-argument setter behavior differs.
 - [ ] `GameMonkeyScript.saveTableToJsonFile` and `saveTableToCompressedJsonFile` — unsupported object values differ; ordinary JSON round trips match tested cases.
 - [ ] `GameMonkeyScript.setIsCheckingInfiniteLoop` — trace consumers of the stored flag.
+- [ ] `STRINGHELPER_GetLastOccurrence` — missing searches match retail; a matching retail probe hangs, while OpenEgg returns a value.
 - [ ] Input text entry, controller selection, touch and speaker features — verify platform behavior and finish applicable desktop backends.
 - [ ] Audio voice, effects and playback paths — continue waveform and lifecycle comparisons.
 - [ ] Rendering capture and synchronization — verify failed and unverified cases before drawing parity conclusions.

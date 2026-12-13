@@ -312,6 +312,10 @@ bool SystemConfig::LoadFromIni(const std::string& path) {
             bool parsed = msaa;
             valid = ParseBool(value, parsed);
             if (valid) msaa = parsed;
+        } else if (section == "system" && key == "dev_keyboard") {
+            bool parsed = devKeyboard;
+            valid = ParseBool(value, parsed);
+            if (valid) devKeyboard = parsed;
         } else if (section == "system" && key == "frame_shader") {
             frameShaderPath = value.empty() ? std::string() :
                 (std::filesystem::u8path(path).parent_path() / std::filesystem::u8path(value)).lexically_normal().u8string();

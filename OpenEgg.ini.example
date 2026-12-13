@@ -29,6 +29,9 @@ letterbox = true
 ; Enable multisample antialiasing when supported.
 msaa = false
 
+; false maps keys to controller buttons/sticks; true enables development keyboard input.
+dev_keyboard = false
+
 ; Optional GLSL 1.20 fragment shader, relative to this INI file.
 frame_shader =
 

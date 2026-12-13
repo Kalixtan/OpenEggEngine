@@ -2013,7 +2013,9 @@ int GM_CDECL gmf_entity_setIsSauceBase(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_entity_redrawSauceBase(gmThread* a_thread) {
-    (void)a_thread;
+    gmMachine& machine = *a_thread->GetMachine();
+    gmTableObject* self = EntityStorage(*a_thread->GetThis());
+    if (self) SetEntityNativeField(machine, self, "__sauceDrawCache", gmVariable::s_null);
     return GM_OK;
 }
 
@@ -4867,42 +4869,102 @@ std::vector<EntityDebugInfo> GetAllEntityDebugPositions() {
     return out;
 }
 
-void DrawSauceBaseEntityNative(gmMachine& m, gmTableObject* t, const gmVariable& a_entityVar) {
-    gmVariable mainpbVar = t->Get(&m, "mainpb");
-    float posX = 0.0f, posY = 0.0f, dirX = 1.0f, dirY = 0.0f;
-    if (!GetPhysicsBodyPosAndDir(m, mainpbVar, posX, posY, dirX, dirY)) return;
-    float z = 0.0f;
-    gmVariable zVar = t->Get(&m, "z");
-    if (zVar.m_type == GM_FLOAT) z = zVar.m_value.m_float;
-    else if (zVar.m_type == GM_INT) z = (float)zVar.m_value.m_int;
-
-    bool pulsePlaying = false;
+static bool SaucePulsePlaying(gmMachine& m, gmTableObject* t, bool* hidden = nullptr) {
+    if (hidden) *hidden = false;
     gmVariable pulseDataVar = t->Get(&m, "pulseAnimData");
     if (pulseDataVar.m_type == GM_TABLE) {
         gmTableObject* pulseData = (gmTableObject*)m.GetObject(pulseDataVar.m_value.m_ref);
-        for (int i = 0; pulseData; ++i) {
-            gmVariable entryVar = pulseData->Get(i);
-            if (entryVar.m_type != GM_TABLE) break;
-            gmTableObject* entry = (gmTableObject*)m.GetObject(entryVar.m_value.m_ref);
-            gmVariable animVar = entry->Get(&m, "anim");
-            if (IsAnimationPlayingNow(m, animVar)) { pulsePlaying = true; break; }
+        if (pulseData) {
+            gmVariable entryVar = pulseData->Get(0);
+            if (entryVar.m_type == GM_TABLE) {
+                gmTableObject* entry = (gmTableObject*)m.GetObject(entryVar.m_value.m_ref);
+                if (entry) {
+                    gmVariable anim = entry->Get(&m, "anim");
+                    gmVariable staticDraw = GetEntityNativeField(m, t, "__staticDraw");
+                    if (hidden) *hidden = staticDraw.GetIntSafe() != 0 && IsAnimationHidden(m, anim);
+                    return IsAnimationPlayingNow(m, anim);
+                }
+            }
         }
     }
-    gmVariable animDataVar = t->Get(&m, pulsePlaying ? "pulseAnimData" : "idleAnimData");
-    if (animDataVar.m_type != GM_TABLE) return;
-    gmTableObject* animData = (gmTableObject*)m.GetObject(animDataVar.m_value.m_ref);
-    if (!animData) return;
+    return false;
+}
 
-    bool haveBLR = false;
-    float blrX = 0.0f, blrY = 0.0f;
-    gmVariable blrVar = t->Get(&m, "bottomLeftRegistration_pos");
-    if (blrVar.m_type != GM_NULL) haveBLR = GetVector2D(m, blrVar, blrX, blrY);
+static gmTableObject* SauceDrawCache(gmMachine& m, gmTableObject* t, bool pulsePlaying) {
+    gmVariable cacheVar = GetEntityNativeField(m, t, "__sauceDrawCache");
+    gmTableObject* cache = cacheVar.m_type == GM_TABLE
+        ? static_cast<gmTableObject*>(m.GetObject(cacheVar.m_value.m_ref)) : nullptr;
+    if (GetEntityNativeField(m, t, "__beingEdited").GetIntSafe() != 0 || !cache ||
+        cache->Get(&m, "scheme").GetIntSafe() != GetCurrentColourSchemeID() ||
+        cache->Get(&m, "pulse").GetIntSafe() != static_cast<int>(pulsePlaying)) return nullptr;
+    return cache;
+}
 
+void DrawSauceBaseEntityNative(gmMachine& m, gmTableObject* t, const gmVariable& a_entityVar) {
+    bool hidden = false;
+    const bool pulsePlaying = SaucePulsePlaying(m, t, &hidden);
+    if (hidden) return;
     auto tofloat = [](const gmVariable& v, float def) -> float {
         if (v.m_type == GM_FLOAT) return v.m_value.m_float;
         if (v.m_type == GM_INT) return (float)v.m_value.m_int;
         return def;
     };
+    const int scheme = GetCurrentColourSchemeID();
+    gmTableObject* cache = SauceDrawCache(m, t, pulsePlaying);
+    const bool rebuild = !cache;
+    if (rebuild) {
+        gmVariable animDataVar = t->Get(&m, pulsePlaying ? "pulseAnimData" : "idleAnimData");
+        gmTableObject* source = animDataVar.m_type == GM_TABLE
+            ? static_cast<gmTableObject*>(m.GetObject(animDataVar.m_value.m_ref)) : nullptr;
+        float posX = 0.0f, posY = 0.0f, dirX = 1.0f, dirY = 0.0f;
+        if (!source || !GetPhysicsBodyPosAndDir(m, t->Get(&m, "mainpb"), posX, posY, dirX, dirY)) return;
+        cache = m.AllocTableObject();
+        SetEntityNativeField(m, t, "__sauceDrawCache", gmVariable(cache));
+        cache->Set(&m, "scheme", gmVariable(static_cast<gmint>(scheme)));
+        cache->Set(&m, "pulse", gmVariable(static_cast<gmint>(pulsePlaying)));
+        cache->Set(&m, "posX", gmVariable(posX)); cache->Set(&m, "posY", gmVariable(posY));
+        cache->Set(&m, "dirX", gmVariable(dirX)); cache->Set(&m, "dirY", gmVariable(dirY));
+        cache->Set(&m, "z", t->Get(&m, "z")); cache->Set(&m, "xFlip", t->Get(&m, "xFlip"));
+        cache->Set(&m, "alphaBlend", t->Get(&m, "alphaBlend"));
+        cache->Set(&m, "bottomLeft", t->Get(&m, "bottomLeftRegistration_pos"));
+        gmTableObject* entries = m.AllocTableObject();
+        cache->Set(&m, "entries", gmVariable(entries));
+        static const char* fields[] = {"anim", "ofsX", "ofsY", "zofs", "animWidth", "animHeight",
+                                       "scaleX", "scaleY", "colour1", "colour2", "colour3", "isTriColoured",
+                                       "paletteBank", "attachedAsOverlay"};
+        for (int i = 0; ; ++i) {
+            gmVariable entryVar = source->Get(i);
+            if (entryVar.m_type != GM_TABLE) break;
+            auto* entry = static_cast<gmTableObject*>(m.GetObject(entryVar.m_value.m_ref));
+            if (!entry) break;
+            gmTableObject* copy = m.AllocTableObject();
+            entries->Set(&m, i, gmVariable(copy));
+            for (const char* field : fields) copy->Set(&m, field, entry->Get(&m, field));
+        }
+    }
+    const gmVariable entriesVar = cache->Get(&m, "entries");
+    gmTableObject* animData = entriesVar.m_type == GM_TABLE
+        ? static_cast<gmTableObject*>(m.GetObject(entriesVar.m_value.m_ref)) : nullptr;
+    if (!animData) return;
+    const float posX = tofloat(cache->Get(&m, "posX"), 0.0f);
+    const float posY = tofloat(cache->Get(&m, "posY"), 0.0f);
+    const float dirX = tofloat(cache->Get(&m, "dirX"), 1.0f);
+    const float dirY = tofloat(cache->Get(&m, "dirY"), 0.0f);
+    const float z = tofloat(cache->Get(&m, "z"), 0.0f);
+    const float xFlip = tofloat(cache->Get(&m, "xFlip"), 1.0f);
+    const auto setThirdColour = [&](gmTableObject* entry, const gmVariable& anim) {
+        if (tofloat(entry->Get(&m, "isTriColoured"), 0.0f) == 0.0f) return;
+        const gmVariable nameVar = entry->Get(&m, "colour3");
+        if (nameVar.m_type != GM_STRING) return;
+        auto* name = static_cast<gmStringObject*>(m.GetObject(nameVar.m_value.m_ref));
+        if (!name) return;
+        float r = 1.0f, g = 1.0f, b = 1.0f;
+        GetActiveSchemeColourRGB(name->GetString(), r, g, b);
+        SetAnimationPaletteThirdColour(m, anim, r, g, b);
+    };
+    float blrX = 0.0f, blrY = 0.0f;
+    const gmVariable blrVar = cache->Get(&m, "bottomLeft");
+    const bool haveBLR = blrVar.m_type != GM_NULL && GetVector2D(m, blrVar, blrX, blrY);
 
     // Entity placement: pushMatrix (identity base); translate(pos,z); rotateZ(dir).
     DrawContext::Mat placement;
@@ -4928,6 +4990,8 @@ void DrawSauceBaseEntityNative(gmMachine& m, gmTableObject* t, const gmVariable&
         float zofs = tofloat(entry->Get(&m, "zofs"), 0.0f);
         float w = tofloat(entry->Get(&m, "animWidth"), 0.0f);
         float h = tofloat(entry->Get(&m, "animHeight"), 0.0f);
+        const float scaleX = tofloat(entry->Get(&m, "scaleX"), 1.0f);
+        const float scaleY = tofloat(entry->Get(&m, "scaleY"), 1.0f);
 
         std::string c1, c2;
         gmVariable c1Var = entry->Get(&m, "colour1");
@@ -4938,21 +5002,26 @@ void DrawSauceBaseEntityNative(gmMachine& m, gmTableObject* t, const gmVariable&
         if (c1Var.m_type == GM_STRING) c1 = ((gmStringObject*)m.GetObject(c1Var.m_value.m_ref))->GetString();
         if (c2Var.m_type == GM_STRING) c2 = ((gmStringObject*)m.GetObject(c2Var.m_value.m_ref))->GetString();
         float fillR = 1, fillG = 1, fillB = 1, outR = 1, outG = 1, outB = 1;
-        if (!c1.empty()) GetNamedColourRGB(c1, fillR, fillG, fillB);
-        if (!c2.empty()) GetNamedColourRGB(c2, outR, outG, outB);
-        SetAnimationPaletteBank(m, animVar, paletteBank);
-        SetAnimationPaletteColour(m, animVar, outR, outG, outB, fillR, fillG, fillB);
+        GetActiveSchemeColourRGB(c1, outR, outG, outB);
+        GetActiveSchemeColourRGB(c2, fillR, fillG, fillB);
+        if (rebuild) {
+            SetAnimationPaletteBank(m, animVar, paletteBank);
+            SetAnimationPaletteColour(m, animVar, outR, outG, outB, fillR, fillG, fillB);
+            setThirdColour(entry, animVar);
+        }
         GetEngineContext().renderer->SetColour(1.0f, 1.0f, 1.0f, 1.0f);
 
+        DrawContext::Mat entryScale; entryScale.a = scaleX * xFlip; entryScale.d = scaleY;
+        const DrawContext::Mat scaledPlacement = DC_Multiply(placement, entryScale);
         DrawContext::Mat entryMat;
         if (haveBLR) {
             DrawContext::Mat tr; tr.e = blrX; tr.f = blrY; tr.z = zofs;
-            entryMat = DC_Multiply(placement, tr);
+            entryMat = DC_Multiply(scaledPlacement, tr);
             DrawContext::Mat sc; sc.a = w; sc.d = h;
             entryMat = DC_Multiply(entryMat, sc);
         } else {
             DrawContext::Mat tr; tr.e = ox - w / 2.0f; tr.f = oy - h / 2.0f; tr.z = zofs;
-            entryMat = DC_Multiply(placement, tr);
+            entryMat = DC_Multiply(scaledPlacement, tr);
             DrawContext::Mat sc; sc.a = w; sc.d = h;
             entryMat = DC_Multiply(entryMat, sc);
         }
@@ -4980,12 +5049,15 @@ void DrawSauceBaseEntityNative(gmMachine& m, gmTableObject* t, const gmVariable&
                 frontC2 = ((gmStringObject*)m.GetObject(frontC2Var.m_value.m_ref))->GetString();
             float frontFillR = 1, frontFillG = 1, frontFillB = 1;
             float frontOutR = 1, frontOutG = 1, frontOutB = 1;
-            if (!frontC1.empty()) GetNamedColourRGB(frontC1, frontFillR, frontFillG, frontFillB);
-            if (!frontC2.empty()) GetNamedColourRGB(frontC2, frontOutR, frontOutG, frontOutB);
-            SetAnimationPaletteBank(m, frontAnimVar, frontPaletteBank);
-            SetAnimationPaletteColour(m, frontAnimVar,
-                frontOutR, frontOutG, frontOutB,
-                frontFillR, frontFillG, frontFillB);
+            GetActiveSchemeColourRGB(frontC1, frontOutR, frontOutG, frontOutB);
+            GetActiveSchemeColourRGB(frontC2, frontFillR, frontFillG, frontFillB);
+            if (rebuild) {
+                SetAnimationPaletteBank(m, frontAnimVar, frontPaletteBank);
+                SetAnimationPaletteColour(m, frontAnimVar,
+                    frontOutR, frontOutG, frontOutB,
+                    frontFillR, frontFillG, frontFillB);
+                setThirdColour(nextEntry, frontAnimVar);
+            }
             pairDrawn = DrawAnimationOverlayWithTransform(m, animVar,
                 entryMat.a, entryMat.b, entryMat.c, entryMat.d,
                 entryMat.e, entryMat.f, entryMat.z);
@@ -5136,7 +5208,24 @@ std::vector<int> DrawEntitiesWithNativeDrawHook() {
             // is real, live, dead script code, moved to native on retail),
             // so without this they were silently skipped entirely.
             if (sauceFlag.m_type == GM_INT && sauceFlag.m_value.m_int != 0) {
-                DrawSauceBaseEntityNative(*m, t, entity);
+                DrawListData sauceList;
+                gmTableObject* cached = SauceDrawCache(*m, t, SaucePulsePlaying(*m, t));
+                gmTableObject* orderSource = cached ? cached : t;
+                const gmVariable zValue = orderSource->Get(m, "z");
+                const float z = zValue.m_type == GM_FLOAT ? zValue.m_value.m_float :
+                    zValue.m_type == GM_INT ? static_cast<float>(zValue.m_value.m_int) : 0.0f;
+                // Retail tests the GameMonkey value's type, so even integer 0
+                // selects transparent ordering when alphaBlend is present.
+                sauceList.orderKey = RetailDrawOrderKey(gmVariable(z),
+                    orderSource->Get(m, "alphaBlend").m_type != GM_NULL);
+                sauceList.commandBuffer->commands.push_back([id] {
+                    gmMachine* machine = GetEngineContext().machine;
+                    gmVariable* liveEntity = FindEntity(id);
+                    if (!machine || !liveEntity) return;
+                    gmTableObject* table = EntityStorage(*liveEntity);
+                    if (table) DrawSauceBaseEntityNative(*machine, table, *liveEntity);
+                });
+                orderedLists.push_back(CaptureDrawListSubmission(&sauceList, "SauceBase"));
                 drawn.push_back(id);
             }
             continue;

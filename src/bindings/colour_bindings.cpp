@@ -704,6 +704,11 @@ bool GetNamedColourRGB(const std::string& a_name, float& a_r, float& a_g, float&
     return LookupColourSchemeDefault(a_name, a_r, a_g, a_b);
 }
 
+void GetActiveSchemeColourRGB(const std::string& a_name, float& a_r, float& a_g, float& a_b) {
+    const ColourData& colour = g_activeSchemeColours[SchemeColourIndex(a_name.c_str())];
+    a_r = colour.r; a_g = colour.g; a_b = colour.b;
+}
+
 bool GetInterpolatedNamedColourRGB(float a_amount, const std::string& a_from,
                                    const std::string& a_to,
                                    float& a_r, float& a_g, float& a_b) {

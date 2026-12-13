@@ -43,6 +43,9 @@ bool SetAnimationPaletteColour(gmMachine& a_machine, const gmVariable& a_animVar
 bool SetAnimationPaletteBank(gmMachine& a_machine, const gmVariable& a_animVar,
                              int a_bank);
 
+bool SetAnimationPaletteThirdColour(gmMachine& a_machine, const gmVariable& a_animVar,
+                                    float a_r, float a_g, float a_b);
+
 // drawList.drawAnimation(anim) / Video.drawAnimation(anim) -- draws the
 // animation's current frame as a unit quad (-0.5..0.5) under the current
 // transform, matching every other drawShape-family primitive's contract
@@ -52,6 +55,7 @@ bool SetAnimationPaletteBank(gmMachine& a_machine, const gmVariable& a_animVar,
 int GM_CDECL DC_gmf_drawAnimation(gmThread* a_thread);
 
 bool IsAnimationPlayingNow(gmMachine& a_machine, const gmVariable& a_animVar);
+bool IsAnimationHidden(gmMachine& a_machine, const gmVariable& a_animVar);
 
 // For entity_bindings.cpp's native SauceBase draw hook: draws a_animVar's
 // current frame as a unit (0,0)-(1,1) quad under an explicit, already-

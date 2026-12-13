@@ -466,6 +466,8 @@ void ProcessManager::ResetProcessList() {
         it = m_processes.erase(it);
     }
 
+    std::vector<Process>* previousRetiring = m_retiringProcesses;
+    m_retiringProcesses = &retired;
     for (Process& proc : retired) {
         gmVariable tableVar = proc.table;
         gmTableObject* table = (gmTableObject*)m_machine.GetObject(tableVar.m_value.m_ref);
@@ -496,6 +498,7 @@ void ProcessManager::ResetProcessList() {
         UnrootGmVariable(m_machine, proc.preDrawList);
         UnrootGmVariable(m_machine, proc.postDrawList);
     }
+    m_retiringProcesses = previousRetiring;
     m_resettingProcessList = wasResettingProcessList;
     // The native full-list reset invokes every registered Process destructor,
     // including an in-flight ParanoidCleanUpProcess controller.
@@ -974,6 +977,11 @@ bool ProcessManager::AnyWantQuit() const {
 Process* ProcessManager::Get(int a_id) {
     for (auto& proc : m_processes) {
         if (proc.id == a_id) return &proc;
+    }
+    if (m_retiringProcesses) {
+        for (auto& proc : *m_retiringProcesses) {
+            if (proc.id == a_id) return &proc;
+        }
     }
     for (auto& controller : m_cleanupControllers) {
         if (controller.processFacade.id == a_id)

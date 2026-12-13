@@ -29,6 +29,8 @@ struct SystemConfig {
     // Disable to use the full host window, matching the pre-letterbox port.
     bool letterbox = true;
     bool msaa = false;
+    // When false, mapped keys are presented to scripts as controller input.
+    bool devKeyboard = false;
     std::string frameShaderPath;
 
     // Optional replacement OTG server root. Empty keeps online requests disabled.

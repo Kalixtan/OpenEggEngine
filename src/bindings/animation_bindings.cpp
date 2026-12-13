@@ -42,8 +42,10 @@ std::unordered_map<FsaAsset*, FsaGlobalShape> s_fsaGlobalShapes;
 
 struct AnimationPaletteBank {
     bool haveTint = false;
+    bool haveThirdColour = false;
     float outR = 1, outG = 1, outB = 1;
     float fillR = 1, fillG = 1, fillB = 1;
+    float thirdR = 1, thirdG = 1, thirdB = 1;
     std::vector<unsigned int> frameTex;
     bool texValid = false;
 };
@@ -434,6 +436,15 @@ void RebuildTextures(AnimationData* a, AnimationPaletteBank& bank) {
     PaletteData generated;
     SetGeneratedPaletteColours(generated, bank.fillR, bank.fillG, bank.fillB,
                                bank.outR, bank.outG, bank.outB);
+    if (bank.haveThirdColour) {
+        const auto channel = [](float value) {
+            return static_cast<unsigned char>(static_cast<int>(std::trunc(value * 255.0f)) & 0xff);
+        };
+        generated.rgba[12] = 255;
+        generated.rgba[13] = channel(bank.thirdB);
+        generated.rgba[14] = channel(bank.thirdG);
+        generated.rgba[15] = channel(bank.thirdR);
+    }
     unsigned char palette[16][4];
     ConvertRetailPaletteToRGBA(generated.rgba.data(), &palette[0][0], 16);
 
@@ -1283,13 +1294,34 @@ bool SetAnimationPaletteColour(gmMachine& a_machine, const gmVariable& a_animVar
     if (!selectedBank) return false;
     AnimationPaletteBank& bank = *selectedBank;
     if (bank.haveTint && bank.outR == a_outR && bank.outG == a_outG && bank.outB == a_outB &&
-        bank.fillR == a_fillR && bank.fillG == a_fillG && bank.fillB == a_fillB && bank.texValid) {
+        bank.fillR == a_fillR && bank.fillG == a_fillG && bank.fillB == a_fillB &&
+        !bank.haveThirdColour && bank.texValid) {
         return true; // unchanged -- skip regenerating every frame's texture
     }
     bank.outR = a_outR; bank.outG = a_outG; bank.outB = a_outB;
     bank.fillR = a_fillR; bank.fillG = a_fillG; bank.fillB = a_fillB;
+    bank.haveThirdColour = false;
     bank.haveTint = true;
     RebuildTextures(a, bank);
+    return true;
+}
+
+bool SetAnimationPaletteThirdColour(gmMachine& machine, const gmVariable& animVar,
+                                    float r, float g, float b) {
+    if (animVar.m_type != g_animType) return false;
+    gmObject* object = machine.GetObject(animVar.m_value.m_ref);
+    if (!object) return false;
+    auto* animation = static_cast<AnimationData*>(static_cast<gmUserObject*>(object)->m_user);
+    if (!animation || animation->unloaded || animation->unloadPending || !animation->asset) return false;
+    if (!animation->paletteResources) animation->paletteResources = PaletteResourcesFor(animation->asset);
+    if (!animation->paletteResources) return false;
+    AnimationPaletteBank* bank = EnsurePaletteBank(*animation->paletteResources, animation->selectedPaletteBank);
+    if (!bank || !bank->haveTint) return false;
+    if (bank->haveThirdColour && bank->thirdR == r && bank->thirdG == g && bank->thirdB == b && bank->texValid)
+        return true;
+    bank->haveThirdColour = true;
+    bank->thirdR = r; bank->thirdG = g; bank->thirdB = b;
+    RebuildTextures(animation, *bank);
     return true;
 }
 
@@ -1361,6 +1393,14 @@ bool IsAnimationPlayingNow(gmMachine& a_machine, const gmVariable& a_animVar) {
     AnimationData* a = (AnimationData*)((gmUserObject*)obj)->m_user;
     if (!a) return false;
     return a->playing && !ComputeIsDone(a);
+}
+
+bool IsAnimationHidden(gmMachine& a_machine, const gmVariable& a_animVar) {
+    if (a_animVar.m_type != g_animType) return false;
+    gmObject* obj = a_machine.GetObject(a_animVar.m_value.m_ref);
+    if (!obj) return false;
+    auto* anim = static_cast<AnimationData*>(static_cast<gmUserObject*>(obj)->m_user);
+    return anim && anim->hidden;
 }
 
 void DrawAnimationWithTransform(gmMachine& a_machine, const gmVariable& a_animVar,
