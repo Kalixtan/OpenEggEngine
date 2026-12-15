@@ -1006,6 +1006,11 @@ position. In a headless blank-editor fixture, one decoration each from Nature,
 Lizzywanders and Hohokum now renders after placement. This is a visibility
 check, not a retail pixel comparison or a test of every decoration.
 
+The PS3 editor tutorial's `SlimeEyes` creature was placed in a headless retail
+editor capture. Its sampled body and face resemble the reported screenshot;
+OpenEgg also renders both parts. The captures differ in position and opacity,
+and do not verify its animated or touched states.
+
 The retail SauceBase draw at `0x1c25a0` calls the animation colour helper
 `0x1d1b18`, which resolves both names through the active scheme table at
 `0x1d0b48`. OpenEgg now uses that table and the same argument order as its

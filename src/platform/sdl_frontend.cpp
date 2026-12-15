@@ -543,6 +543,14 @@ float SdlFrontend::ControllerAxis(int index, int axis) {
     return value < -1.0f ? -1.0f : value;
 }
 
+float SdlFrontend::ControllerTrigger(int index, int trigger) {
+    if (!IsControllerPresent(index) || trigger < 0 || trigger > 1) return 0.0f;
+    const auto axis = trigger == 0 ? SDL_CONTROLLER_AXIS_TRIGGERLEFT : SDL_CONTROLLER_AXIS_TRIGGERRIGHT;
+    const float value = static_cast<float>(SDL_GameControllerGetAxis(
+        m_controllers[static_cast<size_t>(index)], axis)) / 32767.0f;
+    return std::max(0.0f, std::min(1.0f, value));
+}
+
 void SdlFrontend::SetActiveControllerSoftRumble(bool enabled) {
     RefreshControllers();
     for (SDL_GameController* controller : m_controllers) {

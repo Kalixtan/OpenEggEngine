@@ -39,4 +39,7 @@ were not exercised by these checks.
 Keyboard controller mode now sends distinct controller codes for L2, R2 and
 right-stick directions. Headless checks cover press and held state for 1, 3
 and I; development keyboard mode still reports the keyboard codes. Physical
-trigger and right-stick digital thresholds remain unimplemented.
+triggers and stick directions now produce controller press, held and release
+events. An SDL virtual controller checked both triggers and both sticks above
+and below the desktop threshold. The default threshold of 0.5 is a desktop
+choice; PS3 hardware thresholds and physical controllers remain unverified.

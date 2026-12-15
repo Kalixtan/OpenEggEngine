@@ -1,5 +1,25 @@
 # Entity and EntityBase bindings
 
+`Physics.raycastOne` checks its seventh argument against a fixture's collision
+mask; its eighth checks fixture categories. OpenEgg previously checked the
+seventh against fixture categories, so the tutorial SnareLaser could miss the
+player. A PS3/OpenEgg probe matches 8/8 readings for both filters, including
+player category 4 and danger mask 8. The existing ray and moving-ray probes
+match their saved readings (69/69 and 384/384). This verifies the filter, not
+the complete tutorial gameplay path. Run
+`python3 tests/physics/compare_laser_raycast_filter.py`.
+An additional editor fixture ran the supplied SnareLaser update against a
+player-category target and intercepted its kill callback: both engines reported
+three hits. The retail fixture later raised a script error, and the callback
+was intercepted, so this does not verify player death or the full tutorial.
+Another forced editor fixture used the real player and unmodified kill
+callback. Both engines reported the player alive and killable before the
+laser update, then dead afterward. The fixture manually enters a playable
+state and positions the player; it later raises a script error, so normal
+tutorial play and its subsequent respawn remain unverified. Run
+`python3 tests/physics/compare_tutorial_laser_player.py` with the private
+fixture and PS3 log present.
+
 The PS3 `freeze` wrapper at `0x9a6d8` calls `0xc0a18`. That function removes
 eligible physics and update registrations, removes owned animations from their
 manager, and resets each physics body's motion and sleep state. The entity
@@ -87,6 +107,20 @@ removal behavior for every entity lifecycle.
 `ENTITY` method tested above. The ignored probe and captures are
 `tests/physics/entity_autoremove_probe.gm` and
 `networking/agent-work/middleware/pool-hook/entityautoremove-*.log`.
+
+## Callback cache
+
+The retail `Entity.refreshFunctionCache` wrapper at `0x9c460` checks the
+native object type and invokes a virtual method. The method and its complete
+cache contents remain untraced. OpenEgg currently refreshes its
+`onMusicTrigger` handle only. The supplied `EntityBase.gm` also calls the
+method after replacing collision callbacks; OpenEgg's physics dispatcher
+currently looks those callbacks up dynamically. Whether that differs before
+or after a refresh needs a focused comparison.
+
+`Process.refreshFunctionCache` is currently a no-op in OpenEgg. The menu
+scripts call it after changing process behavior; its retail effect is still
+unverified.
 
 ## Telescope defaults and ownership
 

@@ -1,5 +1,29 @@
 # Animation probe
 
+The PS3 registration trace stores `BASE_MS_PER_STEP` as 62.5 ms. OpenEgg
+previously used 125 ms, so scripts using this constant could set animation
+durations twice as long. In a headless editor `SlimeEyes` probe, its body and
+face now both report the retail duration of 500 ms and frame 2 after setting
+frame 1 (previously 1000 ms and frame 1). Full animation and visual parity
+remain unverified. Ten requested frame indices now produce the same body and
+face frame readings as retail; reported play positions are within 0.0001 ms.
+Run `python3 tests/animation/compare_slime_frames.py` with the private editor
+fixture and retail capture present.
+An additional 21 playback-position samples from 0 to 500 ms select the same
+body and face frames, with reported positions within 0.0001 ms; run
+`python3 tests/animation/compare_slime_positions.py`. These are seek checks,
+not a visual comparison of live playback.
+
+For the same creature, a live frame-4 probe found that retail still renders
+indexed animations when draw-list alpha is zero. OpenEgg previously inherited
+that alpha, making the creature faded or invisible. Indexed animation draws
+now use opaque draw colour, preserving their palette alpha. With alpha 0 and
+1, both retail and OpenEgg show the sampled body and face colours; the two
+local sampled regions are identical. Captures have differing background and
+edge pixels, so this is not a full-frame parity score. Run
+`python3 tests/animation/compare_slime_alpha.py` with the private fixture and
+retail captures present.
+
 Generated: 2026-12-12 23:23 UTC
 Retail comparison: **39/39 matched**.
 Asset: `Platformer/gameAssets/checkpointTriggeredInactive.fsa` (copied from the supplied extracted game data for this run).

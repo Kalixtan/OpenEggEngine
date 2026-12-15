@@ -31,3 +31,4 @@ void RefreshPlatformControllers();
 int ControllerEventCodes(int instance, int button, int* codes, int capacity);
 int KeyboardJoystickAliasCodes(int scancode, int* codes, int capacity);
 int HeldControllerCodes(int* codes, int capacity);
+int ControllerAxisButtonCodes(int* codes, int capacity);

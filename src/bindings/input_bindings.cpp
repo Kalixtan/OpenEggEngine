@@ -45,10 +45,10 @@ const ControllerAlias kAliases[] = {
     {"JOYSTICK0_R1", PlatformPadButton::RightShoulder, KeyCode::E},
     {"JOYSTICK0_L3", PlatformPadButton::LeftStick, KeyCode::N},
     {"JOYSTICK0_R3", PlatformPadButton::RightStick, KeyCode::M},
-    {"JOYSTICK0_LS_UP", PlatformPadButton::DpadUp, KeyCode::W},
-    {"JOYSTICK0_LS_DOWN", PlatformPadButton::DpadDown, KeyCode::S},
-    {"JOYSTICK0_LS_LEFT", PlatformPadButton::DpadLeft, KeyCode::A},
-    {"JOYSTICK0_LS_RIGHT", PlatformPadButton::DpadRight, KeyCode::D},
+    {"JOYSTICK0_LS_UP", -1, KeyCode::W},
+    {"JOYSTICK0_LS_DOWN", -1, KeyCode::S},
+    {"JOYSTICK0_LS_LEFT", -1, KeyCode::A},
+    {"JOYSTICK0_LS_RIGHT", -1, KeyCode::D},
     {"JOYSTICK0_L2", -1, KeyCode::Num1},
     {"JOYSTICK0_R2", -1, KeyCode::Num3},
     {"JOYSTICK0_RS_UP", -1, KeyCode::I},
@@ -226,6 +226,26 @@ bool AllInputsReleased();
 
 PlatformFrontend& Frontend() { return *g_frontend; }
 
+bool PhysicalAxisAliasDown(const ControllerAlias& alias) {
+    if (!g_frontend || !Frontend().IsControllerPresent(0)) return false;
+    const std::string name(alias.name);
+    if (name == "JOYSTICK0_L2") return Frontend().ControllerTrigger(0, 0) > 0.5f;
+    if (name == "JOYSTICK0_R2") return Frontend().ControllerTrigger(0, 1) > 0.5f;
+    int axis = -1;
+    float sign = 1.0f;
+    if (name == "JOYSTICK0_LS_UP") axis = 1;
+    else if (name == "JOYSTICK0_LS_DOWN") { axis = 1; sign = -1.0f; }
+    else if (name == "JOYSTICK0_LS_LEFT") { axis = 0; sign = -1.0f; }
+    else if (name == "JOYSTICK0_LS_RIGHT") axis = 0;
+    else if (name == "JOYSTICK0_RS_UP") axis = 3;
+    else if (name == "JOYSTICK0_RS_DOWN") { axis = 3; sign = -1.0f; }
+    else if (name == "JOYSTICK0_RS_LEFT") { axis = 2; sign = -1.0f; }
+    else if (name == "JOYSTICK0_RS_RIGHT") axis = 2;
+    if (axis < 0) return false;
+    const float threshold = g_joystickAsButtonThreshold > 0.0f ? g_joystickAsButtonThreshold : 0.5f;
+    return Frontend().ControllerAxis(0, axis) * sign > threshold;
+}
+
 int GM_CDECL gmf_isInputEnabled(gmThread* a_thread) {
     a_thread->PushInt(g_inputEnabled ? 1 : 0);
     return GM_OK;
@@ -353,6 +373,7 @@ bool KeyDown(int code) {
     if (code >= kAliasBase && code < kAliasBase + kAliasCount) {
         const ControllerAlias& alias = kAliases[code - kAliasBase];
         if (alias.button >= 0 && Frontend().IsControllerButtonDown(0, alias.button)) return true;
+        if (alias.button < 0 && PhysicalAxisAliasDown(alias)) return true;
         if (SystemConfig::Get().devKeyboard) return false;
         for (int i = 0; i < kAliasCount; ++i) {
             if (AliasCode(i) != code) continue;
@@ -385,6 +406,8 @@ bool AllInputsReleased() {
         if (Frontend().IsControllerButtonDown(0, kNumberedButtons[i]))
             return false;
     }
+    for (const auto& alias : kAliases)
+        if (alias.button < 0 && PhysicalAxisAliasDown(alias)) return false;
     return true;
 }
 
@@ -683,7 +706,7 @@ void RefreshPlatformControllers() {
 }
 
 int ControllerEventCodes(int instance, int button, int* codes, int capacity) {
-    if (!g_frontend) return 0;
+    if (!g_frontend || button < 0) return 0;
     const int controllerIndex = Frontend().ControllerIndexForInstance(instance);
     if (controllerIndex < 0) return 0;
     int count = 0;
@@ -731,13 +754,20 @@ int HeldControllerCodes(int* codes, int capacity) {
             codes[count++] = kNumberedButtonBase + i;
     }
     for (int i = 0; i < kAliasCount; ++i) {
-        if (std::string(kAliases[i].name).find("JOYSTICK0_LS_") == 0) continue;
-        if (kAliases[i].button < 0 || !Frontend().IsControllerButtonDown(0, kAliases[i].button)) continue;
+        if (kAliases[i].button < 0 ? !PhysicalAxisAliasDown(kAliases[i]) :
+            !Frontend().IsControllerButtonDown(0, kAliases[i].button)) continue;
         const int code = AliasCode(i);
         bool alreadyAdded = false;
         for (int j = 0; j < count; ++j) alreadyAdded |= codes[j] == code;
         if (!alreadyAdded && count < capacity) codes[count++] = code;
     }
+    return count;
+}
+
+int ControllerAxisButtonCodes(int* codes, int capacity) {
+    int count = 0;
+    for (int i = 0; i < kAliasCount && count < capacity; ++i)
+        if (kAliases[i].button < 0 && PhysicalAxisAliasDown(kAliases[i])) codes[count++] = AliasCode(i);
     return count;
 }
 

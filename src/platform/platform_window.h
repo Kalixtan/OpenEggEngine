@@ -101,6 +101,7 @@ public:
     virtual bool IsControllerPresent(int index) = 0;
     virtual bool IsControllerButtonDown(int index, int buttonCode) = 0;
     virtual float ControllerAxis(int index, int axis) = 0;
+    virtual float ControllerTrigger(int index, int trigger) = 0;
     virtual void SetActiveControllerSoftRumble(bool enabled) = 0;
     virtual void StartTextInput() = 0;
     virtual void StopTextInput() = 0;

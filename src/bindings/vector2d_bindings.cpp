@@ -67,6 +67,86 @@ int GM_CDECL gmf_realPoint_isZeroVector(gmThread* a_thread) {
     a_thread->PushInt((point->x == 0.0f && point->y == 0.0f) ? 1 : 0);
     return GM_OK;
 }
+float RealPointLength(float x, float y) {
+    return std::sqrt(std::fma(x, x, y * y));
+}
+
+void NormalizeRealPoint(float& x, float& y) {
+    const float length = RealPointLength(x, y);
+    if (length == 0.0f) { x = 0.0f; y = 0.0f; return; }
+    x /= length;
+    y /= length;
+}
+
+Vector2DData* ThisRealPoint(gmThread* thread) {
+    return static_cast<Vector2DData*>(thread->ThisUserCheckType(g_realPointType));
+}
+
+int GM_CDECL gmf_realPoint_normalize(gmThread* thread) {
+    auto* p = ThisRealPoint(thread); if (!p) return GM_EXCEPTION;
+    NormalizeRealPoint(p->x, p->y);
+    return GM_OK;
+}
+int GM_CDECL gmf_realPoint_getNormalized(gmThread* thread) {
+    auto* p = ThisRealPoint(thread); if (!p) return GM_EXCEPTION;
+    float x = p->x, y = p->y;
+    NormalizeRealPoint(x, y);
+    thread->Push(MakeRealPoint(*thread->GetMachine(), x, y));
+    return GM_OK;
+}
+int GM_CDECL gmf_realPoint_getRightNormal(gmThread* thread) {
+    auto* p = ThisRealPoint(thread); if (!p) return GM_EXCEPTION;
+    thread->Push(MakeRealPoint(*thread->GetMachine(), p->y, -p->x));
+    return GM_OK;
+}
+int GM_CDECL gmf_realPoint_getLeftNormal(gmThread* thread) {
+    auto* p = ThisRealPoint(thread); if (!p) return GM_EXCEPTION;
+    thread->Push(MakeRealPoint(*thread->GetMachine(), -p->y, p->x));
+    return GM_OK;
+}
+int GM_CDECL gmf_realPoint_dot(gmThread* a_thread) {
+    auto* p = ThisRealPoint(a_thread); if (!p) return GM_EXCEPTION;
+    GM_CHECK_NUM_PARAMS(1); GM_CHECK_USER_PARAM(Vector2DData*, g_realPointType, other, 0);
+    a_thread->PushFloat(std::fma(p->x, other->x, p->y * other->y));
+    return GM_OK;
+}
+int GM_CDECL gmf_realPoint_distance(gmThread* a_thread) {
+    auto* p = ThisRealPoint(a_thread); if (!p) return GM_EXCEPTION;
+    GM_CHECK_NUM_PARAMS(1); GM_CHECK_USER_PARAM(Vector2DData*, g_realPointType, other, 0);
+    a_thread->PushFloat(RealPointLength(other->x - p->x, other->y - p->y));
+    return GM_OK;
+}
+int GM_CDECL gmf_realPoint_scalarProjectOnto(gmThread* a_thread) {
+    auto* p = ThisRealPoint(a_thread); if (!p) return GM_EXCEPTION;
+    GM_CHECK_NUM_PARAMS(1); GM_CHECK_USER_PARAM(Vector2DData*, g_realPointType, other, 0);
+    float x = other->x, y = other->y;
+    NormalizeRealPoint(x, y);
+    a_thread->PushFloat(std::fma(p->x, x, p->y * y));
+    return GM_OK;
+}
+int GM_CDECL gmf_realPoint_vectorProjectOnto(gmThread* a_thread) {
+    auto* p = ThisRealPoint(a_thread); if (!p) return GM_EXCEPTION;
+    GM_CHECK_NUM_PARAMS(1); GM_CHECK_USER_PARAM(Vector2DData*, g_realPointType, other, 0);
+    float x = other->x, y = other->y;
+    NormalizeRealPoint(x, y);
+    const float scalar = std::fma(p->x, x, p->y * y);
+    a_thread->Push(MakeRealPoint(*a_thread->GetMachine(), x * scalar, y * scalar));
+    return GM_OK;
+}
+int GM_CDECL gmf_realPoint_getVectorToPoint(gmThread* a_thread) {
+    auto* p = ThisRealPoint(a_thread); if (!p) return GM_EXCEPTION;
+    GM_CHECK_NUM_PARAMS(1); GM_CHECK_USER_PARAM(Vector2DData*, g_realPointType, other, 0);
+    a_thread->Push(MakeRealPoint(*a_thread->GetMachine(), other->x - p->x, other->y - p->y));
+    return GM_OK;
+}
+int GM_CDECL gmf_realPoint_getVectorToPointNormalized(gmThread* a_thread) {
+    auto* p = ThisRealPoint(a_thread); if (!p) return GM_EXCEPTION;
+    GM_CHECK_NUM_PARAMS(1); GM_CHECK_USER_PARAM(Vector2DData*, g_realPointType, other, 0);
+    float x = other->x - p->x, y = other->y - p->y;
+    NormalizeRealPoint(x, y);
+    a_thread->Push(MakeRealPoint(*a_thread->GetMachine(), x, y));
+    return GM_OK;
+}
 // These two PS3 entry points return the GameMonkey exception result directly.
 int GM_CDECL gmf_realPoint_unavailable(gmThread*) {
     return GM_EXCEPTION;
@@ -154,6 +234,15 @@ int GM_CDECL gmf_distance(gmThread* a_thread) {
     GM_CHECK_NUM_PARAMS(1); GM_CHECK_USER_PARAM(Vector2DData*, g_vector2DType, other, 0);
     float dx = other->x - v->x, dy = other->y - v->y;
     a_thread->PushFloat(std::sqrt(dx * dx + dy * dy));
+    return GM_OK;
+}
+int GM_CDECL gmf_dot(gmThread* a_thread) {
+    Vector2DData* v = ThisVec2(a_thread); if (!v) return GM_EXCEPTION;
+    GM_CHECK_NUM_PARAMS(1); GM_CHECK_USER_PARAM(Vector2DData*, g_vector2DType, other, 0);
+    Refresh(other);
+    // PS3 rounds the Y product before the fused X multiply-add.
+    const float yProduct = v->y * other->y;
+    a_thread->PushFloat(std::fma(v->x, other->x, yProduct));
     return GM_OK;
 }
 int GM_CDECL gmf_isPrettyMuchEqual(gmThread* a_thread) {
@@ -317,6 +406,7 @@ gmFunctionEntry s_vector2DLib[] = {
     {"getVectorToPoint", gmf_getVectorToPoint, nullptr},
     {"getVectorToPointNormalized", gmf_getVectorToPointNormalized, nullptr},
     {"distance", gmf_distance, nullptr},
+    {"dot", gmf_dot, nullptr},
     {"isPrettyMuchEqual", gmf_isPrettyMuchEqual, nullptr},
     {"scalarProjectOnto", gmf_scalarProjectOnto, nullptr},
     {"vectorProjectOnto", gmf_vectorProjectOnto, nullptr},
@@ -326,6 +416,16 @@ gmFunctionEntry s_vector2DLib[] = {
 gmFunctionEntry s_realPointLib[] = {
     {"length", gmf_realPoint_length, nullptr},
     {"isZeroVector", gmf_realPoint_isZeroVector, nullptr},
+    {"normalize", gmf_realPoint_normalize, nullptr},
+    {"getNormalized", gmf_realPoint_getNormalized, nullptr},
+    {"getRightNormal", gmf_realPoint_getRightNormal, nullptr},
+    {"getLeftNormal", gmf_realPoint_getLeftNormal, nullptr},
+    {"dot", gmf_realPoint_dot, nullptr},
+    {"distance", gmf_realPoint_distance, nullptr},
+    {"scalarProjectOnto", gmf_realPoint_scalarProjectOnto, nullptr},
+    {"vectorProjectOnto", gmf_realPoint_vectorProjectOnto, nullptr},
+    {"getVectorToPoint", gmf_realPoint_getVectorToPoint, nullptr},
+    {"getVectorToPointNormalized", gmf_realPoint_getVectorToPointNormalized, nullptr},
     {"getRef", gmf_realPoint_unavailable, nullptr},
     {"plusEquals", gmf_realPoint_plusEquals, nullptr},
     {"minusEquals", gmf_realPoint_minusEquals, nullptr},

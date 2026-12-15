@@ -510,6 +510,7 @@ int main(int argc, char** argv) {
     const bool profileFrames = std::getenv("GE3_PROFILE_FRAMES") != nullptr;
     std::array<uint64_t, 9> phaseTicks{};
     int profiledFrames = 0;
+    std::vector<int> previousAxisButtons;
     while (running) {
         uint64_t phaseStart = profileFrames ? hostFrontend->PerformanceCounter() : 0;
         auto recordPhase = [&](size_t phase) {
@@ -652,6 +653,23 @@ int main(int argc, char** argv) {
                     break;
             }
         }
+
+        int axisCodes[16];
+        const int axisCount = ControllerAxisButtonCodes(axisCodes, 16);
+        std::vector<int> axisButtons(axisCodes, axisCodes + axisCount);
+        for (int code : axisButtons) {
+            if (std::find(previousAxisButtons.begin(), previousAxisButtons.end(), code) == previousAxisButtons.end()) {
+                processManager.DispatchKeyEvent(code, true);
+                DispatchKeyEventToEntities(code, true);
+            }
+        }
+        for (int code : previousAxisButtons) {
+            if (std::find(axisButtons.begin(), axisButtons.end(), code) == axisButtons.end()) {
+                processManager.DispatchKeyReleaseEvent(code);
+                DispatchKeyEventToEntities(code, false);
+            }
+        }
+        previousAxisButtons = std::move(axisButtons);
 
         // Collect held keys once; retail dispatches onKeyType from its
         // input-update timer rather than once per rendered frame.

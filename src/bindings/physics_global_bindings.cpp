@@ -92,6 +92,7 @@ struct ClosestRayCastCallback : b2RayCastCallback {
     bool ignoreAlreadyColliding = true;
     const std::vector<b2Body*>* excludeBodies = nullptr;
     uint16 categoryMask = 0;
+    bool filterUsesMaskBits = false;
     bool hit = false;
     b2Fixture* fixture = nullptr;
     b2Vec2 point = b2Vec2(0, 0), normal = b2Vec2(0, 0);
@@ -100,7 +101,9 @@ struct ClosestRayCastCallback : b2RayCastCallback {
     bool Skip(b2Fixture* a_fx) const {
         if (ignoreSensors && a_fx->IsSensor()) return true;
         if (ignoreAlreadyColliding && a_fx->TestPoint(rayStart)) return true;
-        if (categoryMask != 0 && (a_fx->GetFilterData().categoryBits & categoryMask) == 0) return true;
+        const b2Filter& filter = a_fx->GetFilterData();
+        const uint16 bits = filterUsesMaskBits ? filter.maskBits : filter.categoryBits;
+        if (categoryMask != 0 && (bits & categoryMask) == 0) return true;
         if (excludeBodies) for (b2Body* b : *excludeBodies) if (b == a_fx->GetBody()) return true;
         return false;
     }
@@ -137,6 +140,9 @@ int GM_CDECL gmf_Physics_raycastOne(gmThread* a_thread) {
     cb.ignoreAlreadyColliding = (considerAlreadyColliding == 0);
     cb.excludeBodies = &excludeBodies;
     cb.categoryMask = categoryMask;
+    // Retail's seventh argument is the ray's collision category, checked
+    // against the fixture's mask. The eighth filters fixture categories.
+    cb.filterUsesMaskBits = a_thread->GetNumParams() == 7;
     GetPhysicsWorld().RayCast(&cb, b2Vec2(sx, sy), b2Vec2(ex, ey));
 
     // Box2D omits a shape containing the start point; retail reports it at 0.

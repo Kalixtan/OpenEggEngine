@@ -1,5 +1,33 @@
 # Physics test report
 
+`vector2D.dot` is used by the Paddle bounce. The PS3 method table points to
+`0x000e59c4`; its instructions multiply the Y components, then use a fused
+multiply-add for the X components. OpenEgg now exposes that method with the
+same operation order for valid vectors. Three local arithmetic checks pass,
+and `Trophy_pixeljam4_getNote` no longer logs the paddle error in a headless
+run. The full sweep used the previous build, so its earlier diagnostic remains
+in that report. Invalid argument behavior and retail runtime comparison are
+not verified.
+
+The PS3 `vector2D` method table at `0x423b14` has 14 named methods; OpenEgg
+now registers all 14. The retail `normalize` method immediately returns a
+script exception, matching OpenEgg's unavailable handler. This name audit does
+not establish behavior or operator parity for the other methods.
+
+The separate PS3 `REALPOINT` table at `0x41faa0` has ten additional methods.
+OpenEgg now implements them using the traced instruction paths. A headless
+OpenEgg probe obtains real points from `AIHelper.leadTarget` and passes 22
+checks covering the methods, zero values, projections, mutation and copies.
+Six existing REALPOINT comparisons also pass their saved retail readings. A
+seventh (`realpoint_plus`) fails against its partial saved capture on both the
+previous and new OpenEgg builds: the local observer produces extra readings.
+It is not counted as passing. The new methods have not been compared with a
+retail runtime, and malformed and non-finite inputs remain unverified.
+
+Retail's global `REALPOINT` constructor and `REALPOINT_MakeRandomDir` return
+an exception immediately, as does OpenEgg. Native functions can still return
+valid REALPOINT values.
+
 Generated: 2026-12-12 17:47 UTC
 
 Matched: **8999/8999 comparable readings (100.00%)**. 33 inconclusive, 11 local-only, and 7 awaiting-retail reading(s) are listed separately. This measures captured cases, not total physics parity.

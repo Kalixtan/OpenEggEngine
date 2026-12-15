@@ -213,7 +213,11 @@ A second trigger and repeated-reset probe matches **10/10** additional retail re
 `GameMonkeyScript.setIsCheckingInfiniteLoop` now stores the raw payload's
 truth value. A direct reference scan of `DAT_00423d38` found its wrapper
 write but no readers. This does not verify indirect references, loop detection,
-or malformed arguments. Raw traces are saved under ignored `networking/agent-work/`.
+or malformed arguments. A further scan of all currently disassembled PS3
+instructions found only the same write using the flag's low address operand;
+indirect address calculations and undisassembled code remain possible. The
+retail level scripts disable the flag during loading and enable it afterward.
+Raw traces are saved under ignored `networking/agent-work/`.
 
 A headless PS3/OpenEgg audio-memory probe captured five readings: the sample
 loaded successfully and both engines returned default base note 48. Retail

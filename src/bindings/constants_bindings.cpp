@@ -102,7 +102,7 @@ void RegisterConstantsBindings(gmMachine& a_machine) {
     g->Set(&a_machine, "VERSION_MINOR", gmVariable((gmint)0));
     g->Set(&a_machine, "VERSION_TIMESTAMP", gmVariable(a_machine.AllocStringObject("")));
 
-    g->Set(&a_machine, "BASE_MS_PER_STEP", gmVariable(125.0f));
+    g->Set(&a_machine, "BASE_MS_PER_STEP", gmVariable(62.5f));
 
     g->Set(&a_machine, "PX2SW", gmVariable(0.61f / 15.0f));
 

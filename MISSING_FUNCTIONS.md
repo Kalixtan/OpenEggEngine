@@ -14,6 +14,9 @@ for results, test limitations and reproduction details.
 - [ ] `Audio.getFreeMemory` — account for the remaining retail pool allocations and their timing.
 - [x] `Entity.freeze` — manager, contact, animation and body cases match sampled retail probes for valid entities.
 - [ ] `EntityManager.createEntity` — investigate the retail nonzero-physics uninitialized-pointer edge case.
+- [ ] `Entity.refreshFunctionCache` — OpenEgg refreshes `onMusicTrigger`; trace whether retail also caches other callbacks.
+- [ ] `Process.refreshFunctionCache` — OpenEgg currently does nothing; trace the retail callback-cache effects.
+- [ ] `REALPOINT.normalize`, `getNormalized`, `getRightNormal`, `getLeftNormal`, `dot`, `distance`, `scalarProjectOnto`, `vectorProjectOnto`, `getVectorToPointNormalized`, `getVectorToPoint` — implemented from the PS3 instruction paths and locally tested; retail runtime, malformed inputs and non-finite values remain unverified.
 - [ ] `Input.setLightBar` — connect controller hardware support; currently logs the request.
 - [ ] `VideoHelper.VIDEOHELPER_DrawLine`, `VIDEOHELPER_DrawPolygon`, `VIDEOHELPER_DrawThickRect`, `VIDEOHELPER_DrawThickRectCentered` — resolve the reported rendering differences.
 - [ ] DrawList `setTextureSubImg`, textured shapes and palette updates — resolve the reported pixel mismatches.

@@ -39,6 +39,7 @@ public:
     bool IsControllerPresent(int index) override;
     bool IsControllerButtonDown(int index, int buttonCode) override;
     float ControllerAxis(int index, int axis) override;
+    float ControllerTrigger(int index, int trigger) override;
     void SetActiveControllerSoftRumble(bool enabled) override;
     void StartTextInput() override { SDL_StartTextInput(); }
     void StopTextInput() override { SDL_StopTextInput(); }

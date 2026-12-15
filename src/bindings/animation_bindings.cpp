@@ -1378,8 +1378,12 @@ int GM_CDECL DC_gmf_drawAnimation(gmThread* a_thread) {
         Renderer* renderer = GetEngineContext().renderer;
         float pr, pg, pb, pa;
         renderer->GetColour(pr, pg, pb, pa);
-        renderer->SetColour(1.0f, 1.0f, 1.0f, pa);
-        if (!machine || !DrawAnimationShapeWithTransform(*machine, ShapeForAnimation(a), handle, pa,
+        // Retail's indexed animation shader returns its palette sample; it
+        // does not multiply by the draw-list colour or alpha.
+        const float drawAlpha = a->asset && idx < (int)a->asset->frames.size() &&
+            !a->asset->frames[idx].indices.empty() ? 1.0f : pa;
+        renderer->SetColour(1.0f, 1.0f, 1.0f, drawAlpha);
+        if (!machine || !DrawAnimationShapeWithTransform(*machine, ShapeForAnimation(a), handle, drawAlpha,
                 m.a, m.b, m.c, m.d, m.e, m.f, m.z))
             renderer->DrawTexturedQuad(x0, y0, x1, y1, x2, y2, x3, y3, handle, m.z);
         renderer->SetColour(pr, pg, pb, pa);
@@ -1430,8 +1434,10 @@ void DrawAnimationWithTransform(gmMachine& a_machine, const gmVariable& a_animVa
     Renderer* renderer = GetEngineContext().renderer;
     float pr, pg, pb, pa;
     renderer->GetColour(pr, pg, pb, pa);
-    renderer->SetColour(1.0f, 1.0f, 1.0f, pa);
-    if (!DrawAnimationShapeWithTransform(a_machine, ShapeForAnimation(a), handle, pa,
+    const float drawAlpha = a->asset && idx < (int)a->asset->frames.size() &&
+        !a->asset->frames[idx].indices.empty() ? 1.0f : pa;
+    renderer->SetColour(1.0f, 1.0f, 1.0f, drawAlpha);
+    if (!DrawAnimationShapeWithTransform(a_machine, ShapeForAnimation(a), handle, drawAlpha,
             m.a, m.b, m.c, m.d, m.e, m.f, m.z))
         renderer->DrawTexturedQuad(x0, y0, x1, y1, x2, y2, x3, y3, handle, m.z);
     renderer->SetColour(pr, pg, pb, pa);
