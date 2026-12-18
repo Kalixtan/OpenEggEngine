@@ -327,7 +327,7 @@ int main(int argc, char** argv) {
     }
     auto loadLocaleFont = [&](BitmapFont& font, const std::string& relativeTtf) {
         auto path = vm.Files().Resolve(relativeTtf);
-        return path && font.LoadTTF(*path, 64.0f, renderer);
+        return path && font.LoadTTF(*path, 64.0f, renderer, 126, 0.0f, false, true);
     };
     bool haveJapanese = loadLocaleFont(japaneseFont, "FontJapanese.ttf");
     bool haveKorean = loadLocaleFont(koreanFont, "HYTaJa_Korean.TTF");
@@ -386,6 +386,16 @@ int main(int argc, char** argv) {
     ctx.japaneseFont = haveJapanese ? &japaneseFont : nullptr;
     ctx.koreanFont = haveKorean ? &koreanFont : nullptr;
     ctx.traditionalChineseFont = haveTraditionalChinese ? &traditionalChineseFont : nullptr;
+    switch (SystemConfig::Get().languageCode) {
+        case 0: ctx.systemLanguageFont = ctx.japaneseFont; break;
+        case 8: ctx.systemLanguageFont = ctx.russianFont; break;
+        case 9: ctx.systemLanguageFont = ctx.koreanFont; break;
+        case 10:
+        case 11: ctx.systemLanguageFont = ctx.traditionalChineseFont; break;
+        default: ctx.systemLanguageFont = nullptr; break;
+    }
+    if (ctx.normalFont) ctx.normalFont->SetFallbackFont(ctx.systemLanguageFont);
+    if (ctx.heavyFont) ctx.heavyFont->SetFallbackFont(ctx.systemLanguageFont);
     ctx.currentFont = ctx.normalFont;
     ctx.localization = &localization;
 

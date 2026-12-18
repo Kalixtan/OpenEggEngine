@@ -386,7 +386,7 @@ bool BitmapFont::Load(const std::string& a_jsonPath, const std::string& a_imageD
 }
 
 bool BitmapFont::LoadTTF(const std::string& a_ttfPath, float a_pixelHeight, Renderer& a_renderer,
-                         int a_lastCodepoint, float a_metricSize, bool a_useMissingGlyph) {
+                         int a_lastCodepoint, float a_metricSize, bool a_useMissingGlyph, bool a_dynamicGlyphs) {
     if (a_metricSize <= 0.0f) a_metricSize = a_pixelHeight;
     const int normalGlyphCount = std::max(0, a_lastCodepoint - 31);
     const int glyphCount = normalGlyphCount + (a_useMissingGlyph ? 1 : 0);
@@ -484,9 +484,9 @@ bool BitmapFont::LoadTTF(const std::string& a_ttfPath, float a_pixelHeight, Rend
 
     m_glyphs.clear();
     m_useMissingGlyph = a_useMissingGlyph;
-    m_greyGlyphs = a_useMissingGlyph || a_lastCodepoint > 126;
+    m_greyGlyphs = a_useMissingGlyph || a_lastCodepoint > 126 || a_dynamicGlyphs;
     m_dynamicRenderer = m_greyGlyphs ? &a_renderer : nullptr;
-    m_dynamicFontPath = m_greyGlyphs ? a_ttfPath : std::string();
+    m_dynamicFontPath = m_dynamicRenderer ? a_ttfPath : std::string();
     m_dynamicPixelHeight = a_pixelHeight;
     m_metricSize = a_metricSize;
     m_hasRetailFallbackGlyph = false;
@@ -533,7 +533,8 @@ const Glyph* BitmapFont::CreateDynamicGlyph(int a_charCode) const {
         FT_Done_FreeType(library);
         return nullptr;
     }
-    if (FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(m_dynamicPixelHeight + 0.5f)) ||
+    if (!FT_Get_Char_Index(face, static_cast<FT_ULong>(a_charCode)) ||
+        FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(m_dynamicPixelHeight + 0.5f)) ||
         FT_Load_Char(face, static_cast<FT_ULong>(a_charCode),
                      FT_LOAD_RENDER | FT_LOAD_FORCE_AUTOHINT)) {
         FT_Done_Face(face);

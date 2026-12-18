@@ -461,13 +461,17 @@ int PrintImpl(gmThread* a_thread, bool a_translate) {
     }
 
     int idx = 0;
-    float leftOrX = a_thread->ParamFloatOrInt(idx++, 0.0f);
+    auto coordinate = [a_thread](int index) {
+        const gmVariable value = a_thread->Param(index);
+        return value.m_type == GM_FLOAT ? value.m_value.m_float : 0.0f;
+    };
+    float leftOrX = coordinate(idx++);
     bool hasBounds = (numLeading == 4);
     float rightBound = 0.0f;
-    if (hasBounds) rightBound = a_thread->ParamFloatOrInt(idx++, 0.0f);
-    float y = a_thread->ParamFloatOrInt(idx++, 0.0f);
+    if (hasBounds) rightBound = coordinate(idx++);
+    float y = coordinate(idx++);
     float localZ = 0.0f;
-    if (numLeading >= 3) localZ = a_thread->ParamFloatOrInt(idx++, 0.0f);
+    if (numLeading >= 3) localZ = coordinate(idx++);
 
     int textIdx = idx++;
     std::string text;
@@ -667,13 +671,18 @@ int PrintArrayImpl(gmThread* a_thread) {
     }
 
     int idx = 0;
-    float leftOrX = a_thread->ParamFloatOrInt(idx++, 0.0f);
+    // Retail's shared text-argument parser defaults integer coordinates to 0.
+    auto coordinate = [a_thread](int index) {
+        const gmVariable value = a_thread->Param(index);
+        return value.m_type == GM_FLOAT ? value.m_value.m_float : 0.0f;
+    };
+    float leftOrX = coordinate(idx++);
     bool hasBounds = (numLeading == 4);
     float rightBound = 0.0f;
-    if (hasBounds) rightBound = a_thread->ParamFloatOrInt(idx++, 0.0f);
-    float y = a_thread->ParamFloatOrInt(idx++, 0.0f);
+    if (hasBounds) rightBound = coordinate(idx++);
+    float y = coordinate(idx++);
     float localZ = 0.0f;
-    if (numLeading >= 3) localZ = a_thread->ParamFloatOrInt(idx++, 0.0f);
+    if (numLeading >= 3) localZ = coordinate(idx++);
 
     gmVariable arrayParam = a_thread->Param(idx++);
     if (arrayParam.m_type != GM_TABLE) {

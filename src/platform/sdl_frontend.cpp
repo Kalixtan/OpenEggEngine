@@ -73,49 +73,17 @@ bool SdlFrontend::Create(int width, int height, const char* title, bool hidden) 
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
     const Uint32 visibility = hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN;
-    // Try multisampling first, then lower sample counts, and finally a plain
-    // context. Some drivers cannot provide the requested format at the
-    // desktop's current resolution, so AA must not prevent startup.
-    bool useMsaa = SystemConfig::Get().msaa;
-    if (hidden && std::getenv("GE3_HEADLESS")) {
-        const char* overrideValue = std::getenv("GE3_TEST_MSAA");
-        if (!overrideValue || std::strcmp(overrideValue, "ini") != 0)
-            useMsaa = overrideValue && std::strcmp(overrideValue, "1") == 0;
-    }
-    if (useMsaa) {
-        // Static-surface depth and stencil currently cannot be transferred
-        // to a multisampled default framebuffer. Use a single-sample target
-        // until that path can preserve them correctly.
-        std::fprintf(stderr, "Renderer: MSAA disabled; static-surface depth transfer is not supported\n");
-        useMsaa = false;
-    }
-    const int sampleCounts[] = {useMsaa ? 4 : 0, useMsaa ? 2 : 0, 0};
-    for (int samples : sampleCounts) {
-        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, samples > 0 ? 1 : 0);
-        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, samples);
-
-        m_window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                    width, height,
-                                    SDL_WINDOW_OPENGL | visibility | SDL_WINDOW_RESIZABLE);
-        if (m_window) m_context = SDL_GL_CreateContext(m_window);
-        if (m_window && m_context) break;
-
-        const char* error = SDL_GetError();
-        std::fprintf(stderr, "SDL OpenGL setup with %d samples failed: %s\n",
-                     samples, error ? error : "unknown SDL error");
-        if (m_context) {
-            SDL_GL_DeleteContext(m_context);
-            m_context = nullptr;
-        }
-        if (m_window) {
-            SDL_DestroyWindow(m_window);
-            m_window = nullptr;
-        }
-        if (!useMsaa) break;
-    }
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+    m_window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                width, height,
+                                SDL_WINDOW_OPENGL | visibility | SDL_WINDOW_RESIZABLE);
+    if (m_window) m_context = SDL_GL_CreateContext(m_window);
+    if (!m_window || !m_context)
+        std::fprintf(stderr, "SDL OpenGL setup failed: %s\n", SDL_GetError());
     if (!m_window || !m_context) {
         Destroy();
         return false;

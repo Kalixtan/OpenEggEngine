@@ -103,18 +103,11 @@ bool Renderer::Init(PlatformWindow& a_window, int a_width, int a_height) {
     }
     glGetError(); // glew often leaves a spurious GL_INVALID_ENUM on init
 
+    glDisable(GL_MULTISAMPLE);
     GLint sampleBuffers = 0;
-    GLint samples = 0;
     glGetIntegerv(GL_SAMPLE_BUFFERS, &sampleBuffers);
-    glGetIntegerv(GL_SAMPLES, &samples);
-    if (sampleBuffers > 0 && samples > 0) {
-        glEnable(GL_MULTISAMPLE);
-        std::fprintf(stderr, "Renderer: multisample antialiasing enabled (%d samples)\n",
-                     samples);
-    } else {
-        glDisable(GL_MULTISAMPLE);
-        std::fprintf(stderr, "Renderer: multisample antialiasing unavailable or disabled\n");
-    }
+    if (sampleBuffers == 0) std::fprintf(stderr, "Renderer: single-sample framebuffer\n");
+    else std::fprintf(stderr, "Renderer: unexpected multisample framebuffer\n");
 
     static const char* kDistanceTextureVS = R"GLSL(#version 120
 varying vec2 v_uv;
@@ -124,6 +117,44 @@ void main() {
 }
 )GLSL";
     ReloadFrameShader(true);
+    const bool testAntialias = std::getenv("GE3_TEST_POST_ANTIALIAS") &&
+                               std::strcmp(std::getenv("GE3_TEST_POST_ANTIALIAS"), "1") == 0;
+    if (SystemConfig::Get().postAntialiasing && (!std::getenv("GE3_HEADLESS") || testAntialias)) {
+        static const char* vertex = R"GLSL(#version 120
+varying vec2 v_uv;
+void main() { gl_Position = ftransform(); v_uv = gl_MultiTexCoord0.st; }
+)GLSL";
+        static const char* fragment = R"GLSL(#version 120
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+varying vec2 v_uv;
+void main() {
+    vec2 px = 1.0 / u_resolution;
+    vec3 nw = texture2D(u_texture, v_uv + vec2(-1.0,-1.0)*px).rgb;
+    vec3 ne = texture2D(u_texture, v_uv + vec2( 1.0,-1.0)*px).rgb;
+    vec3 sw = texture2D(u_texture, v_uv + vec2(-1.0, 1.0)*px).rgb;
+    vec3 se = texture2D(u_texture, v_uv + vec2( 1.0, 1.0)*px).rgb;
+    vec4 center = texture2D(u_texture, v_uv);
+    vec3 weights = vec3(0.299, 0.587, 0.114);
+    float a = dot(nw, weights), b = dot(ne, weights);
+    float c = dot(sw, weights), d = dot(se, weights), m = dot(center.rgb, weights);
+    float lo = min(m, min(min(a,b), min(c,d)));
+    float hi = max(m, max(max(a,b), max(c,d)));
+    vec2 dir = vec2(-((a+b)-(c+d)), (a+c)-(b+d));
+    float reduce = max((a+b+c+d)*0.03125, 0.0078125);
+    dir = clamp(dir / (min(abs(dir.x),abs(dir.y))+reduce), -8.0, 8.0)*px;
+    vec3 inner = 0.5*(texture2D(u_texture,v_uv+dir*(-1.0/6.0)).rgb +
+                      texture2D(u_texture,v_uv+dir*( 1.0/6.0)).rgb);
+    vec3 outer = inner*0.5 + 0.25*(texture2D(u_texture,v_uv-dir*0.5).rgb +
+                                    texture2D(u_texture,v_uv+dir*0.5).rgb);
+    float luma = dot(outer,weights);
+    gl_FragColor = vec4((luma < lo || luma > hi) ? inner : outer, center.a);
+}
+)GLSL";
+        m_antialiasShaderReady = m_antialiasShader.Compile(vertex, fragment);
+        if (!m_antialiasShaderReady)
+            std::fprintf(stderr, "Renderer: post-process anti-aliasing unavailable\n");
+    }
     // TextureDist derives its transition from the screen-space derivative of
     // atlas coordinates, scaled by aDiscardLevel, around aSmoothLevel.
     static const char* kGlyphDistanceFS = R"GLSL(#version 120
@@ -512,6 +543,8 @@ void Renderer::Shutdown() {
     m_displayGammaWidth = m_displayGammaHeight = 0;
     m_frameShader.Destroy();
     m_frameShaderReady = false;
+    m_antialiasShader.Destroy();
+    m_antialiasShaderReady = false;
     m_displayGammaShader.Destroy();
     m_displayGammaShaderReady = false;
     m_distanceTextureShader.Destroy();
@@ -731,16 +764,25 @@ void Renderer::EndFrame() {
     // geometry rather than reserving space for them.
     DrawLetterboxBars();
     if (!m_window) return;
+    const auto capturePresentedFrame = [this] {
+        const char* path = std::getenv("GE3_TEST_PRESENT_CAPTURE");
+        const char* frame = std::getenv("GE3_TEST_PRESENT_FRAME");
+        if (!std::getenv("GE3_HEADLESS") || !path || !frame) return;
+        static int frameNumber = 0;
+        if (++frameNumber == std::atoi(frame)) SaveScreenshot(path);
+    };
     const bool showGamma = SystemConfig::Get().osId == OsId::PS3 &&
                            m_displayGammaShaderReady && m_textureTransFastShaderReady &&
-                           !std::getenv("GE3_HEADLESS") && m_rawWidth > 0 && m_rawHeight > 0;
-    GLint samples = 0, framebuffer = 0;
+                           (!std::getenv("GE3_HEADLESS") || std::getenv("GE3_TEST_PRESENT_GAMMA")) &&
+                           m_rawWidth > 0 && m_rawHeight > 0;
+    GLint framebuffer = 0;
     const bool customFrame = m_frameShaderReady && m_rawWidth > 0 && m_rawHeight > 0;
-    if (showGamma || customFrame) {
-        glGetIntegerv(GL_SAMPLES, &samples);
+    const bool antialias = m_antialiasShaderReady && m_rawWidth > 0 && m_rawHeight > 0;
+    if (showGamma || customFrame || antialias) {
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
     }
-    if ((!showGamma && !customFrame) || framebuffer != 0 || (samples != 0 && !customFrame)) {
+    if ((!showGamma && !customFrame && !antialias) || framebuffer != 0) {
+        capturePresentedFrame();
         m_window->Present();
         return;
     }
@@ -762,18 +804,7 @@ void Renderer::EndFrame() {
         m_displayGammaWidth = m_rawWidth;
         m_displayGammaHeight = m_rawHeight;
     }
-    if (samples != 0) {
-        GLuint resolve = 0;
-        glGenFramebuffers(1, &resolve);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolve);
-        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_displayGammaTexture, 0);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-        glBlitFramebuffer(0, 0, m_rawWidth, m_rawHeight, 0, 0, m_rawWidth, m_rawHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glDeleteFramebuffers(1, &resolve);
-    } else {
-        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_rawWidth, m_rawHeight);
-    }
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_rawWidth, m_rawHeight);
     glViewport(0, 0, m_rawWidth, m_rawHeight);
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
@@ -792,7 +823,16 @@ void Renderer::EndFrame() {
         glTexCoord2f(0, 1); glVertex2f(-1, 1);
         glEnd();
     };
-    GLuint gammaInput = 0;
+    GLuint processedInput = 0;
+    auto copyOutput = [&](bool linear) {
+        if (!processedInput) glGenTextures(1, &processedInput);
+        glBindTexture(GL_TEXTURE_2D, processedInput);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, linear ? GL_LINEAR : GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, linear ? GL_LINEAR : GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 0, 0, m_rawWidth, m_rawHeight, 0);
+    };
     if (customFrame) {
         m_frameShader.Use();
         glUniform1i(m_frameShader.Uniform("u_texture"), 0);
@@ -800,29 +840,34 @@ void Renderer::EndFrame() {
         const GLint effects[] = {GameEffectEnabled(0) ? 1 : 0, GameEffectEnabled(1) ? 1 : 0};
         glUniform1iv(m_frameShader.Uniform("u_effects"), 2, effects);
         drawFrame();
-        if (showGamma && samples == 0) {
-            glGenTextures(1, &gammaInput);
-            glBindTexture(GL_TEXTURE_2D, gammaInput);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 0, 0, m_rawWidth, m_rawHeight, 0);
-        }
+        if (antialias || showGamma) copyOutput(antialias);
     }
-    if (showGamma && samples == 0) {
+    if (antialias) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        m_antialiasShader.Use();
+        glUniform1i(m_antialiasShader.Uniform("u_texture"), 0);
+        glUniform2f(m_antialiasShader.Uniform("u_resolution"), static_cast<float>(m_rawWidth), static_cast<float>(m_rawHeight));
+        drawFrame();
+        if (showGamma) copyOutput(false);
+    }
+    if (showGamma) {
         m_displayGammaShader.Use();
         glUniform1i(m_displayGammaShader.Uniform("u_texture"), 0);
         drawFrame();
     }
+    capturePresentedFrame();
     m_window->Present();
 
     // Restore the unmodified render target to the new back buffer: game
     // screenshot requests and frames that retain colour must not see gamma.
-    if (gammaInput) {
+    if (processedInput) {
         glBindTexture(GL_TEXTURE_2D, m_displayGammaTexture);
-        glDeleteTextures(1, &gammaInput);
+        glDeleteTextures(1, &processedInput);
     }
+    glBindTexture(GL_TEXTURE_2D, m_displayGammaTexture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     m_textureTransFastShader.Use();
     glUniform1i(m_textureTransFastShader.Uniform("u_texture"), 0);
     drawFrame();

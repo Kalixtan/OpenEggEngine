@@ -87,8 +87,9 @@ int GM_CDECL gmf_MATH_MIN(gmThread* a_thread) {
     return GM_OK;
 }
 int GM_CDECL gmf_MATH_MINI(gmThread* a_thread) {
-    GM_CHECK_NUM_PARAMS(2); GM_INT_PARAM(a, 0, 0); GM_INT_PARAM(b, 1, 0);
-    a_thread->PushInt(std::min(a, b));
+    GM_CHECK_NUM_PARAMS(2); GM_FLOAT_OR_INT_PARAM(a, 0, 0.0f); GM_FLOAT_OR_INT_PARAM(b, 1, 0.0f);
+    // Retail compares as floats and converts the selected value to an integer.
+    a_thread->PushInt(static_cast<gmint>((a - b < 0.0f) ? a : b));
     return GM_OK;
 }
 int GM_CDECL gmf_MATH_MOD(gmThread* a_thread) {

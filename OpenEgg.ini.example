@@ -26,8 +26,8 @@ dlc_available_packs =
 ; host window has a different aspect ratio. Set false to fill the whole window.
 letterbox = true
 
-; Enable multisample antialiasing when supported.
-msaa = false
+; Smooth jagged edges after rendering. Disabled for retail comparisons.
+post_antialiasing = false
 
 ; false maps keys to controller buttons/sticks; true enables development keyboard input.
 dev_keyboard = false

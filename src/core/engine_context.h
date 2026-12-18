@@ -24,6 +24,7 @@ struct EngineContext {
     BitmapFont* japaneseFont = nullptr;
     BitmapFont* koreanFont = nullptr;
     BitmapFont* traditionalChineseFont = nullptr;
+    BitmapFont* systemLanguageFont = nullptr;
     BitmapFont* networkLanguageFont = nullptr;
     bool networkLanguageFontConfigured = false;
     BitmapFont* currentFont = nullptr;

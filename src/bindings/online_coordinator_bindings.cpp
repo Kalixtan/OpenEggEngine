@@ -271,8 +271,9 @@ int GM_CDECL gmf_Network_SetNetworkLanguageFont(gmThread* a_thread) {
     else if (language == "ru") context.networkLanguageFont = context.russianFont;
     else if (language == "ko") context.networkLanguageFont = context.koreanFont;
     else if (language == "zh_hant") context.networkLanguageFont = context.traditionalChineseFont;
-    if (context.normalFont) context.normalFont->SetFallbackFont(context.networkLanguageFont);
-    if (context.heavyFont) context.heavyFont->SetFallbackFont(context.networkLanguageFont);
+    BitmapFont* fallback = context.networkLanguageFont ? context.networkLanguageFont : context.systemLanguageFont;
+    if (context.normalFont) context.normalFont->SetFallbackFont(fallback);
+    if (context.heavyFont) context.heavyFont->SetFallbackFont(fallback);
     context.networkLanguageFontConfigured = true;
     return GM_OK;
 }
@@ -282,8 +283,8 @@ int GM_CDECL gmf_Network_ClearNetworkLanguageFont(gmThread* a_thread) {
     if (context.currentFont == context.networkLanguageFont)
         context.currentFont = context.normalFont;
     context.networkLanguageFont = nullptr;
-    if (context.normalFont) context.normalFont->SetFallbackFont(nullptr);
-    if (context.heavyFont) context.heavyFont->SetFallbackFont(nullptr);
+    if (context.normalFont) context.normalFont->SetFallbackFont(context.systemLanguageFont);
+    if (context.heavyFont) context.heavyFont->SetFallbackFont(context.systemLanguageFont);
     context.networkLanguageFontConfigured = false;
     return GM_OK;
 }

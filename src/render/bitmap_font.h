@@ -19,7 +19,7 @@ public:
 
     bool LoadTTF(const std::string& a_ttfPath, float a_pixelHeight, Renderer& a_renderer,
                  int a_lastCodepoint = 126, float a_metricSize = 0.0f,
-                 bool a_useMissingGlyph = false);
+                 bool a_useMissingGlyph = false, bool a_dynamicGlyphs = false);
 
     unsigned int GetTextureHandle() const { return m_textureHandle; }
     float GetMetricSize() const { return m_metricSize; }

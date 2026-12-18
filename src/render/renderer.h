@@ -305,6 +305,8 @@ private:
     bool m_worldViewRotationEnabled = false;
     float m_cameraPitch = 0.0f;
     Shader m_frameShader;
+    Shader m_antialiasShader;
+    bool m_antialiasShaderReady = false;
     bool m_frameShaderReady = false;
     bool m_frameShaderTimestampValid = false;
     std::filesystem::file_time_type m_frameShaderTimestamp{};

@@ -308,10 +308,10 @@ bool SystemConfig::LoadFromIni(const std::string& path) {
             bool parsed = letterbox;
             valid = ParseBool(value, parsed);
             if (valid) letterbox = parsed;
-        } else if (key == "msaa") {
-            bool parsed = msaa;
+        } else if (section == "system" && key == "post_antialiasing") {
+            bool parsed = postAntialiasing;
             valid = ParseBool(value, parsed);
-            if (valid) msaa = parsed;
+            if (valid) postAntialiasing = parsed;
         } else if (section == "system" && key == "dev_keyboard") {
             bool parsed = devKeyboard;
             valid = ParseBool(value, parsed);

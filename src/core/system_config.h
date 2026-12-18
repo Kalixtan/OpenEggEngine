@@ -28,7 +28,7 @@ struct SystemConfig {
     // game aspect ratio and draw black bars in the unused window area.
     // Disable to use the full host window, matching the pre-letterbox port.
     bool letterbox = true;
-    bool msaa = false;
+    bool postAntialiasing = false;
     // When false, mapped keys are presented to scripts as controller input.
     bool devKeyboard = false;
     std::string frameShaderPath;
