@@ -34,8 +34,6 @@ public:
     NetworkClient& operator=(const NetworkClient&) = delete;
 
     // Development entry point used to verify a replacement-server connection.
-    int QueueGet(const std::string& a_path, const gmVariable& a_callback,
-                 const gmVariable& a_callbackData);
     int QueueRetailGet(const std::string& a_path, const gmVariable& a_callback,
                        const gmVariable& a_callbackData, const gmVariable& a_tag,
                        int a_bucket, int a_callbackMode, const std::string& a_contentType = {});
@@ -50,7 +48,6 @@ public:
                           const std::string& outputPath, const gmVariable& callback,
                           const gmVariable& callbackData, const gmVariable& tag);
     const std::string& UserId() const { return m_userId; }
-    void SetPlatformTicket(std::string a_ticket);
     void GoOnline();
     void GoOffline();
     void SetMessageHandler(std::function<void(const std::string&, const std::string&)> handler) {
@@ -65,7 +62,6 @@ public:
     bool ReplacementServerOnline() const { return m_replacementServerOnline; }
     int ReplacementNetworkState() const { return m_replacementServerOnline ? 4 : 0; }
     const std::string& PlatformOnlineId() const { return m_platformOnlineId; }
-    const std::string& PlatformCountry() const { return m_platformCountry; }
     bool HasChatPermissions() const { return m_chatPermissions; }
     bool IsSendQueueFull();
     bool HasEula() const { return m_eulaReady; }
@@ -73,7 +69,6 @@ public:
     const std::string& EulaVersion() const { return m_eulaVersion; }
     bool FriendsReady() const { return m_friendsReady; }
     const std::vector<Friend>& Friends() const { return m_friends; }
-    const std::string* FindNetworkTranslation(const std::string& key) const;
     gmTableObject* Featured() const { return m_featured; }
     gmTableObject* News() const { return m_news; }
     void UpdateCoordinator();
@@ -95,7 +90,6 @@ private:
         bool sendSession = true;
         std::string cacheKey;
         bool rawResponse = false;
-        bool validateSavedSession = false;
     };
     struct Completion {
         int id = 0;
@@ -130,10 +124,7 @@ private:
               const gmVariable& a_callbackData, const gmVariable& a_tag,
               int a_bucket, int a_callbackMode, bool a_post = false,
               const std::string& a_body = {}, const std::string& a_contentType = {},
-              const std::string& a_resourceKey = {}, bool a_sendSession = true,
-              bool a_validateSavedSession = false);
-    int QueueSavedSessionValidation();
-    bool BeginTicketLogin(const std::string& a_ticket);
+              const std::string& a_resourceKey = {}, bool a_sendSession = true);
     bool BeginAccountLogin();
     bool BeginAccountRegistration();
 
@@ -142,8 +133,6 @@ private:
     std::string m_baseUrl;
     std::string m_sessionId;
     std::string m_userId;
-    std::string m_savedSessionId;
-    std::string m_savedUserId;
     std::mutex m_mutex;
     std::condition_variable m_wake;
     std::deque<Request> m_identityRequests;
@@ -169,15 +158,12 @@ private:
     int m_nextAssetBundleId = 1;
     int m_loginRequestId = 0;
     int m_manualValidationRequestId = 0;
-    int m_savedValidationRequestId = 0;
     int m_helloRequestId = 0;
     int m_eulaRequestId = 0;
     int m_friendsFetchRequestId = 0;
     int m_featuredRequestId = 0;
     int m_newsRequestId = 0;
     int m_translationRequestId = 0;
-    std::string m_platformTicket;
-    bool m_loginUsesAccount = false;
     bool m_loginIsRegistration = false;
     bool m_accountLoginRemember = false;
     bool m_loginAuthorized = false;
@@ -187,7 +173,6 @@ private:
     std::string m_manualSessionId;
     std::string m_manualUserId;
     std::string m_platformOnlineId;
-    std::string m_platformCountry;
     int m_coordinatorState = 1;
     int m_coordinatorError = 0;
     bool m_identityReady = false;

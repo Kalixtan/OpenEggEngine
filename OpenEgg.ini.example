@@ -41,39 +41,14 @@ frame_shader =
 ; loopback development servers. Leave blank to disable requests.
 server_url = https://sound.ture.fish
 
-; If no login.ini exists, OpenEgg opens its sign-in form when online access is requested.
-; Remembered account credentials are stored separately in login.ini.
+; OpenEgg opens its sign-in form when online access is requested.
+; Remembered credentials use the system credential store.
 
 ; Base URL for relative community image keys. Retail uses Amazon S3.
 image_base_url = https://s3.amazonaws.com
 
-; PSN Online ID used only when signing in with a PSN/RPCN ticket.
-; OpenEgg account sign-in uses the username from login.ini instead.
-psn_online_id =
-
-; Filled from the accepted ticket; retained for later online reports.
-psn_country =
-
-; Optional PSN ticket from a retail session. Use either a path or inline hex.
-; This sends the ticket to the replacement server; it does not connect to PSN.
-; OpenEgg's server requires a valid signature by default. Use generated test
-; tickets only with a disposable local test server.
-; Treat ticket data as a secret and keep OpenEgg.ini private.
-; On Unix, OpenEgg restricts this file to owner read/write when it loads credentials.
-psn_ticket_hex =
-
-; Optional existing binary ticket file beside the executable. Leave blank when
-; using psn_ticket_hex. OpenEgg restricts this file to owner read/write on Unix;
-; keep its Windows file permissions private yourself.
-ticket_file =
-
-; Managed by OpenEgg after verified ticket login. Treat this file like a
-; password because the session is a bearer credential.
-server_session_id =
-server_user_id =
-
 ; Optional manual session for loopback testing only. OpenEgg rejects these
-; values for remote servers. Normal login uses the ticket above. Treat the
+; values for remote servers. Treat the
 ; session ID as a password and keep OpenEgg.ini private.
 session_id =
 user_id =

@@ -2,18 +2,9 @@
 
 Open work is grouped by engine area. Retail compatibility remains incomplete.
 
-## API documentation and evidence
+## Script API
 
-- [x] Keep one reference row for each registered script function and method.
-- [x] Check names, required fields, and parameter records against the current
-      bindings when generating the API site.
-- [ ] Record implementation state separately from runtime verification and
-      retail parity for each entry.
-- [ ] Audit every entry's behavior, arguments, return value, and custom types
-      against the binding source and available retail evidence.
-- [ ] Recalculate [COMPATIBILITY_STATUS.md](COMPATIBILITY_STATUS.md) from
-      per-entry evidence before reporting implementation percentages.
-- [ ] Expand the recovered retail type and missing-method inventories.
+- [ ] Check remaining bindings against the retail engine.
 
 ## Runtime and physics
 
@@ -22,7 +13,7 @@ Open work is grouped by engine area. Retail compatibility remains incomplete.
       drift. Their command and angular-velocity readings match, but 39 of 864
       sampled direction values differ at ticks near axis crossings (usually by
       0.000001). The mismatch is repeatable; its angle/integration source is
-      not isolated yet. See `reports/PHYSICS.md`.
+      not isolated yet.
 - [x] Compare process creation, queued termination, pause/resume timing, and
       callback order with retail probes.
 - [ ] Compare contact creation, callback order, deferred events, and body
@@ -89,6 +80,5 @@ Open work is grouped by engine area. Retail compatibility remains incomplete.
 - [ ] Verify keyboard and controller behavior through menus and gameplay.
 - [ ] Check file-area resolution, asynchronous operations, save requests, and
       shutdown behavior.
-- [x] Document unsupported online services; see
-      [SERVICE_STATUS.md](docs/networking/SERVICE_STATUS.md).
+- [ ] Check unsupported online services.
 - [ ] Run the same build and smoke scenarios on each supported desktop OS.

@@ -13,6 +13,7 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
 #endif
 
 #include "../core/gm_vm.h"
@@ -110,7 +111,7 @@ bool ShowStrictCallDialog(void* context, const char* report) {
 }
 } // namespace
 
-int main(int argc, char** argv) {
+int OpenEggMain(int argc, char** argv) {
     // DEBUG: write startup trace to file
     std::error_code tempPathError;
     std::filesystem::path tempDirectory = std::filesystem::temp_directory_path(tempPathError);
@@ -208,9 +209,7 @@ int main(int argc, char** argv) {
                      systemConfigPath.u8string().c_str(), SystemConfig::Get().OsIdName(),
                      SystemConfig::Get().languageCode);
     }
-    const std::filesystem::path loginConfigPath = systemConfigPath.parent_path() /
-        (requestedIni.empty() ? std::string("login.ini") : systemConfigPath.stem().u8string() + ".login.ini");
-    SystemConfig::Get().LoadLoginFromIni(loginConfigPath.u8string());
+    SystemConfig::Get().LoadLoginCredentials(systemConfigPath.u8string());
     const std::string defaultDataRoot =
         (executableDirectory / "game_data").lexically_normal().u8string();
     const std::string archiveRoot = executableDirectory.u8string();
@@ -948,10 +947,10 @@ int main(int argc, char** argv) {
     return 0;
 }
 
-#if defined(_WIN32)
-// The distributable Windows build uses the GUI subsystem so Explorer does not
-// flash a command window. Keep the existing main() and its argument handling;
-// MinGW exposes the CRT parsed command line through __argc/__argv.
+#if !defined(_WIN32)
+int main(int argc, char** argv) { return OpenEggMain(argc, argv); }
+#else
+// Use the GUI subsystem and read Windows command-line arguments as UTF-8.
 extern "C" int __argc;
 extern "C" char** __argv;
 
@@ -1020,6 +1019,23 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         }
     }
     SetUnhandledExceptionFilter(&ReportUnhandledWindowsException);
-    return main(__argc, __argv);
+    int argc = 0;
+    wchar_t** wideArgs = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!wideArgs) return OpenEggMain(__argc, __argv);
+    std::vector<std::string> args;
+    args.reserve(static_cast<size_t>(argc));
+    for (int i = 0; i < argc; ++i) {
+        const int length = WideCharToMultiByte(CP_UTF8, 0, wideArgs[i], -1, nullptr, 0, nullptr, nullptr);
+        std::string value(static_cast<size_t>(length > 0 ? length : 1), '\0');
+        if (length > 0) WideCharToMultiByte(CP_UTF8, 0, wideArgs[i], -1, value.data(), length, nullptr, nullptr);
+        if (!value.empty()) value.pop_back();
+        args.push_back(std::move(value));
+    }
+    LocalFree(wideArgs);
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (auto& arg : args) argv.push_back(arg.data());
+    argv.push_back(nullptr);
+    return OpenEggMain(argc, argv.data());
 }
 #endif

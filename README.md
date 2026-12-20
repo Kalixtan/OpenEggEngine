@@ -31,7 +31,7 @@ On Debian or Ubuntu:
 
 ```sh
 sudo apt install build-essential cmake pkg-config libsdl2-dev libglew-dev \
-  libgl1-mesa-dev libpng-dev zlib1g-dev libcurl4-openssl-dev
+  libgl1-mesa-dev libpng-dev zlib1g-dev libcurl4-openssl-dev libsecret-1-dev
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
@@ -41,40 +41,25 @@ For a source build, copy `OpenEgg.ini.example` to `build/OpenEgg.ini`.
 Optional post-process anti-aliasing can be enabled in `OpenEgg.ini`.
 See [CONTROLS.txt](CONTROLS.txt) for keyboard controls. With `dev_keyboard = true`,
 F1 opens or closes the original scripted console when present in the game data.
-See [PLATFORM_BACKENDS.md](PLATFORM_BACKENDS.md) for other build options.
-
-Release ZIPs include a preconfigured `OpenEgg.ini` and a blank `login.ini`.
-
 
 Place your own `game_data.psarc` and optional update archive beside the executable.
-Extracted `game_data/` and update folders can be used instead. 
+Extracted `game_data/` and update folders can be used instead.
 No game files are included.
 
 The Linux build needs SDL2, GLEW, OpenGL, libpng, libcurl, and zlib runtime
-libraries from your distribution.
+libraries. Remembered logins also need libsecret and a desktop keyring.
 
 ## Online sign-in
 
 Set `server_url` in `OpenEgg.ini`. OpenEgg can create or sign in to a
 replacement-server account without PSN or RPCN. Its sign-in form appears when
-online access is first requested. “Remember me” stores credentials in the
-Git-ignored `login.ini` beside the executable. It contains a plain-text
-password; keep it private. Retail PS3/RPCS3 clients continue to use ticket
-sign-in and the server's EULA registration code.
-
-## Script API reference
-
-Install Doxygen and run `./tools/build_api_docs.sh`. Open
-`build/docs/api/html/script_api_index.html`. The reference covers registered
-script names and recovered retail methods that are not implemented yet. The
-retail list is incomplete; behavior and compatibility still need verification.
+online access is first requested. “Remember me” uses the desktop keyring on
+Linux and Credential Manager on Windows. If secure storage is unavailable,
+credentials are not saved.
 
 ## Development status
 
-No stable release is available. See [COMPATIBILITY_STATUS.md](COMPATIBILITY_STATUS.md)
-for provisional compatibility figures, [TODO.md](TODO.md) for open work, and
-[docs/networking/SERVICE_STATUS.md](docs/networking/SERVICE_STATUS.md) for
-online service coverage.
+No stable release is available. See [TODO.md](TODO.md) for open work.
 
 ## Project layout
 

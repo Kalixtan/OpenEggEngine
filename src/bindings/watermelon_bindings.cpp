@@ -1104,7 +1104,7 @@ int GM_CDECL gmf_GriefPost(gmThread* a_thread) {
     }
     const std::string language = std::to_string(SystemConfig::Get().languageCode);
     const std::string reason = std::to_string(a_thread->Param(4).m_value.m_int);
-    const std::string& country = g_networkClient->PlatformCountry();
+    const std::string country;
     std::string body, contentType;
     if (!BuildMultipart({{"reportLanguageId", language}, {"reporterCountryCode", country},
                          {"item", item}, {"reportReasonId", reason}, {"platformId", "1"},
@@ -1179,46 +1179,6 @@ int GM_CDECL gmf_GetBetaParticipationAgreement(gmThread* a_thread) {
     return GM_OK;
 }
 
-int GM_CDECL gmf_OpenEggNetworkGet(gmThread* a_thread) {
-    GM_CHECK_NUM_PARAMS(3);
-    GM_STRING_PARAM(path, 0, "");
-    if (!g_networkClient) {
-        a_thread->PushInt(0);
-        return GM_OK;
-    }
-    a_thread->PushInt(g_networkClient->QueueGet(path, a_thread->Param(1), a_thread->Param(2)));
-    return GM_OK;
-}
-
-int GM_CDECL gmf_OpenEggNetworkTranslation(gmThread* a_thread) {
-    GM_CHECK_NUM_PARAMS(1);
-    GM_STRING_PARAM(key, 0, "");
-    const std::string* value = g_networkClient ? g_networkClient->FindNetworkTranslation(key) : nullptr;
-    if (value) a_thread->PushNewString(value->c_str());
-    else a_thread->PushNull();
-    return GM_OK;
-}
-
-int GM_CDECL gmf_OpenEggNetworkCoordinatorState(gmThread* a_thread) {
-    a_thread->PushInt(g_networkClient ? g_networkClient->CoordinatorState() : 1);
-    return GM_OK;
-}
-
-int GM_CDECL gmf_OpenEggNetworkPost(gmThread* a_thread) {
-    GM_CHECK_NUM_PARAMS(5);
-    GM_STRING_PARAM(path, 0, "");
-    GM_STRING_PARAM(body, 1, "");
-    GM_STRING_PARAM(contentType, 2, "");
-    if (!g_networkClient) {
-        a_thread->PushInt(0);
-        return GM_OK;
-    }
-    a_thread->PushInt(g_networkClient->QueueRetailPost(
-        path, body, contentType, a_thread->Param(3), a_thread->Param(4),
-        gmVariable::s_null, 0, -1));
-    return GM_OK;
-}
-
 } // namespace
 
 void RegisterWatermelonBindings(gmMachine& a_machine, NetworkClient& a_networkClient) {
@@ -1290,10 +1250,6 @@ void RegisterWatermelonBindings(gmMachine& a_machine, NetworkClient& a_networkCl
     a_machine.RegisterLibraryFunction("Watermelon_GetSnapshot", gmf_GetSnapshot);
     a_machine.RegisterLibraryFunction("Watermelon_GetLevelVersions", gmf_GetLevelVersions);
     // Local test hook. Not part of the retail GameMonkey API.
-    a_machine.RegisterLibraryFunction("OpenEgg_NetworkGet", gmf_OpenEggNetworkGet);
-    a_machine.RegisterLibraryFunction("OpenEgg_NetworkTranslation", gmf_OpenEggNetworkTranslation);
-    a_machine.RegisterLibraryFunction("OpenEgg_NetworkCoordinatorState", gmf_OpenEggNetworkCoordinatorState);
-    a_machine.RegisterLibraryFunction("OpenEgg_NetworkPost", gmf_OpenEggNetworkPost);
 
     a_machine.RegisterLibraryFunction("Watermelon_GetBetaParticipationAgreement", gmf_GetBetaParticipationAgreement);
 }

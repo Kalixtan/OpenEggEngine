@@ -1,6 +1,11 @@
 # CMake and IDE output
 /build/
-/docs/api/_generated/
+/docs/
+/reports/
+/COMPATIBILITY_STATUS.md
+/PLATFORM_BACKENDS.md
+/RETAIL_API_GAPS.md
+/SYSTEM_CONFIG.md
 /build-*/
 /cmake-build-*/
 /out/
@@ -52,4 +57,3 @@ settings.ini
 # Local game and engine experiments
 /tests/
 /projects/
-/docs/

@@ -60,18 +60,6 @@ bool CachePatternMatches(std::string_view pattern, std::string_view key) {
     return false;
 }
 
-bool SameOnlineId(const std::string& first, const std::string& second) {
-    if (first.size() != second.size()) return false;
-    for (size_t i = 0; i < first.size(); ++i) {
-        unsigned char a = static_cast<unsigned char>(first[i]);
-        unsigned char b = static_cast<unsigned char>(second[i]);
-        if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
-        if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
-        if (a != b) return false;
-    }
-    return true;
-}
-
 std::string ContentCacheKey(const std::string& path, bool post, bool identity,
                             const std::string& resourceKey) {
     if (post) return {};
@@ -86,49 +74,6 @@ std::string ContentCacheKey(const std::string& path, bool post, bool identity,
     }
     for (const char* pattern : {"##/~content:image/data", "##/~content:level/data", "##/~content:sound/data"})
         if (CachePatternMatches(pattern, key)) return key;
-    return {};
-}
-
-// Desktop ticket files stand in for the PSN online-ID query. This reads only
-// the common identity fields from PS3/Vita ticket versions 2.1 and 3.0.
-std::string TicketOnlineId(const std::string& ticket, std::string& country) {
-    country.clear();
-    if (ticket.size() < 12) return {};
-    const auto* bytes = reinterpret_cast<const unsigned char*>(ticket.data());
-    const bool version21 = (bytes[0] >> 4) == 2 && bytes[1] == 1;
-    const bool version30 = (bytes[0] >> 4) == 3 && bytes[1] == 0;
-    if (!version21 && !version30) return {};
-    auto read16 = [&](size_t offset) { return (unsigned(bytes[offset]) << 8) | bytes[offset + 1]; };
-    if (read16(6) != ticket.size() - 8 || bytes[8] != 0x30 || bytes[9] != 0) return {};
-    const size_t bodyEnd = 12 + read16(10);
-    if (bodyEnd > ticket.size()) return {};
-    size_t pos = 12;
-    const unsigned types[] = {8, 1, 7, 7, 2, 4};
-    const unsigned fixedSizes[] = {0, 4, 8, 8, 8, 0};
-    for (size_t i = 0; i < 6; ++i) {
-        if (pos > bodyEnd || bodyEnd - pos < 4) return {};
-        const unsigned type = read16(pos);
-        const size_t length = read16(pos + 2);
-        pos += 4;
-        if (type != types[i] || length > bodyEnd - pos || (fixedSizes[i] && length != fixedSizes[i])) return {};
-        if (i == 5) {
-            std::string id = ticket.substr(pos, std::min<size_t>(length, 16));
-            const size_t zero = id.find('\0');
-            if (zero != std::string::npos) id.resize(zero);
-            pos += length;
-            if (bodyEnd - pos >= 4 && read16(pos) == 8) {
-                const size_t countryLength = read16(pos + 2);
-                pos += 4;
-                if (countryLength <= bodyEnd - pos) {
-                    country = ticket.substr(pos, countryLength);
-                    const size_t terminator = country.find('\0');
-                    if (terminator != std::string::npos) country.resize(terminator);
-                }
-            }
-            return id;
-        }
-        pos += length;
-    }
     return {};
 }
 
@@ -300,9 +245,6 @@ NetworkClient::NetworkClient(gmMachine& a_machine, std::string a_baseUrl,
                              std::string a_sessionId, std::string a_userId)
     : m_machine(a_machine), m_baseUrl(std::move(a_baseUrl)),
       m_sessionId(std::move(a_sessionId)), m_userId(std::move(a_userId)),
-      m_savedSessionId(SystemConfig::Get().networkSavedSessionId),
-      m_savedUserId(SystemConfig::Get().networkSavedUserId),
-      m_platformCountry(SystemConfig::Get().networkPsnCountry),
       m_manualSessionId(m_sessionId), m_manualUserId(m_userId) {
     while (!m_baseUrl.empty() && m_baseUrl.back() == '/') m_baseUrl.pop_back();
     m_roots = m_machine.AllocTableObject();
@@ -340,11 +282,6 @@ void NetworkClient::ShowMessage(const std::string& title, const std::string& mes
     if (message.empty() || message == m_lastPopupMessage) return;
     m_lastPopupMessage = message;
     if (m_messageHandler) m_messageHandler(title, message);
-}
-
-int NetworkClient::QueueGet(const std::string& a_path, const gmVariable& a_callback,
-                            const gmVariable& a_callbackData) {
-    return Queue(a_path, a_callback, a_callbackData, gmVariable::s_null, 0, -1);
 }
 
 int NetworkClient::QueueRetailGet(const std::string& a_path, const gmVariable& a_callback,
@@ -402,29 +339,6 @@ bool NetworkClient::QueueAssetBundle(const std::string& level, const std::string
     return true;
 }
 
-bool NetworkClient::BeginTicketLogin(const std::string& a_ticket) {
-    if (a_ticket.empty() || m_loginRequestId != 0) return false;
-    if (!AllowsCredentialTransport(m_baseUrl)) {
-        std::fprintf(stderr, "network: ticket login requires HTTPS for remote servers\n");
-        return false;
-    }
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        for (auto& entry : m_pending)
-            if (entry.second.identity) entry.second.purged = true;
-        m_sessionId.clear();
-    }
-    m_userId.clear();
-    m_identityReady = false;
-    m_replacementServerOnline = false;
-    m_loginAuthorized = false;
-    m_loginUsesAccount = false;
-    m_loginRequestId = QueueRetailPost("/identity/login/token/psn", a_ticket,
-        "application/octet-stream", gmVariable::s_null, gmVariable::s_null,
-        gmVariable::s_null, 0, 0);
-    return m_loginRequestId != 0;
-}
-
 bool NetworkClient::BeginAccountLogin() {
     if (m_loginRequestId != 0) return false;
     const auto& config = SystemConfig::Get();
@@ -444,7 +358,6 @@ bool NetworkClient::BeginAccountLogin() {
     m_identityReady = false;
     m_replacementServerOnline = false;
     m_loginAuthorized = false;
-    m_loginUsesAccount = true;
     m_loginIsRegistration = false;
     m_accountLoginRemember = config.networkRememberAccount;
     m_loginRequestId = QueueRetailPost("/identity/login/account",
@@ -474,7 +387,6 @@ bool NetworkClient::BeginAccountRegistration() {
     m_identityReady = false;
     m_replacementServerOnline = false;
     m_loginAuthorized = false;
-    m_loginUsesAccount = true;
     m_loginIsRegistration = true;
     m_accountLoginRemember = config.networkRememberAccount;
     m_loginRequestId = QueueRetailPost("/identity/register/account",
@@ -483,26 +395,6 @@ bool NetworkClient::BeginAccountRegistration() {
         "application/json", gmVariable::s_null, gmVariable::s_null,
         gmVariable::s_null, 0, 0);
     return m_loginRequestId != 0;
-}
-
-void NetworkClient::SetPlatformTicket(std::string a_ticket) {
-    std::string country;
-    const std::string onlineId = TicketOnlineId(a_ticket, country);
-    const std::string& expectedOnlineId = SystemConfig::Get().networkPsnOnlineId;
-    if (expectedOnlineId.empty()) {
-        std::fprintf(stderr, "network: psn_online_id is required with a ticket\n");
-        if (m_worker.joinable()) m_coordinatorState = 4;
-        return;
-    }
-    if (onlineId.empty() || !SameOnlineId(onlineId, expectedOnlineId)) {
-        std::fprintf(stderr, "network: ticket Online ID does not match psn_online_id\n");
-        if (m_worker.joinable()) m_coordinatorState = 4;
-        return;
-    }
-    m_platformOnlineId = onlineId;
-    m_platformCountry = std::move(country);
-    m_platformTicket = std::move(a_ticket);
-    if (!m_platformTicket.empty() && m_worker.joinable()) m_coordinatorState = 4;
 }
 
 void NetworkClient::GoOnline() {
@@ -526,29 +418,7 @@ void NetworkClient::GoOnline() {
     if (!accountEmail.empty() && !accountPassword.empty()) {
         if (BeginAccountLogin()) m_coordinatorState = 18;
         else m_coordinatorError = -12;
-    } else if (!m_savedSessionId.empty() && !m_savedUserId.empty() &&
-        !SystemConfig::Get().networkPsnOnlineId.empty()) {
-        if (!AllowsCredentialTransport(m_baseUrl)) {
-            m_coordinatorError = -12;
-            std::fprintf(stderr, "network: saved server sessions require HTTPS for remote servers\n");
-            return;
-        }
-        m_platformOnlineId = SystemConfig::Get().networkPsnOnlineId;
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            for (auto& entry : m_pending)
-                if (entry.second.identity) entry.second.purged = true;
-            m_sessionId = m_savedSessionId;
-        }
-        m_userId = m_savedUserId;
-        m_identityReady = false;
-        m_savedValidationRequestId = QueueSavedSessionValidation();
-        if (m_savedValidationRequestId) m_coordinatorState = 18;
-        else m_coordinatorError = -12;
-    } else if (!m_platformTicket.empty()) {
-        if (BeginTicketLogin(m_platformTicket)) m_coordinatorState = 18;
-        else m_coordinatorError = -12;
-    } else if (m_platformTicket.empty() && !m_manualSessionId.empty() && !m_manualUserId.empty()) {
+    } else if (!m_manualSessionId.empty() && !m_manualUserId.empty()) {
         if (!IsLoopbackUrl(m_baseUrl)) {
             m_coordinatorError = -12;
             std::fprintf(stderr, "network: manual sessions are restricted to loopback servers\n");
@@ -599,11 +469,6 @@ bool NetworkClient::IsSendQueueFull() {
     return m_identityRequests.size() == 32;
 }
 
-const std::string* NetworkClient::FindNetworkTranslation(const std::string& key) const {
-    const auto entry = m_networkTranslations.find(key);
-    return entry == m_networkTranslations.end() ? nullptr : &entry->second;
-}
-
 void NetworkClient::GoOffline() {
     if (m_coordinatorState == 1) return;
     const bool managerAttached = m_managerAttached;
@@ -620,7 +485,6 @@ void NetworkClient::GoOffline() {
     }
     m_loginRequestId = 0;
     m_manualValidationRequestId = 0;
-    m_savedValidationRequestId = 0;
     m_helloRequestId = 0;
     m_eulaRequestId = 0;
     m_friendsFetchRequestId = 0;
@@ -641,8 +505,7 @@ int NetworkClient::Queue(const std::string& a_path, const gmVariable& a_callback
                          const gmVariable& a_callbackData, const gmVariable& a_tag,
                          int a_bucket, int a_callbackMode, bool a_post,
                          const std::string& a_body, const std::string& a_contentType,
-                         const std::string& a_resourceKey, bool a_sendSession,
-                         bool a_validateSavedSession) {
+                         const std::string& a_resourceKey, bool a_sendSession) {
     const bool absolute = a_callbackMode == 4 &&
         (a_path.rfind("http://", 0) == 0 || a_path.rfind("https://", 0) == 0);
     if (m_baseUrl.empty() || !(a_sendSession ? m_worker.joinable() : m_globalWorker.joinable()) || a_path.empty() ||
@@ -683,18 +546,10 @@ int NetworkClient::Queue(const std::string& a_path, const gmVariable& a_callback
                                      cacheKey, a_sendSession, true});
     } else {
         requests.push_back({id, absolute ? a_path : m_baseUrl + a_path, a_body, a_contentType,
-                            a_post, bucket, false, a_sendSession, cacheKey, a_callbackMode < 0,
-                            a_validateSavedSession});
+                            a_post, bucket, false, a_sendSession, cacheKey, a_callbackMode < 0});
         m_wake.notify_all();
     }
     return id;
-}
-
-int NetworkClient::QueueSavedSessionValidation() {
-    const std::string path = "/otg/~identity:*.hello?identity=" + m_savedUserId +
-        "&online_id=" + SystemConfig::Get().networkPsnOnlineId;
-    return Queue(path, gmVariable::s_null, gmVariable::s_null, gmVariable::s_null,
-                 0, 0, false, {}, {}, {}, true, true);
 }
 
 void NetworkClient::Purge(int a_bucket) {
@@ -850,53 +705,10 @@ void NetworkClient::PumpCallbacks() {
                 std::fprintf(stderr, "network: configured session validation failed (HTTP %ld)\n", completion.status);
             }
         }
-        if (completion.id == m_savedValidationRequestId) {
-            m_savedValidationRequestId = 0;
-            if (completion.status == 200 || completion.status == 201) {
-                m_loginAuthorized = true;
-                m_identityReady = true;
-                m_replacementServerOnline = true;
-                std::fprintf(stderr, "network: remembered server session validated\n");
-                m_helloRequestId = QueueRetailGet("/otg/~identity:*.hello",
-                    gmVariable::s_null, gmVariable::s_null, gmVariable::s_null, 0, 0);
-                if (m_helloRequestId) m_coordinatorState = 20;
-                else { m_coordinatorError = -12; m_coordinatorState = 4; }
-            } else {
-                {
-                    std::lock_guard<std::mutex> lock(m_mutex);
-                    m_sessionId.clear();
-                }
-                m_userId.clear();
-                m_loginAuthorized = false;
-                m_identityReady = false;
-                m_replacementServerOnline = false;
-                if (completion.status == 401 || completion.status == 403) {
-                    SystemConfig::Get().SaveReplacementSession({}, {});
-                    m_savedSessionId.clear();
-                    m_savedUserId.clear();
-                }
-                if (!m_platformTicket.empty()) {
-                    if (BeginTicketLogin(m_platformTicket)) {
-                        m_coordinatorState = 18;
-                        std::fprintf(stderr, "network: remembered session failed; trying configured ticket\n");
-                    } else {
-                        m_coordinatorError = -12;
-                        m_coordinatorState = 4;
-                    }
-                } else {
-                    m_coordinatorError = -12;
-                    m_coordinatorState = 4;
-                    std::fprintf(stderr, "network: remembered server session validation failed (HTTP %ld)\n",
-                                 completion.status);
-                }
-            }
-        }
         if (completion.id == m_loginRequestId) {
             m_loginRequestId = 0;
-            const bool accountLogin = m_loginUsesAccount;
             const bool accountRegistration = m_loginIsRegistration;
             const bool rememberAccount = m_accountLoginRemember;
-            m_loginUsesAccount = false;
             m_loginIsRegistration = false;
             m_accountLoginRemember = false;
             rapidjson::Document response;
@@ -904,14 +716,13 @@ void NetworkClient::PumpCallbacks() {
             if (!response.HasParseError() && response.IsObject() &&
                 (!response.HasMember("openegg_authorized") ||
                  !response["openegg_authorized"].IsBool() ||
-                 (accountLogin && (!response.HasMember("openegg_client") ||
-                                   !response["openegg_client"].IsBool() ||
-                                   !response["openegg_client"].GetBool())))) {
+                 (!response.HasMember("openegg_client") ||
+                  !response["openegg_client"].IsBool() ||
+                  !response["openegg_client"].GetBool()))) {
                 m_coordinatorError = -12;
                 m_coordinatorState = 4;
                 std::fprintf(stderr, "network: login response omitted a valid authorization flag\n");
-                if (accountLogin)
-                    ShowMessage("Server sign-in", "The server returned an invalid sign-in response.");
+                ShowMessage("Server sign-in", "The server returned an invalid sign-in response.");
                 continue;
             }
             if ((completion.status == 200 || completion.status == 201) &&
@@ -937,18 +748,10 @@ void NetworkClient::PumpCallbacks() {
                     const std::string accountOnlineId = hasPsnOnlineIdField
                         ? (hasPsnOnlineId ? person["openegg_psn_online_id"].GetString() : "")
                         : displayName;
-                    const auto& expectedOnlineId = SystemConfig::Get().networkPsnOnlineId;
-                    const bool identityMatches = accountLogin
-                        ? (hasDisplayName && !displayName.empty())
-                        : (!expectedOnlineId.empty() && hasDisplayName && !accountOnlineId.empty() &&
-                           SameOnlineId(accountOnlineId, expectedOnlineId) &&
-                           (hasPsnOnlineIdField || IsLoopbackUrl(m_baseUrl)));
-                    if (!identityMatches) {
+                    if (!hasDisplayName || displayName.empty()) {
                         m_coordinatorError = -12;
                         m_coordinatorState = 4;
-                        std::fprintf(stderr, accountLogin
-                            ? "network: server returned an incomplete account identity\n"
-                            : "network: server identity does not match psn_online_id\n");
+                        std::fprintf(stderr, "network: server returned an incomplete account identity\n");
                     } else {
                         {
                             std::lock_guard<std::mutex> lock(m_mutex);
@@ -957,36 +760,22 @@ void NetworkClient::PumpCallbacks() {
                             m_sessionId.assign(id.GetString(), std::min<size_t>(id.GetStringLength(), 36));
                         }
                         m_userId.assign(user.GetString(), std::min<size_t>(user.GetStringLength(), 36));
-                        if (accountLogin) {
+                        {
                             m_platformOnlineId = hasPsnOnlineId && !accountOnlineId.empty()
                                 ? accountOnlineId : displayName;
                             if (!SystemConfig::Get().SaveLoginCredentials(
                                     m_platformOnlineId, SystemConfig::Get().networkAccountEmail,
-                                    SystemConfig::Get().networkAccountPassword, rememberAccount))
-                                std::fprintf(stderr, "network: could not save login.ini settings\n");
-                        } else if (hasPsnOnlineId || hasDisplayName)
-                            m_platformOnlineId = accountOnlineId;
-                        if (!m_platformCountry.empty() &&
-                            !SystemConfig::Get().SavePsnCountry(m_platformCountry))
-                            std::fprintf(stderr, "network: could not save PSN country to OpenEgg.ini\n");
-                        if (m_loginAuthorized && response.HasMember("openegg_remembered_session") &&
-                            response["openegg_remembered_session"].IsBool() &&
-                            response["openegg_remembered_session"].GetBool()) {
-                            if (SystemConfig::Get().SaveReplacementSession(m_sessionId, m_userId)) {
-                                m_savedSessionId = m_sessionId;
-                                m_savedUserId = m_userId;
-                                std::fprintf(stderr, "network: replacement-server session saved to OpenEgg.ini\n");
-                            } else {
-                                std::fprintf(stderr, "network: could not save replacement-server session to OpenEgg.ini\n");
+                                    SystemConfig::Get().networkAccountPassword, rememberAccount)) {
+                                std::fprintf(stderr, "network: could not save login to the system keyring\n");
+                                if (rememberAccount)
+                                    ShowMessage("Server sign-in", "Signed in, but the system keyring is unavailable. Your login will not be remembered.");
                             }
                         }
                         m_identityReady = m_loginAuthorized;
                         m_replacementServerOnline = m_loginAuthorized;
-                        std::fprintf(stderr, accountLogin
-                            ? (m_loginAuthorized ? "network: replacement account login succeeded\n"
-                                                 : "network: replacement account needs authorization\n")
-                            : (m_loginAuthorized ? "network: ticket login succeeded\n"
-                                                 : "network: ticket needs authorization\n"));
+                        std::fprintf(stderr, m_loginAuthorized
+                            ? "network: replacement account login succeeded\n"
+                            : "network: replacement account needs authorization\n");
                         m_helloRequestId = QueueRetailGet("/otg/~identity:*.hello",
                             gmVariable::s_null, gmVariable::s_null, gmVariable::s_null, 0, 0);
                         if (m_helloRequestId) {
@@ -999,17 +788,13 @@ void NetworkClient::PumpCallbacks() {
                 } else {
                     m_coordinatorError = -12;
                     m_coordinatorState = 4;
-                    std::fprintf(stderr, accountLogin
-                        ? "network: account login returned an incomplete session\n"
-                        : "network: ticket login returned an incomplete session\n");
+                    std::fprintf(stderr, "network: account login returned an incomplete session\n");
                 }
             } else {
                 m_coordinatorError = -12;
                 m_coordinatorState = 4;
-                std::fprintf(stderr, accountLogin
-                    ? "network: replacement account login failed (HTTP %ld)\n"
-                    : "network: ticket login failed (HTTP %ld)\n", completion.status);
-                if (accountLogin) {
+                std::fprintf(stderr, "network: replacement account login failed (HTTP %ld)\n", completion.status);
+                {
                     const std::string failure = accountRegistration && completion.status == 409
                         ? "That username or e-mail is already in use. Try another one."
                         : accountRegistration && completion.status == 400
@@ -1422,16 +1207,10 @@ void NetworkClient::WorkerMain(bool a_identity) {
                 const std::string contentType = "Content-Type: " + request.contentType;
                 headers = curl_slist_append(headers, contentType.c_str());
             }
-            if (request.validateSavedSession) {
-                headers = curl_slist_append(headers, "X-OpenEgg-Validate-Session: 1");
-            }
             if (request.url.find("/identity/login/account") != std::string::npos ||
                 request.url.find("/identity/register/account") != std::string::npos) {
                 headers = curl_slist_append(headers, "X-OpenEgg-Client: OpenEgg");
                 headers = curl_slist_append(headers, "X-OpenEgg-Client-Version: 0.1.0");
-            }
-            if (request.post && request.url.find("/identity/login/token/psn") != std::string::npos) {
-                headers = curl_slist_append(headers, "X-OpenEgg-Remember-Session: 1");
             }
             if (request.sendSession && !sessionId.empty()) {
                 const std::string cookie = "X-OTG-Identity-SessionId: " + sessionId;

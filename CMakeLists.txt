@@ -81,6 +81,7 @@ if(WIN32)
   set(GE3_GLEW_TARGET GLEW::GLEW)
 else()
   find_package(PkgConfig REQUIRED)
+  pkg_check_modules(LIBSECRET QUIET IMPORTED_TARGET libsecret-1)
   if(GE3_USE_SDL_FRONTEND)
     pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
   endif()
@@ -156,6 +157,7 @@ target_include_directories(tinyxml2 PUBLIC vendor/tinyxml2)
 
 # --- platform-independent game/runtime and OpenGL backend ---
 add_library(OpenEgg_backend STATIC
+  src/core/credential_store.cpp
   src/platform/headless_harness.cpp
   src/core/gm_vm.cpp
   src/core/script_reflection.cpp
@@ -244,11 +246,15 @@ target_link_libraries(OpenEgg_backend PUBLIC
 )
 
 if(WIN32)
-  target_link_libraries(OpenEgg_backend PUBLIC CURL::libcurl)
+  target_link_libraries(OpenEgg_backend PUBLIC CURL::libcurl advapi32 shell32)
   target_compile_definitions(OpenEgg_backend PRIVATE OPENEGG_HAS_CURL=1)
 else()
   target_link_libraries(OpenEgg_backend PUBLIC PkgConfig::CURL)
   target_compile_definitions(OpenEgg_backend PRIVATE OPENEGG_HAS_CURL=1)
+  if(TARGET PkgConfig::LIBSECRET)
+    target_link_libraries(OpenEgg_backend PUBLIC PkgConfig::LIBSECRET)
+    target_compile_definitions(OpenEgg_backend PRIVATE OPENEGG_HAS_LIBSECRET=1)
+  endif()
 endif()
 
 if(NOT WIN32)

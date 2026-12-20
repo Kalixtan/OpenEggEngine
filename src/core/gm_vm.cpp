@@ -5,57 +5,13 @@
 #include "gmTableObject.h"
 #include "../bindings/gamemonkeyscript_bindings.h"
 #include "system_config.h"
-#include "save_data.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <system_error>
 #include <utility>
 
 namespace {
-
-int HexNibble(unsigned char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-bool DecodeTicketHex(const std::string& hex, std::string& ticket) {
-    if (hex.empty() || hex.size() > 131072 || hex.size() % 2 != 0) return false;
-    ticket.resize(hex.size() / 2);
-    for (size_t i = 0; i < ticket.size(); ++i) {
-        const int high = HexNibble(static_cast<unsigned char>(hex[i * 2]));
-        const int low = HexNibble(static_cast<unsigned char>(hex[i * 2 + 1]));
-        if (high < 0 || low < 0) {
-            ticket.clear();
-            return false;
-        }
-        ticket[i] = static_cast<char>((high << 4) | low);
-    }
-    return true;
-}
-
-bool RestrictTicketFile(const std::filesystem::path& path) {
-#if defined(_WIN32)
-    (void)path;
-    return true;
-#else
-    std::error_code error;
-    const auto permissions = std::filesystem::status(path, error).permissions();
-    if (error) return false;
-    constexpr auto sharedRead = std::filesystem::perms::group_all |
-                                std::filesystem::perms::others_all;
-    if ((permissions & sharedRead) == std::filesystem::perms::none) return true;
-    std::filesystem::permissions(path,
-        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-        std::filesystem::perm_options::replace, error);
-    return !error;
-#endif
-}
 
 float ReadNumber(gmMachine* machine, gmTableObject* table, const char* key) {
     if (!machine || !table) return 0.0f;
@@ -153,35 +109,7 @@ GmVm::GmVm()
 
     gmMachineLib(&m_machine);
     gmBindStringLib(&m_machine);
-    const auto& config = SystemConfig::Get();
-    if (!config.networkTicketHex.empty() && !config.networkTicketFile.empty()) {
-        std::fprintf(stderr, "network: configure psn_ticket_hex or ticket_file, not both\n");
-    } else if (!config.networkTicketHex.empty()) {
-        std::string ticket;
-        if (!DecodeTicketHex(config.networkTicketHex, ticket)) {
-            std::fprintf(stderr, "network: invalid psn_ticket_hex\n");
-        } else {
-            m_networkClient.SetPlatformTicket(std::move(ticket));
-        }
-    } else if (!config.networkTicketFile.empty()) {
-        const std::string& ticketFile = config.networkTicketFile;
-        auto path = std::filesystem::u8path(ticketFile);
-        if (path.is_relative()) path = std::filesystem::u8path(SaveData::ExecutableDirectory()) / path;
-        std::ifstream file;
-        if (RestrictTicketFile(path)) file.open(path, std::ios::binary | std::ios::ate);
-        else std::fprintf(stderr, "network: could not restrict ticket file permissions\n");
-        const auto size = file ? file.tellg() : std::streampos(-1);
-        if (size <= 0 || size > 65536) {
-            std::fprintf(stderr, "network: cannot read ticket file or invalid size\n");
-        } else {
-            std::string ticket(static_cast<size_t>(size), '\0');
-            file.seekg(0);
-            if (file.read(&ticket[0], ticket.size()))
-                m_networkClient.SetPlatformTicket(std::move(ticket));
-            else
-                std::fprintf(stderr, "network: could not read ticket file\n");
-        }
-    }
+
 }
 
 GmVm::~GmVm() = default;

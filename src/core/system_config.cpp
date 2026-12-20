@@ -1,4 +1,5 @@
 #include "system_config.h"
+#include "credential_store.h"
 
 #include <algorithm>
 #include <charconv>
@@ -7,18 +8,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <optional>
-#include <sstream>
 #include <string>
 #include <system_error>
 #include <utility>
-#include <vector>
-#if defined(_WIN32)
-#define NOMINMAX
-#include <windows.h>
-#else
-#include <unistd.h>
-#endif
 
 namespace {
 
@@ -68,128 +60,6 @@ bool ParseDlcPacks(const std::string& value, std::set<int>& out) {
         if (start == value.size()) return false;
     }
     out = std::move(parsed);
-    return true;
-}
-
-bool IsTicketHex(const std::string& value) {
-    if (value.size() > 131072 || value.size() % 2 != 0) return false;
-    return std::all_of(value.begin(), value.end(), [](unsigned char c) {
-        return std::isxdigit(c) != 0;
-    });
-}
-
-bool IsOnlineId(const std::string& value) {
-    if (value.size() < 3 || value.size() > 16 ||
-        !((value.front() >= 'A' && value.front() <= 'Z') ||
-          (value.front() >= 'a' && value.front() <= 'z')))
-        return false;
-    return std::all_of(value.begin() + 1, value.end(), [](unsigned char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-               (c >= '0' && c <= '9') || c == '-' || c == '_';
-    });
-}
-
-bool IsCountryCode(const std::string& value) {
-    return value.size() == 2 && std::all_of(value.begin(), value.end(), [](unsigned char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-    });
-}
-
-bool RewriteNetworkSettings(const std::string& iniPath,
-                            const std::vector<std::pair<std::string, std::optional<std::string>>>& updates) {
-    const std::filesystem::path path = std::filesystem::u8path(iniPath);
-    std::ifstream input(path, std::ios::binary);
-    if (!input.is_open()) {
-        std::error_code existsError;
-        const bool alreadyExists = std::filesystem::exists(path, existsError);
-        if (existsError || alreadyExists) return false;
-    }
-    std::ostringstream retained;
-    std::string line;
-    std::string section;
-    while (std::getline(input, line)) {
-        std::string content = Trim(line);
-        if (!content.empty() && (content.front() == ';' || content.front() == '#')) {
-            retained << line << '\n';
-            continue;
-        }
-        if (content.size() >= 2 && content.front() == '[' && content.back() == ']') {
-            section = Lower(Trim(content.substr(1, content.size() - 2)));
-            retained << line << '\n';
-            continue;
-        }
-        if (section == "network") {
-            const size_t comment = content.find_first_of(";#");
-            if (comment != std::string::npos) content = Trim(content.substr(0, comment));
-            const size_t equals = content.find('=');
-            if (equals != std::string::npos) {
-                const std::string key = Lower(Trim(content.substr(0, equals)));
-                if (std::any_of(updates.begin(), updates.end(), [&](const auto& update) {
-                        return update.first == key;
-                    }))
-                    continue;
-            }
-        }
-        retained << line << '\n';
-    }
-    if (input.bad()) return false;
-
-    std::string output = retained.str();
-    const bool hasValues = std::any_of(updates.begin(), updates.end(), [](const auto& update) {
-        return update.second.has_value();
-    });
-    if (hasValues) {
-        if (!output.empty() && output.back() != '\n') output.push_back('\n');
-        output += "\n[network]\n";
-        for (const auto& [key, value] : updates)
-            if (value) output += key + " = " + *value + "\n";
-    }
-
-#if defined(_WIN32)
-    std::filesystem::path temporary = path;
-    temporary += ".tmp";
-    {
-        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-        if (!file || !file.write(output.data(), static_cast<std::streamsize>(output.size())) || !file.flush())
-            return false;
-    }
-    std::error_code error;
-    std::filesystem::permissions(temporary,
-        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-        std::filesystem::perm_options::replace, error);
-    if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        return false;
-#else
-    std::string temporaryName = path.string() + ".tmp.XXXXXX";
-    std::vector<char> temporaryBuffer(temporaryName.begin(), temporaryName.end());
-    temporaryBuffer.push_back('\0');
-    const int descriptor = mkstemp(temporaryBuffer.data());
-    if (descriptor < 0) return false;
-    const std::filesystem::path temporary(temporaryBuffer.data());
-    size_t written = 0;
-    bool writeSucceeded = true;
-    while (written < output.size()) {
-        const ssize_t count = write(descriptor, output.data() + written, output.size() - written);
-        if (count <= 0) {
-            writeSucceeded = false;
-            break;
-        }
-        written += static_cast<size_t>(count);
-    }
-    if (writeSucceeded && fsync(descriptor) != 0) writeSucceeded = false;
-    if (close(descriptor) != 0) writeSucceeded = false;
-    if (!writeSucceeded) {
-        std::error_code removeError;
-        std::filesystem::remove(temporary, removeError);
-        return false;
-    }
-    std::error_code error;
-    std::filesystem::rename(temporary, path, error);
-    if (error) {
-        std::filesystem::remove(temporary, error);
-        return false;
-    }
-#endif
     return true;
 }
 
@@ -255,8 +125,6 @@ const char* SystemConfig::OsIdName() const {
 }
 
 bool SystemConfig::LoadFromIni(const std::string& path) {
-    m_iniPath = path;
-    m_loginIniPath = (std::filesystem::u8path(path).parent_path() / "login.ini").u8string();
     std::ifstream input(std::filesystem::u8path(path));
     if (!input) return false;
 
@@ -280,8 +148,7 @@ bool SystemConfig::LoadFromIni(const std::string& path) {
         if (!section.empty() && section != "system" && section != "network") continue;
         const std::string key = Lower(Trim(line.substr(0, equals)));
         const std::string value = Trim(line.substr(equals + 1));
-        if (section == "network" && (key == "account_password" || key == "psn_ticket_hex" ||
-                                      key == "server_session_id" || key == "session_id"))
+        if (section == "network" && key == "session_id")
             containsSensitiveNetworkSettings = true;
         bool valid = false;
         if (key == "os_id" || key == "osid" || key == "platform") {
@@ -340,33 +207,6 @@ bool SystemConfig::LoadFromIni(const std::string& path) {
         } else if (key == "network_user_id" || (section == "network" && key == "user_id")) {
             networkUserId = value;
             valid = true;
-        } else if (section == "network" && key == "server_session_id") {
-            networkSavedSessionId = value;
-            valid = !value.empty();
-        } else if (section == "network" && key == "server_user_id") {
-            networkSavedUserId = value;
-            valid = !value.empty();
-        } else if (section == "network" && key == "account_email") {
-            valid = value.empty() || value.find_first_of("\r\n") == std::string::npos;
-            if (valid) {
-                networkAccountEmail = value;
-                if (!value.empty()) networkRememberAccount = true;
-            }
-        } else if (section == "network" && key == "account_password") {
-            valid = value.find_first_of("\r\n") == std::string::npos;
-            if (valid) networkAccountPassword = value;
-        } else if (section == "network" && key == "ticket_file") {
-            networkTicketFile = value;
-            valid = true;
-        } else if (section == "network" && key == "psn_online_id") {
-            valid = IsOnlineId(value);
-            if (valid) networkPsnOnlineId = value;
-        } else if (section == "network" && key == "psn_country") {
-            valid = value.empty() || IsCountryCode(value);
-            if (valid) networkPsnCountry = Lower(value);
-        } else if (section == "network" && key == "psn_ticket_hex") {
-            valid = IsTicketHex(value);
-            if (valid) networkTicketHex = value;
         } else if (section == "network" && key == "community_allowed") {
             bool parsed = networkCommunityAllowed;
             valid = ParseBool(value, parsed);
@@ -395,145 +235,32 @@ bool SystemConfig::LoadFromIni(const std::string& path) {
     return true;
 }
 
-bool SystemConfig::LoadLoginFromIni(const std::string& path) {
-    m_loginIniPath = path;
-    std::ifstream input(std::filesystem::u8path(path));
-    if (!input) return false;
-
-    std::string line;
-    std::string section;
-    bool hasPassword = false;
-    unsigned lineNumber = 0;
-    while (std::getline(input, line)) {
-        ++lineNumber;
-        line = Trim(std::move(line));
-        if (line.empty() || line.front() == ';' || line.front() == '#') continue;
-        if (line.front() == '[' && line.back() == ']') {
-            section = Lower(Trim(line.substr(1, line.size() - 2)));
-            continue;
-        }
-        if (section != "login") continue;
-        const size_t equals = line.find('=');
-        if (equals == std::string::npos) continue;
-        const std::string key = Lower(Trim(line.substr(0, equals)));
-        const std::string value = Trim(line.substr(equals + 1));
-        if (key == "username" || key == "email" || key == "password") {
-            if (value.find_first_of("\r\n") != std::string::npos) continue;
-            if (key == "username") networkAccountUsername = value;
-            else if (key == "email") networkAccountEmail = value;
-            else {
-                networkAccountPassword = value;
-                hasPassword = !value.empty();
-            }
-        }
-    }
-    if (input.bad()) return false;
-    networkRememberAccount = hasPassword;
-    if (hasPassword) {
-        std::error_code error;
-        std::filesystem::permissions(std::filesystem::u8path(path),
-            std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-            std::filesystem::perm_options::replace, error);
-        if (error) std::fprintf(stderr, "system config: could not restrict permissions on login.ini\n");
-    }
-    return true;
+bool SystemConfig::LoadLoginCredentials(const std::string& profile) {
+    m_loginProfile = profile;
+    std::string secret;
+    if (!LoadCredential(profile, networkBaseUrl, "account", secret)) return false;
+    const size_t first = secret.find('\n');
+    const size_t second = first == std::string::npos ? first : secret.find('\n', first + 1);
+    if (first == std::string::npos || second == std::string::npos) return false;
+    networkAccountUsername = secret.substr(0, first);
+    networkAccountEmail = secret.substr(first + 1, second - first - 1);
+    networkAccountPassword = secret.substr(second + 1);
+    networkRememberAccount = !networkAccountPassword.empty();
+    return networkRememberAccount;
 }
 
 bool SystemConfig::SaveLoginCredentials(const std::string& username, const std::string& email,
                                         const std::string& password, bool remember) {
-    if (m_loginIniPath.empty() || username.find_first_of("\r\n") != std::string::npos ||
+    if (m_loginProfile.empty() || username.find_first_of("\r\n") != std::string::npos ||
         email.find_first_of("\r\n") != std::string::npos ||
-        password.find_first_of("\r\n") != std::string::npos)
-        return false;
-
-    bool saved = true;
-    if (remember) {
-        const std::string contents = "[login]\nusername = " + username + "\nemail = " + email +
-            "\npassword = " + password + "\n";
-#if defined(_WIN32)
-        std::filesystem::path path = std::filesystem::u8path(m_loginIniPath);
-        std::filesystem::path temporary = path;
-        temporary += ".tmp";
-        {
-            std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-            saved = output && output.write(contents.data(), static_cast<std::streamsize>(contents.size())) &&
-                output.flush();
-        }
-        if (saved) {
-            std::error_code error;
-            std::filesystem::permissions(temporary,
-                std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-                std::filesystem::perm_options::replace, error);
-            saved = MoveFileExW(temporary.c_str(), path.c_str(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-        }
-        if (!saved) {
-            std::error_code error;
-            std::filesystem::remove(temporary, error);
-        }
-#else
-        std::string temporaryName = m_loginIniPath + ".tmp.XXXXXX";
-        std::vector<char> temporaryBuffer(temporaryName.begin(), temporaryName.end());
-        temporaryBuffer.push_back('\0');
-        const int descriptor = mkstemp(temporaryBuffer.data());
-        if (descriptor < 0) saved = false;
-        else {
-            size_t written = 0;
-            while (written < contents.size()) {
-                const ssize_t count = write(descriptor, contents.data() + written, contents.size() - written);
-                if (count <= 0) { saved = false; break; }
-                written += static_cast<size_t>(count);
-            }
-            if (saved && fsync(descriptor) != 0) saved = false;
-            if (close(descriptor) != 0) saved = false;
-            std::error_code error;
-            if (saved) std::filesystem::rename(temporaryBuffer.data(),
-                std::filesystem::u8path(m_loginIniPath), error);
-            saved = saved && !error;
-            if (!saved) std::filesystem::remove(temporaryBuffer.data(), error);
-        }
-#endif
-    } else {
-        std::error_code error;
-        std::filesystem::remove(std::filesystem::u8path(m_loginIniPath), error);
-        saved = !error;
-    }
+        password.find_first_of("\r\n") != std::string::npos) return false;
+    const bool saved = remember
+        ? StoreCredential(m_loginProfile, networkBaseUrl, "account", username + "\n" + email + "\n" + password)
+        : ClearCredential(m_loginProfile, networkBaseUrl, "account");
     if (!saved) return false;
-
-    // Remove credentials from the older config location as login.ini is now the
-    // only file that stores a remembered account password.
-    if (!m_iniPath.empty() && std::filesystem::u8path(m_iniPath) !=
-            std::filesystem::u8path(m_loginIniPath) &&
-        !RewriteNetworkSettings(m_iniPath, {{"account_email", std::nullopt},
-                                             {"account_password", std::nullopt}}))
-        return false;
     networkAccountUsername = remember ? username : std::string();
     networkAccountEmail = remember ? email : std::string();
     networkAccountPassword = remember ? password : std::string();
     networkRememberAccount = remember;
-    return true;
-}
-
-bool SystemConfig::SaveReplacementSession(const std::string& sessionId, const std::string& userId) {
-    const bool clearing = sessionId.empty() && userId.empty();
-    if (m_iniPath.empty() || sessionId.empty() != userId.empty() ||
-        sessionId.find_first_of("\r\n") != std::string::npos ||
-        userId.find_first_of("\r\n") != std::string::npos)
-        return false;
-    std::vector<std::pair<std::string, std::optional<std::string>>> updates = {
-        {"server_session_id", clearing ? std::nullopt : std::optional<std::string>(sessionId)},
-        {"server_user_id", clearing ? std::nullopt : std::optional<std::string>(userId)},
-    };
-    if (!RewriteNetworkSettings(m_iniPath, updates)) return false;
-    networkSavedSessionId = clearing ? std::string() : sessionId;
-    networkSavedUserId = clearing ? std::string() : userId;
-    return true;
-}
-
-bool SystemConfig::SavePsnCountry(const std::string& country) {
-    if (m_iniPath.empty() || !IsCountryCode(country)) return false;
-    const std::string normalized = Lower(country);
-    if (!RewriteNetworkSettings(m_iniPath, {{"psn_country", normalized}})) return false;
-    networkPsnCountry = normalized;
     return true;
 }

@@ -43,21 +43,11 @@ struct SystemConfig {
     std::string networkSessionId;
     // Optional identity ID paired with a manually supplied session ID.
     std::string networkUserId;
-    // Server-issued session remembered after ticket login.
-    std::string networkSavedSessionId;
-    std::string networkSavedUserId;
-    // PSN Online ID used to bind server login to the same visible identity.
-    std::string networkPsnOnlineId;
-    // Country from the accepted ticket, retained for later server sessions.
-    std::string networkPsnCountry;
     // Account credentials for the replacement server's native sign-in route.
     std::string networkAccountEmail;
     std::string networkAccountUsername;
     std::string networkAccountPassword;
     bool networkRememberAccount = false;
-    // Optional binary ticket, either inline hex or in a separate file.
-    std::string networkTicketHex;
-    std::string networkTicketFile;
     // Desktop fallback for PSN's chat restriction query.
     bool networkCommunityAllowed = true;
     // Desktop stand-in for PSN's account content-rating query.
@@ -66,11 +56,9 @@ struct SystemConfig {
     // Reads optional settings from OpenEgg.ini beside the executable.
     // Missing or invalid values leave the retail-compatible defaults above.
     bool LoadFromIni(const std::string& path);
-    bool LoadLoginFromIni(const std::string& path);
+    bool LoadLoginCredentials(const std::string& profile);
     bool SaveLoginCredentials(const std::string& username, const std::string& email,
                               const std::string& password, bool remember);
-    bool SaveReplacementSession(const std::string& sessionId, const std::string& userId);
-    bool SavePsnCountry(const std::string& country);
 
     const char* OsIdName() const;
 
@@ -96,6 +84,5 @@ struct SystemConfig {
     }
 
 private:
-    std::string m_iniPath;
-    std::string m_loginIniPath;
+    std::string m_loginProfile;
 };

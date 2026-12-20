@@ -80,7 +80,9 @@ bool CacheIntegrityMatches(const std::filesystem::path& destination,
                            uint64_t expectedSize) {
     uint32_t expectedCrc = 0;
     uint64_t recordedSize = 0;
-    std::ifstream marker(destination.u8string() + ".integrity");
+    std::filesystem::path markerPath = destination;
+    markerPath += ".integrity";
+    std::ifstream marker(markerPath);
     std::string magic;
     if (!(marker >> magic >> recordedSize >> std::hex >> expectedCrc) ||
         magic != "GE3CRC1" || recordedSize != expectedSize)

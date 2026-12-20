@@ -26,7 +26,6 @@ for results, test limitations and reproduction details.
 - [ ] Physics rotation and `getDir` — trace the remaining small direction drift.
 - [ ] Chain-swing physics — investigate the remaining motion drift and force cases.
 
-Details: [stub audit](reports/STUB_AUDIT.md), [entity bindings](reports/ENTITY_BASE_BINDINGS.md), [DrawList](reports/DRAWLIST.md), [physics](reports/PHYSICS.md), [chain swing](reports/CHAIN_SWING.md), and [audio](reports/AUDIO.md).
 
 ## Implemented with known limitations
 
@@ -40,7 +39,6 @@ Details: [stub audit](reports/STUB_AUDIT.md), [entity bindings](reports/ENTITY_B
 - [ ] Audio voice, effects and playback paths — continue waveform and lifecycle comparisons.
 - [ ] Rendering capture and synchronization — verify failed and unverified cases before drawing parity conclusions.
 
-Details: [GameMonkeyScript](reports/GAMEMONKEYSCRIPT.md), [input](reports/INPUT_BINDINGS.md), [graphics](reports/GRAPHICS.md), and [audio speed](reports/AUDIO_SPEED_WAVEFORM.md).
 
 ## Candidates to trace
 
@@ -51,4 +49,4 @@ Details: [GameMonkeyScript](reports/GAMEMONKEYSCRIPT.md), [input](reports/INPUT_
 - [ ] Review unmatched retail wrapper names and dynamically registered methods; do not treat a name-only mismatch as proof of a missing binding.
 - [ ] Expand coverage for shader parameters, animation lifecycle, entity culling, player rendering, contacts and sequencer edge cases.
 
-See [STUB_AUDIT.md](reports/STUB_AUDIT.md), [DRAWLIST_INVENTORY.md](reports/DRAWLIST_INVENTORY.md), and [TODO.md](TODO.md) for the detailed inventories and broader engine work.
+See [TODO.md](TODO.md) for broader engine work.
