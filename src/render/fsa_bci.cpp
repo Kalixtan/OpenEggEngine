@@ -29,6 +29,18 @@ bool DecodeBci(const uint8_t* a_data, size_t a_size, BciFrame& a_out) {
 
     size_t offset = 16;
     size_t i = 0;
+    // BCI stores two palette indices per byte. The header selects either
+    // packed pixels or runs of packed pixels.
+    const uint32_t encoding = ReadU32(a_data + 12);
+    if ((encoding & 1) == 0) {
+        if (a_size - offset < total / 2) return false;
+        while (i < total) {
+            const uint8_t col = a_data[offset++];
+            a_out.indices[i++] = col & 0xF;
+            a_out.indices[i++] = (col >> 4) & 0xF;
+        }
+        return true;
+    }
     while (offset < a_size && i < total) {
         uint8_t col = a_data[offset++];
         if (offset >= a_size) break;

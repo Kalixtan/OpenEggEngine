@@ -241,8 +241,10 @@ int GM_CDECL gmf_DC_setColour_drawList(gmThread* a_thread) {
     const int count = a_thread->GetNumParams();
     float r, g, b, alpha = 1.0f;
     if (count == 1 || count == 2) {
-        if (!ResolveColourRGB(a_thread, a_thread->Param(0), r, g, b))
-            return GM_EXCEPTION;
+        if (!ResolveColourRGB(a_thread, a_thread->Param(0), r, g, b)) {
+            if (a_thread->ParamType(0) != GM_STRING) return GM_EXCEPTION;
+            r = g = b = 0.0f;
+        }
         if (count == 2) alpha = RetailSetColourScalar(a_thread, 1);
     } else if (count == 3 || count == 4) {
         r = RetailSetColourScalar(a_thread, 0);

@@ -3,6 +3,7 @@
 #include "gmCall.h"
 #include "gmTableObject.h"
 #include "gmUserObject.h"
+#include "gmIncGC.h"
 #include "gmOperators.h"
 #include "../core/process_manager.h" // RootGmVariable/UnrootGmVariable
 #include "../core/retail_object_id.h"
@@ -29,6 +30,17 @@ gmType g_sequencerTriggerListType = -1;
 gmType g_sequencerActionType = -1;
 uint64_t g_nextSequencerSerial = 1;
 
+void ShadeReference(gmMachine& machine, const gmVariable& value) {
+#if GM_USE_INCGC
+    if (value.IsReference()) {
+        machine.GetGC()->WriteBarrier(machine.GetObject(value.m_value.m_ref));
+    }
+#else
+    (void)machine;
+    (void)value;
+#endif
+}
+
 float RetailFselMaxZero(float value) {
     // PPC fsel selects its original second operand for NaN comparisons; the
     // ordinary std::max ordering would instead return the zero operand.
@@ -49,19 +61,13 @@ struct SequencerTrigger {
 
 struct SequencerTriggerList {
     gmMachine* machine = nullptr;
+    bool ownerAlive = true;
     uint64_t nextSerial = 1;
     std::vector<SequencerTrigger> values;
     // Retail trigger iterators retain their current node after clearTriggers.
     // Keep cleared nodes alive for existing cursors, but exclude them from
     // list size, reset, and normal traversal.
     std::vector<SequencerTrigger> retired;
-    ~SequencerTriggerList() {
-        if (!machine) return;
-        for (const auto& trigger : values)
-            UnrootGmVariable(*machine, trigger.handle);
-        for (const auto& trigger : retired)
-            UnrootGmVariable(*machine, trigger.handle);
-    }
 };
 
 struct SequencerTriggerHandle {
@@ -156,7 +162,6 @@ int GM_CDECL gmf_triggerList_get(gmThread* thread) {
         handle->looped = trigger->looped;
         handle->action = trigger->action;
         handle->machine = thread->GetMachine();
-        RootGmVariable(*handle->machine, handle->action);
         thread->PushNewUser(handle, g_sequencerTriggerType);
     } else {
         thread->PushNull();
@@ -192,7 +197,11 @@ int GM_CDECL gmf_triggerList_size(gmThread* thread) {
     return GM_OK;
 }
 void GM_CDECL TriggerListRefGCDestruct(gmMachine*, gmUserObject* object) {
-    delete (SequencerTriggerListRefData*)object->m_user;
+    auto* ref = (SequencerTriggerListRefData*)object->m_user;
+    if (ref && ref->list && ref->list->ownerAlive && ref->list.use_count() == 2) {
+        ref->list->retired.clear();
+    }
+    delete ref;
 }
 gmFunctionEntry s_sequencerTriggerListLib[] = {
     {"get", gmf_triggerList_get, nullptr},
@@ -383,7 +392,6 @@ gmFunctionEntry s_sequencerTriggerLib[] = {
 };
 void GM_CDECL SequencerTriggerGCDestruct(gmMachine*, gmUserObject* a_object) {
     auto* trigger = (SequencerTriggerHandle*)a_object->m_user;
-    if (trigger->machine) UnrootGmVariable(*trigger->machine, trigger->action);
     delete trigger;
 }
 
@@ -484,7 +492,7 @@ int GM_CDECL gmf_restart(gmThread* a_thread) {
         gmMachine& machine = *a_thread->GetMachine();
         trigger.handle = CreateSequencerTriggerHandle(machine, trigger.pattern,
             trigger.step, trigger.looped, trigger.action);
-        RootGmVariable(machine, trigger.handle);
+        ShadeReference(machine, trigger.handle);
         InsertTrigger(*s, std::move(trigger));
         return GM_OK;
     }
@@ -569,7 +577,7 @@ int SetTriggerImpl(gmThread* a_thread, bool a_sixteenStep) {
     t.looped = looped;
     t.handle = CreateSequencerTriggerHandle(m, pattern, step, looped, action);
     gmVariable handle = t.handle;
-    RootGmVariable(m, t.handle);
+    ShadeReference(m, t.handle);
     InsertTrigger(*s, std::move(t));
     a_thread->Push(handle);
     return GM_OK;
@@ -595,7 +603,7 @@ int GM_CDECL gmf_setTriggerOnNext(gmThread* a_thread) {
     t.looped = looped;
     t.handle = CreateSequencerTriggerHandle(m, pos.pattern, pos.step, looped, action);
     gmVariable handle = t.handle;
-    RootGmVariable(m, t.handle);
+    ShadeReference(m, t.handle);
     InsertTrigger(*s, std::move(t));
     a_thread->Push(handle);
     return GM_OK;
@@ -647,9 +655,13 @@ int GM_CDECL gmf_moveTriggerToFront(gmThread* a_thread) {
 int GM_CDECL gmf_clearTriggers(gmThread* a_thread) {
     SequencerData* s = ThisSequencer(a_thread); if (!s) return GM_EXCEPTION;
     auto& values = s->triggers->values;
-    s->triggers->retired.insert(s->triggers->retired.end(),
-        std::make_move_iterator(values.begin()),
-        std::make_move_iterator(values.end()));
+    if (s->triggers.use_count() > 1) {
+        s->triggers->retired.insert(s->triggers->retired.end(),
+            std::make_move_iterator(values.begin()),
+            std::make_move_iterator(values.end()));
+    } else {
+        s->triggers->retired.clear();
+    }
     values.clear();
     return GM_OK;
 }
@@ -776,10 +788,9 @@ gmFunctionEntry s_sequencerLib[] = {
 
 void GM_CDECL SequencerGCDestruct(gmMachine* a_machine, gmUserObject* a_object) {
     SequencerData* data = (SequencerData*)a_object->m_user;
+    data->triggers->ownerAlive = false;
     // The native destructor clears the trigger list before removing the
     // sequencer from its manager. An iterator may still hold this list here.
-    for (const SequencerTrigger& trigger : data->triggers->values)
-        UnrootGmVariable(*a_machine, trigger.handle);
     data->triggers->values.clear();
     auto& paused = PausedSequencerSerials();
     paused.erase(std::remove(paused.begin(), paused.end(), data->serial), paused.end());
@@ -952,8 +963,9 @@ gmVariable CreateSequencerTriggerHandle(gmMachine& a_machine, int a_pattern,
     data->looped = a_looped;
     data->action = a_action;
     data->machine = &a_machine;
-    RootGmVariable(a_machine, data->action);
-    return gmVariable(a_machine.AllocUserObject(data, g_sequencerTriggerType));
+    gmVariable result(a_machine.AllocUserObject(data, g_sequencerTriggerType));
+    ShadeReference(a_machine, data->action);
+    return result;
 }
 
 gmTableObject* SequenceTable(gmMachine& a_machine, const gmVariable& a_value) {
@@ -1055,6 +1067,80 @@ int GM_CDECL gmf_SEQUENCE_ToTable(gmThread* a_thread) {
     return GM_OK;
 }
 
+#if GM_USE_INCGC
+void TraceTriggerList(gmMachine* machine, gmGarbageCollector* gc,
+                      const std::shared_ptr<SequencerTriggerList>& list,
+                      int& work) {
+    if (!list) return;
+    auto trace = [&](const std::vector<SequencerTrigger>& triggers) {
+        for (const auto& trigger : triggers) {
+            if (!trigger.handle.IsReference()) continue;
+            if (gmObject* object = machine->GetObject(trigger.handle.m_value.m_ref)) {
+                gc->GetNextObject(object);
+                ++work;
+            }
+        }
+    };
+    trace(list->values);
+    trace(list->retired);
+}
+
+bool GM_CDECL SequencerGCTrace(gmMachine* machine, gmUserObject* object,
+                               gmGarbageCollector* gc, int, int& work) {
+    auto* data = static_cast<SequencerData*>(object->m_user);
+    if (data) TraceTriggerList(machine, gc, data->triggers, work);
+    return true;
+}
+
+bool GM_CDECL TriggerListRefGCTrace(gmMachine* machine, gmUserObject* object,
+                                    gmGarbageCollector* gc, int, int& work) {
+    auto* data = static_cast<SequencerTriggerListRefData*>(object->m_user);
+    if (data) TraceTriggerList(machine, gc, data->list, work);
+    return true;
+}
+
+bool GM_CDECL SequencerTriggerGCTrace(gmMachine* machine, gmUserObject* object,
+                                      gmGarbageCollector* gc, int, int& work) {
+    auto* data = static_cast<SequencerTriggerHandle*>(object->m_user);
+    if (data && data->action.IsReference()) {
+        if (gmObject* action = machine->GetObject(data->action.m_value.m_ref)) {
+            gc->GetNextObject(action);
+            ++work;
+        }
+    }
+    return true;
+}
+#else
+void MarkTriggerList(gmMachine* machine, gmuint32 mark,
+                     const std::shared_ptr<SequencerTriggerList>& list) {
+    if (!list) return;
+    auto trace = [&](const std::vector<SequencerTrigger>& triggers) {
+        for (const auto& trigger : triggers) {
+            if (!trigger.handle.IsReference()) continue;
+            gmObject* object = machine->GetObject(trigger.handle.m_value.m_ref);
+            if (object && object->NeedsMark(mark)) object->Mark(machine, mark);
+        }
+    };
+    trace(list->values);
+    trace(list->retired);
+}
+void GM_CDECL SequencerGCMark(gmMachine* machine, gmUserObject* object, gmuint32 mark) {
+    auto* data = static_cast<SequencerData*>(object->m_user);
+    if (data) MarkTriggerList(machine, mark, data->triggers);
+}
+void GM_CDECL TriggerListRefGCMark(gmMachine* machine, gmUserObject* object, gmuint32 mark) {
+    auto* data = static_cast<SequencerTriggerListRefData*>(object->m_user);
+    if (data) MarkTriggerList(machine, mark, data->list);
+}
+void GM_CDECL SequencerTriggerGCMark(gmMachine* machine, gmUserObject* object, gmuint32 mark) {
+    auto* data = static_cast<SequencerTriggerHandle*>(object->m_user);
+    if (data && data->action.IsReference()) {
+        gmObject* action = machine->GetObject(data->action.m_value.m_ref);
+        if (action && action->NeedsMark(mark)) action->Mark(machine, mark);
+    }
+}
+#endif
+
 } // namespace
 
 void RegisterSequencerBindings(gmMachine& a_machine) {
@@ -1065,7 +1151,11 @@ void RegisterSequencerBindings(gmMachine& a_machine) {
     g_sequencerTriggerListType = a_machine.CreateUserType("SEQUENCERTRIGGERLISTREFCONTAINER");
     a_machine.RegisterTypeLibrary(g_sequencerType, s_sequencerLib,
                                    sizeof(s_sequencerLib) / sizeof(s_sequencerLib[0]));
-    a_machine.RegisterUserCallbacks(g_sequencerType, nullptr, SequencerGCDestruct, nullptr);
+#if GM_USE_INCGC
+    a_machine.RegisterUserCallbacks(g_sequencerType, SequencerGCTrace, SequencerGCDestruct, nullptr);
+#else
+    a_machine.RegisterUserCallbacks(g_sequencerType, SequencerGCMark, SequencerGCDestruct, nullptr);
+#endif
     a_machine.RegisterTypeLibrary(g_sequencerActionType, s_sequencerActionLib,
         sizeof(s_sequencerActionLib) / sizeof(s_sequencerActionLib[0]));
 #if GM_USE_INCGC
@@ -1081,12 +1171,22 @@ void RegisterSequencerBindings(gmMachine& a_machine) {
         SequencerActionSetDot);
     a_machine.RegisterTypeLibrary(g_sequencerTriggerType, s_sequencerTriggerLib,
         sizeof(s_sequencerTriggerLib) / sizeof(s_sequencerTriggerLib[0]));
-    a_machine.RegisterUserCallbacks(g_sequencerTriggerType, nullptr,
+#if GM_USE_INCGC
+    a_machine.RegisterUserCallbacks(g_sequencerTriggerType, SequencerTriggerGCTrace,
         SequencerTriggerGCDestruct, nullptr);
+#else
+    a_machine.RegisterUserCallbacks(g_sequencerTriggerType, SequencerTriggerGCMark,
+        SequencerTriggerGCDestruct, nullptr);
+#endif
     a_machine.RegisterTypeLibrary(g_sequencerTriggerListType, s_sequencerTriggerListLib,
         sizeof(s_sequencerTriggerListLib) / sizeof(s_sequencerTriggerListLib[0]));
-    a_machine.RegisterUserCallbacks(g_sequencerTriggerListType, nullptr,
+#if GM_USE_INCGC
+    a_machine.RegisterUserCallbacks(g_sequencerTriggerListType, TriggerListRefGCTrace,
         TriggerListRefGCDestruct, nullptr);
+#else
+    a_machine.RegisterUserCallbacks(g_sequencerTriggerListType, TriggerListRefGCMark,
+        TriggerListRefGCDestruct, nullptr);
+#endif
     a_machine.RegisterTypeLibrary(g_sequencerListRefType, s_sequencerListRefLib,
         sizeof(s_sequencerListRefLib) / sizeof(s_sequencerListRefLib[0]));
     a_machine.RegisterUserCallbacks(g_sequencerListRefType, nullptr,
@@ -1131,7 +1231,6 @@ void UpdateAllSequencers(gmMachine& a_machine, float a_deltaMs) {
                 ++i;
                 continue;
             }
-            UnrootGmVariable(a_machine, triggers[i].handle);
             triggers.erase(triggers.begin() + i);
         }
         float msPerStep = s->MsPerStep();
@@ -1171,7 +1270,6 @@ void UpdateAllSequencers(gmMachine& a_machine, float a_deltaMs) {
                         dueActions.push_back({t.action, t.restartAction});
                     }
                     if (!t.looped) {
-                        UnrootGmVariable(a_machine, t.handle);
                         triggers.erase(triggers.begin() + i);
                         continue;
                     }

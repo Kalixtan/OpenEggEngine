@@ -138,7 +138,7 @@ public:
     bool GetGroundRegistration(int a_entityId, int& a_style, bool& a_selected) const;
     void GetGroundRegistrationsForCamera(float a_cameraX, float a_cameraY,
         std::vector<std::pair<int, Process::GroundRegistration>>& a_out) const;
-    int GetGroundCountOnScreen(int a_screenX, int a_screenY) const;
+    int GetGroundCountOnScreen(const Process& a_process, int a_screenX, int a_screenY) const;
 
     // Runs the retail update event once per frame, after draining the
     // termination queue. Each registered process receives either init() or

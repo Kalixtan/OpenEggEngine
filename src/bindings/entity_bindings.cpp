@@ -1,6 +1,7 @@
 #include <cstring>
 #include <cstdint>
 #include "gmThread.h"
+#include "entity_shader_profiles.h"
 #include "gmCall.h"
 #include "gmFunctionObject.h"
 #include "entity_bindings.h"
@@ -2866,7 +2867,22 @@ int GM_CDECL gmf_entity_getVertexShaderParamIndex(gmThread* a_thread) {
     size_t count = 0;
     if (std::strcmp(type, "Platformer_Player") == 0 && slot == 0) {
         params = player; count = std::size(player);
-    } else if (std::strcmp(type, "Platformer_EntityPacks_DSBounceThing") == 0) {
+    } else if (IsDSBounceThingShader(type)) {
+        // Retail reports these shader uniform indices for the base and all
+        // five script variants; vertex attributes are not uniform slots.
+        if (slot == 0 && std::strcmp(name, "aCurve") == 0) {
+            a_thread->PushInt(2); return GM_OK;
+        }
+        if (slot == 1) {
+            static const char* bandUniforms[] = {
+                "aAmpAngStart", "aAmpAngLen", "aMaxAmp", "aRadiusX", "aRadiusY"
+            };
+            for (size_t i = 0; i < std::size(bandUniforms); ++i) {
+                if (std::strcmp(name, bandUniforms[i]) == 0) {
+                    a_thread->PushInt((gmint)i + 2); return GM_OK;
+                }
+            }
+        }
         if (slot == 0) { params = bounceBody; count = std::size(bounceBody); }
         if (slot == 1) { params = bounceBand; count = std::size(bounceBand); }
     } else if (std::strcmp(type, "Platformer_EntityPacks_KickLaser") == 0 ||
@@ -3323,8 +3339,13 @@ gmVariable CreateEntityFromFactory(gmMachine& a_machine, const std::string& a_ty
     {
         gmVariable pdVar = table->Get(&a_machine, "PhysicsData");
         if (pdVar.m_type == GM_NULL) pdVar = table->Get(&a_machine, "__physicsData");
+        if (pdVar.m_type == GM_NULL && !noNativePhysics)
+            pdVar = handleTable->Get(&a_machine, "__physicsData");
+        if (pdVar.m_type == GM_NULL && !noNativePhysics)
+            pdVar = MakePhysicsData(a_machine, handle, a_physicsType);
         if (pdVar.m_type != GM_NULL) {
             SetPhysicsDataOwnerEntity(a_machine, pdVar, entityTable);
+            table->Set(&a_machine, "PhysicsData", pdVar);
             handleTable->Set(&a_machine, "PhysicsData", pdVar);
         }
     }
@@ -4286,7 +4307,16 @@ int GM_CDECL gmf_entity_playInstrumentWithMixer(gmThread* a_thread) {
     const int scaleIndex = count >= 6 ? 5 : -1;
     const int audibilityIndex = count >= 7 ? 6 : -1;
     InstrumentData* instrument = (InstrumentData*)a_thread->ParamUserCheckType(1, g_instrumentType);
-    if (!instrument) return GM_EXCEPTION;
+    if (!instrument) {
+        if (a_thread->ParamType(1) == GM_NULL) {
+            a_thread->GetMachine()->GetLog().LogEntry(
+                "playInstrumentWithMixer: instrument is null (this call crashes retail PS3)");
+        } else {
+            a_thread->GetMachine()->GetLog().LogEntry(
+                "playInstrumentWithMixer: expected an instrument as argument 2");
+        }
+        return GM_EXCEPTION;
+    }
     const int note = a_thread->ParamInt(2, 0);
     int velocity = a_thread->ParamInt(3, 1);
     if (velocity < 1 || velocity > instrument->highestVelocity) velocity = 1;
@@ -5156,6 +5186,10 @@ std::vector<int> DrawEntitiesWithNativeDrawHook() {
             continue;
         }
         const bool hasScriptDraw = t->Get(m, "draw").m_type == GM_FUNCTION;
+        // Retail only dispatches the entity draw callback when its native
+        // dynamic draw list exists (entity draw gate at 0x4c360).
+        if (hasScriptDraw && GetEntityNativeField(*m, t, "__dynamicDrawList").m_type == GM_NULL)
+            continue;
         gmVariable sauceFlag = gmVariable::s_null;
         if (!hasScriptDraw) {
             sauceFlag = t->Get(m, "__sauceBase");

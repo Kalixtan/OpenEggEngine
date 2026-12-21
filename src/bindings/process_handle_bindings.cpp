@@ -376,7 +376,7 @@ int GM_CDECL gmf_process_getGroundCountOnScreen(gmThread* a_thread) {
     GM_INT_PARAM(screenX, 0, 0);
     GM_INT_PARAM(screenY, 1, 0);
     const int count = GetEngineContext().processManager->GetGroundCountOnScreen(
-        screenX, screenY);
+        *proc, screenX, screenY);
     a_thread->PushInt(count);
     return GM_OK;
 }

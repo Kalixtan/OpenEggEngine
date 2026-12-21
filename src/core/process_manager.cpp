@@ -666,18 +666,13 @@ void ProcessManager::GetGroundRegistrationsForCamera(float a_cameraX, float a_ca
     }
 }
 
-int ProcessManager::GetGroundCountOnScreen(int a_screenX, int a_screenY) const {
+int ProcessManager::GetGroundCountOnScreen(const Process& a_process, int a_screenX, int a_screenY) const {
     int count = 0;
-    for (const Process& process : m_processes) {
-        if (process.name != "Platformer_GroundProcessNEW" ||
-            !process.constructed || process.activationGeneration > m_dispatchGeneration)
-            continue;
-        for (const auto& entry : process.groundRegistrations) {
-            const Process::GroundRegistration& ground = entry.second;
-            if (a_screenX >= ground.minCellX && a_screenX <= ground.maxCellX &&
-                a_screenY >= ground.minCellY && a_screenY <= ground.maxCellY)
-                ++count;
-        }
+    for (const auto& entry : a_process.groundRegistrations) {
+        const Process::GroundRegistration& ground = entry.second;
+        if (a_screenX >= ground.minCellX && a_screenX <= ground.maxCellX &&
+            a_screenY >= ground.minCellY && a_screenY <= ground.maxCellY)
+            ++count;
     }
     return count;
 }

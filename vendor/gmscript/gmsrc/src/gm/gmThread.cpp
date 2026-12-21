@@ -500,6 +500,13 @@ gmThread::State gmThread::Sys_Execute(gmVariable * a_return)
           goto LabelException;
         }
         *operand = m_machine->GetTypeVariable(t1, gmVariable(GM_STRING, member));
+        if(t1 == GM_STRING && operand->m_type == GM_NULL)
+        {
+          const gmStringObject * memberName = (gmStringObject *) GM_MOBJECT(m_machine, member);
+          m_machine->GetLog().LogDeferredEntry("\"%s\" does not exist because left of \".\" is: null.",
+                                                memberName->GetString());
+          goto LabelException;
+        }
         // ENGINE PATCH: strict-call diagnostics, see gmThread.h's
         // m_lastNullSymbol. A member lookup that came back null is the
         // overwhelmingly common way an unbound engine function reaches
@@ -528,25 +535,10 @@ gmThread::State gmThread::Sys_Execute(gmVariable * a_return)
         }
         else
         {
-          // ENGINE PATCH: null-tolerant `a.b = x` on a null receiver `a`,
-          // same reasoning and precedent as BC_GETDOT's own null-receiver
-          // leniency (see that case's header comment) -- the write-side
-          // counterpart was still missing. Confirmed real, reproducible
-          // spam without this: BaseNotePlant.gm:632's `this.gfxData.
-          // numUsing-=1` (`this.gfxData` null despite the enclosing
-          // `if(?this.gfxData){...}` guard having just passed -- the
-          // guarded `this` and the assignment's receiver are different
-          // single frame, forever, once ConfigureUnconfiguredEntities
-          // (entity_bindings.cpp) started actually reaching note-plant
-          // entities this engine's simplified activation system previously
-          // left permanently unconfigured. Assigning to a field on
-          // nothing is already a silent-discard in retail's own null-
-          // tolerant model (matches every other leniency case in this
-          // file) -- the value is simply dropped rather than crashing the
-          // whole calling chain.
           if(operand->m_type == GM_NULL)
           {
-            break;
+            m_machine->GetLog().LogDeferredEntry("field could not be set: receiver is null");
+            goto LabelException;
           }
           GMTHREAD_LOG("setdot failed.");
           goto LabelException;

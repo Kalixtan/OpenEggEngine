@@ -1421,6 +1421,11 @@ int GM_CDECL gmf_loadSound(gmThread* a_thread) {
         a_thread->PushInt(-1);
         return GM_OK;
     }
+    if (a_thread->ParamType(0) == GM_NULL) {
+        a_thread->GetMachine()->GetLog().LogEntry(
+            "Audio.loadSound: sound path is null (this call crashes retail PS3)");
+        return GM_EXCEPTION;
+    }
     GM_STRING_PARAM(path, 0, "");
     int mode = 0;
     if (count == 2) {

@@ -1,4 +1,5 @@
 #include "gmThread.h"
+#include "entity_shader_profiles.h"
 #include "shape_bindings.h"
 #include "entity_handle.h"
 #include "shader_parameters.h"
@@ -213,7 +214,7 @@ void DrawShapeData(ShapeData* s, bool a_defaultTransVertexOrder = false) {
     };
     const bool laser = s->shaderEntityType == "Platformer_EntityPacks_SnareLaser" ||
                        s->shaderEntityType == "Platformer_EntityPacks_KickLaser";
-    const bool bounce = s->shaderEntityType == "Platformer_EntityPacks_DSBounceThing";
+    const bool bounce = IsDSBounceThingShader(s->shaderEntityType);
     const bool soundPreview = s->shaderEntityType == "Platformer_SoundPreviewShader";
     const bool noteCircle = s->shaderEntityType == "NoteGotCircleGraphic";
     const bool hasVertexData = s->vertexData.size() == s->verts.size() / 2 * 3;
@@ -255,13 +256,17 @@ void DrawShapeData(ShapeData* s, bool a_defaultTransVertexOrder = false) {
             y += portion * param(8);
         } else if (hasVertexData && bounce && s->shaderSlot == 0) {
             const float angle = x;
-            x = signedPow(std::cos(angle), param(4)) * y;
-            y = signedPow(std::sin(angle), param(4)) * s->vertexData[i * 3];
+            const auto bounceCurve = [](float value, float exponent) {
+                const float magnitude = std::exp2(std::log2(std::max(std::fabs(value), 1.0e-10f)) * exponent);
+                return value < 0.0f ? -magnitude : magnitude;
+            };
+            x = bounceCurve(std::cos(angle), param(2)) * y;
+            y = bounceCurve(std::sin(angle), param(2)) * s->vertexData[i * 3];
         } else if (hasVertexData && bounce && s->shaderSlot == 1) {
             const float portion = s->vertexData[i * 3 + 1];
-            const float offset = std::sin(param(4) + param(5) * portion) * param(6) + s->vertexData[i * 3 + 2];
-            x *= param(7) + offset;
-            y *= param(8) + offset;
+            const float offset = std::sin(param(2) + param(3) * portion) * param(4) + s->vertexData[i * 3 + 2];
+            x *= param(5) + offset;
+            y *= param(6) + offset;
         } else if (hasVertexData && soundPreview) {
             const float angle = x;
             const float radius = y * param(3) + s->vertexData[i * 3] * param(4);
@@ -534,7 +539,7 @@ int PlotVertexOn(gmThread* a_thread, ShapeData* s) {
     // DSBounceThing's body shader takes (angle, halfWidth, halfHeight,
     // unused, z), whereas the laser and rubber-band shaders take z third.
     if (a_thread->GetNumParams() >= 5 && s->shaderSlot == 0 &&
-        s->shaderEntityType == "Platformer_EntityPacks_DSBounceThing")
+        IsDSBounceThingShader(s->shaderEntityType))
         localZ = data4;
     if (a_thread->GetNumParams() >= 4 &&
         s->shaderEntityType == "Platformer_SoundPreviewShader")

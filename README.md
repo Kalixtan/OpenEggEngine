@@ -64,7 +64,7 @@ No stable release is available. See [TODO.md](TODO.md) for open work.
 ## Project layout
 
 Runtime code is under `src/`; third-party dependencies are under `vendor/`.
-Build and status notes are linked above.
+Tools for inspecting FSA and BCI files are in [tools/fsa](tools/fsa/README.md).
 
 ## Contributing
 
