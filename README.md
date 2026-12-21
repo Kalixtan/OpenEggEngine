@@ -49,6 +49,25 @@ No game files are included.
 The Linux build needs SDL2, GLEW, OpenGL, libpng, libcurl, and zlib runtime
 libraries. Remembered logins also need libsecret and a desktop keyring.
 
+### Windows cross-build from Linux
+
+Install MinGW-w64 and vcpkg, then install the static dependencies:
+
+```sh
+"$VCPKG_ROOT/vcpkg" install --triplet x64-mingw-static sdl2 glew curl libpng zlib
+cmake -S . -B build-windows -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_SYSTEM_NAME=Windows \
+  -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc \
+  -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ \
+  -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+  -DVCPKG_TARGET_TRIPLET=x64-mingw-static
+cmake --build build-windows -j
+```
+
+Set `VCPKG_ROOT` to your vcpkg directory first. The executable is
+`build-windows/OpenEgg.exe`; copy `OpenEgg.ini.example` beside it as
+`OpenEgg.ini`.
+
 ## Online sign-in
 
 Set `server_url` in `OpenEgg.ini`. OpenEgg can create or sign in to a
