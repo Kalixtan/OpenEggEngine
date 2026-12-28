@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg
+   viewBox="0 0 760 220"
+   role="img"
+   aria-labelledby="title"
+   version="1.1"
+   id="svg6"
+   sodipodi:docname="opengg-logo.svg"
+   inkscape:version="1.3.2 (091e20ef0f, 2023-11-25, custom)"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <defs
+     id="defs6" />
+  <sodipodi:namedview
+     id="namedview6"
+     pagecolor="#ffffff"
+     bordercolor="#000000"
+     borderopacity="0.25"
+     inkscape:showpageshadow="2"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="0"
+     inkscape:deskcolor="#d1d1d1"
+     inkscape:zoom="1.0078947"
+     inkscape:cx="380"
+     inkscape:cy="110.13055"
+     inkscape:window-width="1920"
+     inkscape:window-height="1022"
+     inkscape:window-x="0"
+     inkscape:window-y="34"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="svg6" />
+  <title
+     id="title">OpenEgg</title>
+  <path
+     d="m 152,18 c -42,0 -78,65 -78,108 0,43 34,76 78,76 44,0 78,-33 78,-76 C 230,83 194,18 152,18 Z"
+     fill="#fff1dc"
+     stroke="#392d2b"
+     stroke-width="10"
+     id="path1" />
+  <g
+     fill="#e85a55"
+     id="g5"
+     transform="translate(50)">
+    <rect
+       x="55"
+       y="105"
+       width="13"
+       height="30"
+       rx="6.5"
+       id="rect1"
+       ry="6.5" />
+    <rect
+       x="75"
+       y="91"
+       width="13"
+       height="58"
+       rx="6.5"
+       id="rect2"
+       ry="6.5" />
+    <rect
+       x="95"
+       y="77"
+       width="13"
+       height="86"
+       rx="6.5"
+       id="rect3"
+       ry="6.5" />
+    <rect
+       x="115"
+       y="91"
+       width="13"
+       height="58"
+       rx="6.5"
+       id="rect4"
+       ry="6.5" />
+    <rect
+       x="135"
+       y="105"
+       width="13"
+       height="30"
+       rx="6.5"
+       id="rect5"
+       ry="6.5" />
+  </g>
+  <text
+     x="260"
+     y="149"
+     font-family="Arial, Helvetica, sans-serif"
+     font-size="105px"
+     font-weight="700"
+     letter-spacing="-5"
+     id="text6"><tspan
+       fill="#392d2b"
+       id="tspan5">Open</tspan><tspan
+       fill="#e85a55"
+       id="tspan6">Egg</tspan></text>
+</svg>

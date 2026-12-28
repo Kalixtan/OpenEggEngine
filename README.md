@@ -1,8 +1,20 @@
+<p align="center">
+  <img src="pics/opengg-logo.svg" alt="OpenEgg" width="600">
+</p>
+
 # OpenEgg
 
-OpenEgg is a human written reimplementation of GameEngine3, the engine behind *Sound Shapes*.
+OpenEgg is a human written reimplementation of the engine behind *Sound Shapes* (Internaly refered to as 'GameEngine3').
 It runs the game natively on Linux and Windows using your own game files.
 The project builds on more than five years of research into the original engine.
+
+## Screenshots
+
+| Gameplay | Level editor |
+| --- | --- |
+| ![Title screen](pics/title.png) | ![Level editor](pics/editor.png) |
+| ![Gameplay](pics/gameplay.png) | ![Hills n' Spills](pics/level-hills.png) |
+| ![Spiral Staircase](pics/level-spiral.png) | ![Hypoglacia](pics/level-ice.png) |
 
 ## Playing
 
@@ -13,6 +25,19 @@ The project builds on more than five years of research into the original engine.
 
 See [CONTROLS.txt](CONTROLS.txt) for keyboard controls. Other Sound Shapes ports
 are separate projects; official OpenEgg builds are on the releases page above.
+
+## Extra features
+
+- Optional post-process anti-aliasing and custom GLSL frame shaders.
+- Keyboard-to-controller mapping, alongside physical controller support.
+- Configurable community server and desktop account sign-in.
+- An optional developer keyboard mode.
+- An experimental [FSA and BCI viewer](tools/fsa/README.md) for browsing graphics packages.
+
+Language, display and shader options are in `OpenEgg.ini`. You can also change
+`os_id` to select the platform-specific paths used by the game scripts. Only
+PS3 is officially supported: it's the version used for our reverse engineering
+and compatibility testing. Other platform settings are experimental.
 
 ## Compatibility
 
@@ -27,9 +52,10 @@ with your platform, game version, reproduction steps and any error messages.
 
 ## Game content and rights
 
-This repository contains no game assets, retail scripts, disc images, firmware,
-or extracted game code. OpenEgg needs game data supplied by the user; keep it
-out of Git.
+The screenshots show artwork from *Sound Shapes*. This repository does not
+include playable game assets, retail scripts, disc images, firmware or
+extracted game code. OpenEgg needs game data supplied by the user; keep those
+files out of Git.
 
 *Sound Shapes* was developed by Queasy Games and published by Sony Computer
 Entertainment ([PlayStation listing](https://store.playstation.com/en-gb/product/EP9000-CUSA00040_00-SOUNDSHAPES00000)).
@@ -96,5 +122,4 @@ Contributions are welcome! Open an issue to discuss a change, or fork the
 repository and submit a pull request. Please describe what you changed and how
 you tested it.
 
-We do not accept AI-generated pull requests. Keep game data, firmware, saves and
-build output out of Git, and include licenses for any new third-party code.
+We do not accept AI-generated pull requests.
