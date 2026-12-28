@@ -1,11 +1,29 @@
 # OpenEgg
 
-> **Alpha-02: very early public test build.** OpenEgg is incomplete, may have
-> bugs, and full game playability has not been established.
+OpenEgg is a human written reimplementation of GameEngine3, the engine behind *Sound Shapes*.
+It runs the game natively on Linux and Windows using your own game files.
+The project builds on more than five years of research into the original engine.
 
-OpenEgg is an early, independent reimplementation of GameEngine3, the engine used by *Sound Shapes*. The long-term goal is native playability with user-supplied retail scripts and assets.
+## Playing
 
-See [missing native functions](MISSING_FUNCTIONS.md) for the current audit list.
+1. Download a build from the [releases page](https://github.com/Kalixtan/OpenEggEngine/releases).
+2. Place your own `game_data.psarc` beside the executable. You can also add an
+   update archive or use extracted `game_data/` and update folders.
+3. Run `OpenEgg` on Linux or `OpenEgg.exe` on Windows.
+
+See [CONTROLS.txt](CONTROLS.txt) for keyboard controls. Other Sound Shapes ports
+are separate projects; official OpenEgg builds are on the releases page above.
+
+## Compatibility
+
+The game is fully playable, and OpenEgg aims to match the retail PS3 engine,
+including its scripts and assets. Parity is close in the areas tested, but not
+every level, object or edge case has been verified. See
+[MISSING_FUNCTIONS.md](MISSING_FUNCTIONS.md) and [TODO.md](TODO.md) for known
+differences and remaining checks.
+
+If you see or hear a bug, please [open an issue](https://github.com/Kalixtan/OpenEggEngine/issues)
+with your platform, game version, reproduction steps and any error messages.
 
 ## Game content and rights
 
@@ -42,10 +60,6 @@ Optional post-process anti-aliasing can be enabled in `OpenEgg.ini`.
 See [CONTROLS.txt](CONTROLS.txt) for keyboard controls. With `dev_keyboard = true`,
 F1 opens or closes the original scripted console when present in the game data.
 
-Place your own `game_data.psarc` and optional update archive beside the executable.
-Extracted `game_data/` and update folders can be used instead.
-No game files are included.
-
 The Linux build needs SDL2, GLEW, OpenGL, libpng, libcurl, and zlib runtime
 libraries. Remembered logins also need libsecret and a desktop keyring.
 
@@ -76,16 +90,11 @@ online access is first requested. “Remember me” uses the desktop keyring on
 Linux and Credential Manager on Windows. If secure storage is unavailable,
 credentials are not saved.
 
-## Development status
-
-No stable release is available. See [TODO.md](TODO.md) for open work.
-
-## Project layout
-
-Runtime code is under `src/`; third-party dependencies are under `vendor/`.
-Tools for inspecting FSA and BCI files are in [tools/fsa](tools/fsa/README.md).
-
 ## Contributing
 
-Keep game data, firmware, saves, and build output out of Git. Include licenses
-for any new third-party code.
+Contributions are welcome! Open an issue to discuss a change, or fork the
+repository and submit a pull request. Please describe what you changed and how
+you tested it.
+
+We do not accept AI-generated pull requests. Keep game data, firmware, saves and
+build output out of Git, and include licenses for any new third-party code.
