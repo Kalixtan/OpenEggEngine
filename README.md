@@ -6,14 +6,6 @@ OpenEgg is a human written reimplementation of the engine behind *Sound Shapes* 
 It runs the game natively on Linux and Windows using your own game files.
 The project builds on more than five years of research into the original engine.
 
-## Screenshots
-
-| Gameplay | Level editor |
-| --- | --- |
-| ![Title screen](pics/title.png) | ![Level editor](pics/editor.png) |
-| ![Gameplay](pics/gameplay.png) | ![Hills n' Spills](pics/level-hills.png) |
-| ![Spiral Staircase](pics/level-spiral.png) | ![Hypoglacia](pics/level-ice.png) |
-
 ## Playing
 
 1. Download a build from the [releases page](https://github.com/Kalixtan/OpenEggEngine/releases).
@@ -23,6 +15,15 @@ The project builds on more than five years of research into the original engine.
 
 See [CONTROLS.txt](CONTROLS.txt) for keyboard controls. Other Sound Shapes ports
 are separate projects; official OpenEgg builds are on the releases page above.
+
+## Screenshots
+
+|   |   |
+| --- | --- |
+| ![Title screen](pics/title.png) | ![Level editor](pics/editor.png) |
+| ![Gameplay](pics/gameplay.png) | ![Hills n' Spills](pics/level-hills.png) |
+| ![Spiral Staircase](pics/level-spiral.png) | ![Hypoglacia](pics/level-ice.png) |
+
 
 ## Extra features
 
