@@ -2,8 +2,6 @@
   <img src="pics/opengg-logo.svg" alt="OpenEgg" width="600">
 </p>
 
-# OpenEgg
-
 OpenEgg is a human written reimplementation of the engine behind *Sound Shapes* (Internaly refered to as 'GameEngine3').
 It runs the game natively on Linux and Windows using your own game files.
 The project builds on more than five years of research into the original engine.
